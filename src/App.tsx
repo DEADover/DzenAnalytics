@@ -4,6 +4,7 @@ import { isViewTransitionUpdate } from "./lib/viewTransition";
 import { TopNav } from "./components/TopNav";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { TransactionsDrawer } from "./components/TransactionsDrawer";
+import { TableRowMenu } from "./components/TableRowMenu";
 import { CommandPalette } from "./components/CommandPalette";
 import { ThemeModal } from "./components/ThemeModal";
 import { HeaderNavModal } from "./components/HeaderNavModal";
@@ -628,6 +629,7 @@ function App() {
         </Routes>
       </main>
       <TransactionsDrawer />
+      <TableRowMenu />
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
       <TourHub />
       <TourOverlay />

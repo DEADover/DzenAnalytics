@@ -1,3 +1,5 @@
+import { useDisplayStore } from "../store/useDisplayStore";
+import { tableRowMenu } from "../store/useTableRowMenu";
 // Справочник контрагентов (Zenmoney merchants) — the dictionary behind
 // «Получатель» on an operation. Search, create, rename, delete (single and
 // bulk). Everything is staged in a local overlay and flushed to Дзен-мани
@@ -7,6 +9,7 @@ import { Checkbox } from "./Checkbox";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLazyList } from "../hooks/useLazyList";
 import {
+  List,
   Pencil,
   Trash2,
   Plus,
@@ -97,6 +100,7 @@ type ModalState =
   | null;
 
 export function CounterpartyManager() {
+  const hideActions = useDisplayStore((s) => s.hideActionsColumn);
   const serverTimestamp = useZenmoneyStore((s) => s.serverTimestamp);
 
   const renames = useCounterpartyEditsStore((s) => s.renames);
@@ -627,18 +631,22 @@ export function CounterpartyManager() {
             <div className="list-head sticky sticky-under-toolbar z-10 bg-panel flex items-center gap-3 px-3 py-2">
               <span className="flex-1 min-w-0">Контрагент</span>
               <span className="shrink-0 text-right" style={{ width: scaledWidth("6rem") }}>Операций</span>
-              <span className="shrink-0 text-right" style={{ width: scaledWidth("9rem") }}>Действия</span>
+              {!hideActions && <span className="shrink-0 text-right" style={{ width: scaledWidth("9rem") }}>Действия</span>}
             </div>
             <div className="divide-y divide-border/60">
             {visibleDups.map((g) => (
-              <div key={g.key} className="px-3 py-2 flex items-start gap-3">
+              <div key={g.key} {...tableRowMenu([{ label: "Объединить контрагентов", icon: Combine, run: () => mergeGroup(g) }])}
+                className="px-3 py-2 flex items-start gap-3">
                 {/* Survivor first, then the copies — each on its own line with
                     its own operations count, so it's obvious what moves where. */}
                 <div className="min-w-0 flex-1 space-y-1">
                   {[g.survivor, ...g.dups].map((row, i) => {
                     const isSurvivor = i === 0;
                     return (
-                      <div key={row.id} className="flex items-center gap-2 min-w-0">
+                      <div key={row.id} {...tableRowMenu([
+                        { label: "Показать операции", icon: List, disabled: !row.count, run: () => openOperations(row) },
+                        { label: "Объединить контрагентов", icon: Combine, run: () => mergeGroup(g) },
+                      ])} className="flex items-center gap-2 min-w-0">
                         <span
                           className={clsx(
                             "truncate",
@@ -670,7 +678,7 @@ export function CounterpartyManager() {
                     );
                   })}
                 </div>
-                <span className="shrink-0 flex justify-end" style={{ width: scaledWidth("9rem") }}>
+                {!hideActions && <span className="shrink-0 flex justify-end" style={{ width: scaledWidth("9rem") }}>
                   <button
                     onClick={() => mergeGroup(g)}
                     title="Объединить в одного контрагента"
@@ -679,7 +687,7 @@ export function CounterpartyManager() {
                     <Combine className="w-3.5 h-3.5" />
                     Объединить
                   </button>
-                </span>
+                </span>}
               </div>
             ))}
             </div>
@@ -758,13 +766,21 @@ export function CounterpartyManager() {
               </span>
               <span className="flex-1 min-w-0">Получатель</span>
               <span className="shrink-0 text-right" style={{ width: scaledWidth("6rem") }}>Операций</span>
-              <span className="shrink-0 text-center whitespace-nowrap" style={{ width: scaledWidth("7rem") }}>Действия</span>
+              {!hideActions && <span className="shrink-0 text-center whitespace-nowrap" style={{ width: scaledWidth("7rem") }}>Действия</span>}
             </div>
             <div className="divide-y divide-border/60">
               {visibleOrphans.map((o) => {
                 const key = dupKey(o.title);
+                const openOrphan = () => {
+                  const ids = new Set(o.txIds);
+                  showDrill(o.title, transactions.filter((t) => ids.has(t.id)), "Получатель");
+                };
                 return (
-                  <div key={key} className="px-3 py-2 flex items-center gap-3">
+                  <div key={key} {...tableRowMenu([
+                    { label: "Показать операции", icon: List, run: openOrphan },
+                    { label: "Привязать под другим именем", icon: Pencil, run: () => setModal({ kind: "adopt", payee: o }) },
+                    { label: "Привязать как есть", icon: UserPlus, run: () => adoptPayees([o]) },
+                  ])} className="px-3 py-2 flex items-center gap-3">
                     <span className="w-6 shrink-0 flex items-center justify-center">
                       <Checkbox
                         checked={orphanSel.has(key)}
@@ -791,14 +807,7 @@ export function CounterpartyManager() {
                     </span>
                     <span className="shrink-0 text-right" style={{ width: scaledWidth("6rem") }}>
                       <button
-                        onClick={() => {
-                          const ids = new Set(o.txIds);
-                          showDrill(
-                            o.title,
-                            transactions.filter((t) => ids.has(t.id)),
-                            "Получатель"
-                          );
-                        }}
+                        onClick={openOrphan}
                         title="Показать операции этого получателя"
                         className="tabular-nums text-muted hover:text-accent hover:underline px-1 -mr-1 rounded"
                       >
@@ -808,7 +817,7 @@ export function CounterpartyManager() {
                     {/* Два действия, как и в основной таблице: под своим именем
                         и «как есть». Банковскую строку почти всегда хочется
                         переименовать, поэтому карандаш стоит первым. */}
-                    <span className="shrink-0 flex items-center justify-center gap-0.5" style={{ width: scaledWidth("7rem") }}>
+                    {!hideActions && <span className="shrink-0 flex items-center justify-center gap-0.5" style={{ width: scaledWidth("7rem") }}>
                       <button
                         onClick={() => setModal({ kind: "adopt", payee: o })}
                         title={`Привязать под другим именем — например, к уже заведённому контрагенту`}
@@ -829,7 +838,7 @@ export function CounterpartyManager() {
                       >
                         <UserPlus className="w-4 h-4" />
                       </button>
-                    </span>
+                    </span>}
                   </div>
                 );
               })}
@@ -866,7 +875,7 @@ export function CounterpartyManager() {
             <span className="shrink-0 flex items-center justify-end" style={{ width: scaledWidth("6rem") }}>
               <CountSortHeader sort={sort} onChange={setSort} />
             </span>
-            <span className="shrink-0 text-center whitespace-nowrap" style={{ width: scaledWidth("5rem") }}>Действия</span>
+            {!hideActions && <span className="shrink-0 text-center whitespace-nowrap" style={{ width: scaledWidth("5rem") }}>Действия</span>}
           </div>
 
           {rows.length === 0 ? (
@@ -884,6 +893,15 @@ export function CounterpartyManager() {
                 return (
                 <div
                   key={row.id}
+                  {...tableRowMenu([
+                    { label: "Показать операции", icon: List, disabled: !row.count, run: () => openOperations(row) },
+                    { label: "Переименовать контрагента", icon: Pencil, disabled: gone, run: () => setModal({ kind: "rename", row }) },
+                    { label: "Перенести операции на другого контрагента", icon: Combine, disabled: gone || row.isNew, run: () => transferOne(row) },
+                    gone
+                      ? { label: row.mergedInto ? "Отменить объединение" : "Отменить удаление", icon: Undo2,
+                          run: () => void useCounterpartyEditsStore.getState().restore(row.id) }
+                      : { label: "Удалить контрагента", icon: Trash2, danger: true, run: () => removeOne(row) },
+                  ])}
                   onDoubleClick={(e) => onRowDoubleClick(e, row)}
                   title={gone ? undefined : "Двойной клик — редактирование"}
                   className={clsx(
@@ -936,7 +954,7 @@ export function CounterpartyManager() {
                   </span>
                   {/* Both actions in ONE cell — keeps them together under the
                       «Действия» header instead of drifting a gap apart. */}
-                  <span className="shrink-0 flex items-center justify-center gap-0.5" style={{ width: scaledWidth("5rem") }}>
+                  {!hideActions && <span className="shrink-0 flex items-center justify-center gap-0.5" style={{ width: scaledWidth("5rem") }}>
                     <button
                       onClick={() => setModal({ kind: "rename", row })}
                       disabled={gone}
@@ -983,7 +1001,7 @@ export function CounterpartyManager() {
                         <Trash2 className="w-4 h-4" />
                       </button>
                     )}
-                  </span>
+                  </span>}
                 </div>
                 );
               })}

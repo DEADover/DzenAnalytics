@@ -1,3 +1,5 @@
+import { useDisplayStore } from "../store/useDisplayStore";
+import { tableRowMenu } from "../store/useTableRowMenu";
 import { Checkbox } from "./Checkbox";
 import { HeadCell } from "./table/TableParts";
 import { cellClass } from "./table/tableKit";
@@ -72,6 +74,7 @@ export function ImportXlsxModal({
   onCreate: (rows: PlanRow[], hold: boolean) => Promise<void>;
   onClose: () => void;
 }) {
+  const hideActions = useDisplayStore((s) => s.hideActionsColumn);
   const [plan, setPlan] = useState(initialPlan);
   const [picked, setPicked] = useState<Set<number>>(
     () => new Set(initialPlan.rows.filter((r) => r.picked).map((r) => r.excelRow))
@@ -256,7 +259,7 @@ export function ImportXlsxModal({
               <HeadCell type="money" label="Сумма" width="8rem" />
               <HeadCell type="text" label="Контрагент" width="10rem" />
               <HeadCell type="text" label="Статус" width="18rem" />
-              <th className="table-th w-10" />
+              {!hideActions && <th className="table-th w-10" />}
             </tr>
           </thead>
           <tbody>
@@ -267,6 +270,9 @@ export function ImportXlsxModal({
               return (
                 <Fragment key={r.excelRow}>
                   <tr
+                    {...tableRowMenu<HTMLTableRowElement>([
+                      { label: open ? "Свернуть редактор" : "Изменить строку", icon: Pencil, run: () => openEditor(r.excelRow) },
+                    ])}
                     onClick={() => openEditor(r.excelRow)}
                     className={clsx(
                       "cursor-pointer hover:bg-panel2/50",
@@ -353,7 +359,7 @@ export function ImportXlsxModal({
                         </span>
                       )}
                     </td>
-                    <td className="table-td text-center">
+                    {!hideActions && <td className="table-td text-center">
                       <span
                         className={clsx(
                           "inline-flex p-1 rounded-md",
@@ -363,11 +369,11 @@ export function ImportXlsxModal({
                       >
                         <Pencil className="w-3.5 h-3.5" />
                       </span>
-                    </td>
+                    </td>}
                   </tr>
                   {(open || shutting) && (
                     <tr>
-                      <td colSpan={COLUMNS} className="p-0 border-b border-border/60">
+                      <td colSpan={COLUMNS - (hideActions ? 1 : 0)} className="p-0 border-b border-border/60">
                         {/* Раскрытие и сворачивание: растим и убираем
                             грид-трек 0fr → 1fr, как у подстатей бюджета.
                             Высоту содержимого знать не нужно — а она тут и

@@ -2174,6 +2174,12 @@ tr.row-mark-fill > td {
     display: flex;
     grid-area: act;
   }
+  .op-row[data-hide-actions] {
+    grid-template-columns: auto minmax(0, 1fr) auto !important;
+    grid-template-areas:
+      "sel cat amt"
+      "sel pay amt";
+  }
 }
 
 /* Таблица счетов на узком экране: тип счёта — второстепенное, и вместе с ним

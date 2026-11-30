@@ -24,6 +24,11 @@ test("«Без категории»: первая строка справочн�
   const first = page.locator(".list-head + div > div").first();
   await expect(first).toHaveAttribute("data-no-category");
 
+  await row.click({ button: "right" });
+  const actions = page.getByRole("menu", { name: "Действия со строкой" });
+  await expect(actions.getByRole("menuitem")).toHaveText(["Показать операции без категории", "Исключить из аналитики"]);
+  await expect(actions.locator('[role="menuitem"] > svg[aria-hidden="true"]')).toHaveCount(2);
+  await page.keyboard.press("Escape");
   await row.getByRole("button", { name: "Исключить операции без категории из аналитики" }).click();
   await expect(row.getByRole("button", { name: "Вернуть операции без категории в аналитику" })).toHaveAttribute("aria-pressed", "true");
   const excluded = await page.evaluate(async () => {

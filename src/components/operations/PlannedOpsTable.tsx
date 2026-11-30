@@ -3,6 +3,7 @@ import type { PlannedOp } from "../../lib/plannedOps";
 import { useColumnResize, type ResizeColumn } from "../../hooks/useColumnResize";
 import { ListHeadCell, OperationListHead } from "./OperationList";
 import { PlannedFeedList } from "./PlannedFeedSection";
+import { useDisplayStore } from "../../store/useDisplayStore";
 
 /**
  * Колонки таблицы планов — те же, что у ленты «Операций» по дням, только
@@ -30,7 +31,10 @@ const PLAN_COLUMNS: ResizeColumn[] = [
  * удалить просроченную дату.
  */
 export function PlannedOpsTable({ ops, emptyText }: { ops: PlannedOp[]; emptyText?: string }) {
-  const resize = useColumnResize("recurring-plans", useAmountColumns(PLAN_COLUMNS), { mode: "grid" });
+  const hideActions = useDisplayStore((s) => s.hideActionsColumn);
+  const resize = useColumnResize("recurring-plans", useAmountColumns(
+    hideActions ? PLAN_COLUMNS.filter((column) => column.key !== "actions") : PLAN_COLUMNS
+  ), { mode: "grid" });
   return (
     <div className="rounded-xl border border-border overflow-hidden">
       <OperationListHead template={resize.template} pinnable={false}>
@@ -45,7 +49,7 @@ export function PlannedOpsTable({ ops, emptyText }: { ops: PlannedOp[]; emptyTex
             {c.label}
           </ListHeadCell>
         ))}
-        <div className="text-center">Действия</div>
+        {!hideActions && <div className="text-center">Действия</div>}
       </OperationListHead>
       <PlannedFeedList template={resize.template} grouped ops={ops} emptyText={emptyText} />
     </div>

@@ -194,6 +194,9 @@ export const SYNCED_FIELDS: readonly SyncedField[] = [
   field(useDisplayStore, "display.timeColumn", (s) => s.timeColumn, (v, s) =>
     isBool(v) ? s.setTimeColumn(v) : undefined
   ),
+  field(useDisplayStore, "display.hideActionsColumn", (s) => s.hideActionsColumn, (v, s) =>
+    isBool(v) ? s.setHideActionsColumn(v) : undefined
+  ),
   field(useDisplayStore, "display.newMark", (s) => s.newMark, (v, s) =>
     v === "dot" || v === "strip" || v === "fill" ? s.setNewMark(v) : undefined
   ),

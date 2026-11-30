@@ -1,5 +1,6 @@
+import { tableRowMenu } from "../store/useTableRowMenu";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ChevronDown, Coins, Copy, Scale, Target } from "lucide-react";
+import { ChevronUp, List, Pencil, ChevronDown, Coins, Copy, Scale, Target } from "lucide-react";
 import {
   hasTransfers,
   yearDiff,
@@ -478,7 +479,9 @@ export function BudgetYearTable({
         {/* Черта — на левом краю месяца, и в шапке, и в каждой строке: только
             так она читается сплошной линией. Отступы у крайних колонок больше
             обычных: без них черта прилипала к соседней «Разнице». */}
-        <td {...pin(0)} className={`${cls} ${edgeOf(slot)} text-muted ${pin(0).className}`}>
+        <td {...pin(0)}
+          {...(onEditPlan ? tableRowMenu<HTMLTableCellElement>([{ label: "Изменить план", icon: Pencil, run: onEditPlan }], false) : {})}
+          className={`${cls} ${edgeOf(slot)} text-muted ${pin(0).className}`}>
           {onEditPlan ? (
             // Подложка под курсором — как у факта: видно, что число нажимается.
             // На всю ширину колонки: пустой план — это один прочерк, и в него
@@ -495,7 +498,9 @@ export function BudgetYearTable({
             num(c.plan)
           )}
         </td>
-        <td {...pin(1)} className={`${cls} px-2 ${pin(1).className}`}>
+        <td {...pin(1)}
+          {...(!empty && onClick ? tableRowMenu<HTMLTableCellElement>([{ label: "Показать операции", icon: List, run: onClick }], false) : {})}
+          className={`${cls} px-2 ${pin(1).className}`}>
           {empty || !onClick ? (
             num(c.fact)
           ) : (
@@ -587,6 +592,9 @@ export function BudgetYearTable({
           как в дереве любой таблицы; числа — обычным цветом. */}
       <th
         scope="row"
+        {...(opts.group === undefined ? {} : tableRowMenu<HTMLTableCellElement>([
+          { label: expanded.has(opts.group) ? "Свернуть подкатегории" : "Показать подкатегории", icon: expanded.has(opts.group) ? ChevronUp : ChevronDown, run: () => toggle(opts.group!) },
+        ], false))}
         className={`sticky left-0 bg-panel group-hover:bg-panel2 text-left font-normal px-2 py-1.5 ${
           opts.nested ? "relative text-muted" : ""
         }`}

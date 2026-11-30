@@ -223,6 +223,8 @@ export function OperationActions({
   onSplit?: () => void;
   onDelete: () => void;
 }) {
+  const hideActions = useDisplayStore((s) => s.hideActionsColumn);
+  if (hideActions) return null;
   const stop = (fn: () => void) => (e: { stopPropagation: () => void }) => {
     e.stopPropagation();
     fn();

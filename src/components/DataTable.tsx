@@ -1,8 +1,8 @@
 import { useRangeToggle } from "../hooks/useRangeToggle";
-import { useCallback, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
-import type { LucideIcon } from "lucide-react";
+import { ArrowUpRight, ChevronDown, ChevronUp, FileText, type LucideIcon } from "lucide-react";
 import clsx from "clsx";
 import { useLazyList } from "../hooks/useLazyList";
 import { useColumnResize } from "../hooks/useColumnResize";
@@ -11,6 +11,9 @@ import { CardHeader } from "./CardHeader";
 import { Checkbox } from "./Checkbox";
 import { Cell, ExpandChevron, ExportButton, HeadCell, ShowMore, TreeElbow } from "./table/TableParts";
 import { useRevealRows } from "../hooks/useRevealRows";
+import { rowMenuInput } from "../lib/rowMenuInput";
+import { tableRowMenu, type RowAction } from "../store/useTableRowMenu";
+import { useDisplayStore } from "../store/useDisplayStore";
 import {
   COLUMN_TYPES,
   buildCsv,
@@ -92,6 +95,8 @@ interface Props<T> {
 
   onRowClick?: (row: T) => void;
   onRowDoubleClick?: (row: T) => void;
+  onRowContextMenu?: (row: T, event: MouseEvent<HTMLTableRowElement>) => void;
+  rowActions?: (row: T) => readonly RowAction[];
   /** Наведение на строку и уход с неё — для связки с графиком рядом. */
   onRowHover?: (row: T | null) => void;
   rowClassName?: (row: T) => string | undefined;
@@ -192,6 +197,8 @@ export function DataTable<T>({
   onSortChange,
   onRowClick,
   onRowDoubleClick,
+  onRowContextMenu,
+  rowActions,
   onRowHover,
   rowClassName,
   emptyText = "Нет данных",
@@ -218,10 +225,10 @@ export function DataTable<T>({
   footer,
 }: Props<T>) {
   // Колонки «только в выгрузку» на экране не рисуются.
-  const columns = useMemo(
-    () => (allColumns.some((c) => c.exportOnly) ? allColumns.filter((c) => !c.exportOnly) : allColumns),
-    [allColumns]
-  );
+  const hideActions = useDisplayStore((s) => s.hideActionsColumn);
+  const columns = useMemo(() => allColumns.filter((c) => !c.exportOnly &&
+    !(hideActions && (rowActions || onRowContextMenu) && c.type === "actions")
+  ), [allColumns, hideActions, rowActions, onRowContextMenu]);
   const defaultCol = columns.find((c) => c.key === defaultSortKey);
   const [ownSort, setOwnSort] = useState<SortState>({
     key: defaultSortKey,
@@ -481,9 +488,23 @@ export function DataTable<T>({
                 const isSelected = !!selection?.selected.has(f.key);
                 const toggles = f.hasChildren && !onRowClick;
                 const clickable = !!onRowClick || toggles;
+                const contextActions = [
+                  ...(rowActions?.(f.row) ?? [
+                    ...(onRowClick ? [{ label: "Открыть", icon: ArrowUpRight, run: () => onRowClick(f.row) }] : []),
+                    ...(onRowDoubleClick ? [{ label: "Открыть подробности", icon: FileText, run: () => onRowDoubleClick(f.row) }] : []),
+                  ]),
+                  ...(f.hasChildren ? [{
+                    label: expanded.has(f.key) ? "Свернуть" : "Развернуть",
+                    icon: expanded.has(f.key) ? ChevronUp : ChevronDown,
+                    run: () => toggleExpanded(f.key),
+                  }] : []),
+                ];
                 return (
                   <tr
                     key={f.key}
+                    {...(onRowContextMenu
+                      ? rowMenuInput<HTMLTableRowElement>((event) => onRowContextMenu(f.row, event))
+                      : contextActions.length ? tableRowMenu<HTMLTableRowElement>(contextActions) : {})}
                     onClick={
                       onRowClick
                         ? () => onRowClick(f.row)

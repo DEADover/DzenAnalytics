@@ -13,6 +13,7 @@ export function MenuItem({
   danger,
   disabled,
   hint,
+  role,
   title,
   onClick,
   children,
@@ -28,6 +29,7 @@ export function MenuItem({
   disabled?: boolean;
   /** Пояснение справа — например, во что превратится план. */
   hint?: ReactNode;
+  role?: "menuitem";
   /** Подсказка при наведении. */
   title?: string;
   onClick: () => void;
@@ -36,7 +38,8 @@ export function MenuItem({
   return (
     <button
       type="button"
-      role={checked === undefined ? undefined : "menuitemradio"}
+      role={checked === undefined ? role : "menuitemradio"}
+      tabIndex={role === "menuitem" ? -1 : undefined}
       aria-checked={checked}
       onClick={onClick}
       disabled={disabled}
@@ -49,7 +52,7 @@ export function MenuItem({
       {checked !== undefined ? (
         <Check className={clsx("w-4 h-4 shrink-0 text-accent", !checked && "invisible")} aria-hidden />
       ) : (
-        Icon && <Icon className="w-4 h-4 shrink-0" />
+        Icon && <Icon className="w-4 h-4 shrink-0" aria-hidden />
       )}
       <span className="flex-1 min-w-0 truncate">{children}</span>
       {hint && <span className="shrink-0 text-muted tabular-nums">{hint}</span>}

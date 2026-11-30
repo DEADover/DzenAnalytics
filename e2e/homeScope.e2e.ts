@@ -56,6 +56,21 @@ test("настройка включает фильтры и листание; с
   await expect(page.getByRole("button", { name: "Дальше операций нет" }).first()).toBeDisabled();
 });
 
+test("доходы по категориям показывают зарплату даже без расходов в этой категории", async ({ page }) => {
+  await connectZen(page, "/");
+  await toggleSettings(page, "Выбор месяца");
+  const categories = tile(page, "categories");
+  const rows = categories.locator("[data-categories-list] button");
+  await choose(categories, "Что показывать", "Доходы");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText("Зарплата");
+  await expect(rows.first()).toContainText(/150\s000/);
+
+  await choose(categories, "Что показывать", "Расходы");
+  await expect(rows.filter({ hasText: "Продукты" })).toBeVisible();
+  await expect(rows.filter({ hasText: "Зарплата" })).toHaveCount(0);
+});
+
 test("можно листать месяцы без панели и без применения сохранённых фильтров (#147)", async ({ page }) => {
   await connectZen(page, "/");
   await setFilter(page, "accounts", ["acc-cash"]);

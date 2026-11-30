@@ -1,6 +1,9 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useZenUsers } from "../hooks/useZenUsers";
-import { CounterpartyNoteButton } from "../components/CounterpartyNote";
+import { CounterpartyNoteButton, CounterpartyNoteEditor } from "../components/CounterpartyNote";
+import { useDisplayStore } from "../store/useDisplayStore";
+import { tableRowMenu } from "../store/useTableRowMenu";
+import { ClickableTableRow } from "../components/TableRowMenu";
 import { Checkbox } from "../components/Checkbox";
 import {
   AreaChart,
@@ -32,7 +35,9 @@ import {
   SlidersHorizontal,
   ArrowUpDown,
   ChevronDown,
+  ChevronUp,
   Check,
+  X,
   Pencil,
   LineChart as LineChartIcon,
   Settings2,
@@ -45,6 +50,7 @@ import {
   UserRound,
   TrendingUp,
   CalendarClock,
+  StickyNote,
 } from "lucide-react";
 import {
   debtPayeeKey,
@@ -453,6 +459,8 @@ interface NetPlotRow {
 }
 
 export function AccountsPage() {
+  const hideActions = useDisplayStore((s) => s.hideActionsColumn);
+  const [debtNote, setDebtNote] = useState<{ name: string; anchor: HTMLElement } | null>(null);
   const transactions = useDataStore((s) => s.transactions);
   const base = useDataStore((s) => s.rates.base);
   const rates = useDataStore((s) => s.rates);
@@ -936,9 +944,9 @@ export function AccountsPage() {
             // тексте таблиц.
             { key: "count", label: "Операции", type: "count", width: "7.75rem" },
           ]),
-      { key: "actions", label: "Действия", type: "actions", width: "7.5rem", resizable: false },
+      { key: hideActions ? "analytics" : "actions", label: hideActions ? "В аналитике" : "Действия", type: "actions", width: "7.5rem", resizable: false },
     ],
-    [capitalView, hasForeignCurrency, showOwner, showStatus]
+    [capitalView, hasForeignCurrency, showOwner, showStatus, hideActions]
   );
   const accountsResize = useColumnResize(
     capitalView ? "accounts-capital" : "accounts-movement",
@@ -2415,6 +2423,10 @@ export function AccountsPage() {
               return (
                 <div
                   key={a.account}
+                  {...tableRowMenu<HTMLDivElement>([
+                    { label: "Список операций", icon: List, run: () => openAccount(a.account) },
+                    ...(hasReal ? [{ label: "Изменить счёт", icon: Pencil, run: () => openAccountEditor(a.id) }] : []),
+                  ])}
                   className={`p-4 rounded-lg border transition-colors ${
                     isSel
                       ? "bg-accent/10 border-accent"
@@ -2635,7 +2647,7 @@ export function AccountsPage() {
                       </SortTh>
                     </>
                   )}
-                  <HeadCell type="actions" label="Действия" colKey="actions" />
+                  <HeadCell type="actions" label={hideActions ? "В аналитике" : "Действия"} colKey={hideActions ? "analytics" : "actions"} />
                 </tr>
               </thead>
               <tbody>
@@ -2724,6 +2736,13 @@ export function AccountsPage() {
                   return (
                     <Fragment key={a.account}>
                     <tr
+                      {...tableRowMenu<HTMLTableRowElement>([
+                        { label: "Список операций", icon: List, run: () => openAccount(a.account) },
+                        { label: sliceExcludedAccounts.has(a.account) ? "Вернуть счёт в аналитику" : "Исключить счёт из аналитики",
+                          icon: sliceExcludedAccounts.has(a.account) ? Eye : EyeOff, run: () => void toggleSliceAccount(a.account) },
+                        ...(hasReal ? [{ label: "Изменить счёт", icon: Pencil, run: () => openAccountEditor(a.id) }] : []),
+                        ...(debt ? [{ label: debtsOpen ? "Свернуть контрагентов" : "Показать контрагентов", icon: debtsOpen ? ChevronUp : ChevronDown, run: () => toggleDebts(a.account) }] : []),
+                      ])}
                       onClick={() => selectAccount(isSel ? null : a.account)}
                       onDoubleClick={() => openAccountEditor(a.id)}
                       className={`align-middle cursor-pointer group ${
@@ -2843,7 +2862,7 @@ export function AccountsPage() {
                       )}
                       <td className={cellClass("actions")}>
                         <div className="flex items-center justify-center gap-0.5">
-                          <button
+                          {!hideActions && <button
                             onClick={(e) => {
                               e.stopPropagation();
                               openAccount(a.account);
@@ -2853,7 +2872,7 @@ export function AccountsPage() {
                             aria-label="Список операций"
                           >
                             <List className="w-4 h-4" />
-                          </button>
+                          </button>}
                           {/* Исключение счёта из сводной аналитики — та же
                               галочка «В аналитике», что у категорий, и правит
                               она активный разрез (#14). */}
@@ -2880,15 +2899,15 @@ export function AccountsPage() {
                             }
                           >
                             {sliceExcludedAccounts.has(a.account) ? (
-                              <EyeOff className="w-4 h-4" />
+                              <EyeOff className="w-4 h-4" aria-hidden />
                             ) : (
-                              <Eye className="w-4 h-4" />
+                              <Eye className="w-4 h-4" aria-hidden />
                             )}
                           </button>
                           {/* Редактор счёта — следующая итерация. Кнопка стоит
                               только у настоящих счетов из Дзен-мани: у строки,
                               собранной из CSV, править нечего. */}
-                          {hasReal && (
+                          {!hideActions && hasReal && (
                             <button
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -2911,6 +2930,12 @@ export function AccountsPage() {
                       debtRows.map((d, di) => (
                         <tr
                           key={`${a.account} ${d.payee}`}
+                          {...tableRowMenu<HTMLTableRowElement>([
+                            { label: "Список операций", icon: List, run: () => openDebtCounterparty(a.account, d) },
+                            ...(d.payee !== NO_COUNTERPARTY ? [{
+                              label: "Заметка о контрагенте", icon: StickyNote, run: (anchor: HTMLElement) => setDebtNote({ name: d.payee, anchor }),
+                            }] : []),
+                          ])}
                           onClick={() => openDebtCounterparty(a.account, d)}
                           className={clsx(
                             "cursor-pointer hover:bg-panel2/50",
@@ -2962,9 +2987,9 @@ export function AccountsPage() {
                               как кнопки самого счёта; та же, что в
                               «Контрагентах» у этого имени. */}
                           <td className={cellClass("actions")}>
-                            <div className="flex items-center justify-center">
+                            {!hideActions && <div className="flex items-center justify-center">
                               {d.payee !== NO_COUNTERPARTY && <CounterpartyNoteButton name={d.payee} />}
-                            </div>
+                            </div>}
                           </td>
                         </tr>
                       ))}
@@ -3010,6 +3035,7 @@ export function AccountsPage() {
           </div>
         )}
       </div>
+      {debtNote && <CounterpartyNoteEditor name={debtNote.name} open anchorRef={{ current: debtNote.anchor }} onClose={() => setDebtNote(null)} />}
 
       {/* Доходность вкладов — сразу под списком счетов: это подробности по части
           тех же счетов, а не отдельный отчёт после графиков, где блок стоял
@@ -3066,21 +3092,22 @@ export function AccountsPage() {
                 {depositRows.map((r) => {
                   const p = r.projection;
                   const done = p.daysLeft === 0;
-                  const isSel = selectedAccount === accountKeyOf(r.account);
+                  const key = accountKeyOf(r.account);
+                  const isSel = selectedAccount === key;
                   // Условия договора — в подсказке к названию: они объясняют
                   // все числа строки, но строка таблицы остаётся одной.
                   const terms = `${formatDate(r.account.startDate ?? "", "short")} — ${formatDate(p.endDate, "short")}${p.compounded ? " · С капитализацией" : ""}`;
                   return (
-                    <tr
+                    <ClickableTableRow
                       key={r.account.id}
-                      onClick={() =>
-                        selectAccount(isSel ? null : accountKeyOf(r.account))
-                      }
+                      actionLabel={isSel ? "Снять выделение счёта" : "Выбрать счёт"}
+                      actionIcon={isSel ? X : Check}
+                      onActivate={() => selectAccount(isSel ? null : key)}
                       className={`cursor-pointer group ${
                         isSel ? "bg-accent/10" : "hover:bg-panel2/50"
                       }`}
                     >
-                      <td className={cellClass("text")} title={`${dir.label(accountKeyOf(r.account))}: ${terms}`}>
+                      <td className={cellClass("text")} title={`${dir.label(key)}: ${terms}`}>
                         <div className="flex items-center gap-2 min-w-0">
                           <span className="flex shrink-0">
                             <AccountLogo
@@ -3090,7 +3117,7 @@ export function AccountsPage() {
                             />
                           </span>
                           <span className="truncate group-hover:text-accent">
-                            {dir.label(accountKeyOf(r.account))}
+                            {dir.label(key)}
                           </span>
                         </div>
                       </td>
@@ -3115,7 +3142,7 @@ export function AccountsPage() {
                       <td className={cellClass("main")}>
                         {formatMoney(p.atMaturity, base)}
                       </td>
-                    </tr>
+                    </ClickableTableRow>
                   );
                 })}
               </tbody>

@@ -79,4 +79,14 @@ test("копия правила: повтор не сохранить, испр�
     return useCategoryRulesStore.getState().rules.map((r) => (r as { enabled?: boolean }).enabled);
   });
   expect(enabled).toEqual([true, true, true, false]);
+
+  await page.goto("/settings?tab=interface");
+  await page.getByRole("switch", { name: "Скрыть столбец действий" }).click();
+  await page.goto("/rules");
+  const table = page.locator("main table");
+  await expect(table.getByRole("columnheader", { name: "Действия" })).toHaveCount(0);
+  await expect(rows.first().getByRole("button", { name: "Копировать правило" })).toHaveCount(0);
+  await rows.first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Копировать правило" }).click();
+  await expect(dialog).toContainText("Копия правила");
 });

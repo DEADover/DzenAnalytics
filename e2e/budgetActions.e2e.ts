@@ -158,10 +158,29 @@ test("план одной декабрьской статьи копируетс
   await connectZen(page, "/budgets");
   await setPushMode(page, "manual");
   await page.getByRole("button", { name: "Год", exact: true }).click();
-  await page.getByRole("button", { name: /^Изменить план: Продукты · Дек/ }).click();
-  await page.getByRole("button", { name: "Копировать на другие месяцы", exact: true }).click();
+  const decemberPlan = page.getByRole("button", { name: /^Изменить план: Продукты · Дек/ });
+  await decemberPlan.click();
+  const copyMonths = page.getByRole("button", { name: "Копировать на другие месяцы", exact: true });
+  const surface = page.locator("[data-popover-surface]").filter({ has: copyMonths });
+  const anchor = (await decemberPlan.boundingBox())!;
+  const position = () => surface.evaluate((el) => {
+    const { top, bottom, height } = el.getBoundingClientRect();
+    return { top, bottom, height };
+  });
+  await expect(surface).toHaveCSS("opacity", "1");
+  const closed = await position();
+  const opensUp = closed.bottom < anchor.y;
+  const attachedEdge = opensUp ? "bottom" : "top";
+
+  await copyMonths.click();
   const nextYear = page.getByRole("group", { name: "2027", exact: true });
   await expect(nextYear.getByRole("button")).toHaveCount(12);
+  await expect.poll(async () => (await position()).height).toBeGreaterThan(closed.height + 40);
+  await expect.poll(async () => Math.abs((await position())[attachedEdge] - closed[attachedEdge])).toBeLessThan(1);
+  await copyMonths.click();
+  await expect.poll(async () => Math.abs((await position()).height - closed.height)).toBeLessThan(1);
+  await expect.poll(async () => Math.abs((await position())[attachedEdge] - closed[attachedEdge])).toBeLessThan(1);
+  await copyMonths.click();
   await nextYear.getByRole("button", { name: "Февраль 2027", exact: true }).click();
   await nextYear.getByRole("button", { name: "Ноябрь 2027", exact: true }).click();
   await page.getByRole("button", { name: "Сохранить", exact: true }).click();

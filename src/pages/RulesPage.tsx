@@ -19,6 +19,8 @@ import {
   X,
 } from "lucide-react";
 import { useRuleHintsStore } from "../store/useRuleHintsStore";
+import { useDisplayStore } from "../store/useDisplayStore";
+import { tableRowMenu } from "../store/useTableRowMenu";
 import { buildRuleSuggestions, type RuleSuggestion } from "../lib/ruleSuggestions";
 import clsx from "clsx";
 import {
@@ -482,7 +484,8 @@ export function RulesPage() {
     await refresh();
   }
 
-  const resize = useColumnResize("rules", RULE_COLUMNS, { lead: RULE_LEAD });
+  const hideActions = useDisplayStore((s) => s.hideActionsColumn);
+  const resize = useColumnResize("rules", hideActions ? RULE_COLUMNS.filter((column) => column.key !== "actions") : RULE_COLUMNS, { lead: RULE_LEAD });
 
   if (transactions.length === 0) return <EmptyState />;
 
@@ -835,12 +838,12 @@ export function RulesPage() {
                     colKey="count"
                     resize={resize.handle("count")}
                   />
-                  <HeadCell
+                  {!hideActions && <HeadCell
                     type="actions"
                     label="Действия"
                     width={resize.custom ? undefined : "6rem"}
                     colKey="actions"
-                  />
+                  />}
                 </tr>
               </thead>
               <tbody>
@@ -861,6 +864,14 @@ export function RulesPage() {
                   return (
                     <tr
                       key={rule.id}
+                      {...tableRowMenu<HTMLTableRowElement>([
+                        { label: "Изменить правило", icon: Pencil, run: () => setEditing(rule) },
+                        { label: "Копировать правило", icon: Copy, run: () => setEditing({ copyOf: rule }) },
+                        { label: "Поднять правило", icon: ChevronUp, disabled: idx === 0, run: () => void move(rule.id, -1).then(refresh) },
+                        { label: "Опустить правило", icon: ChevronDown, disabled: idx === rules.length - 1, run: () => void move(rule.id, 1).then(refresh) },
+                        { label: "Показать совпадения", icon: ListChecks, disabled: count === 0, run: () => openMatches(rule) },
+                        { label: "Удалить правило", icon: Trash2, danger: true, run: () => void removeRule(rule) },
+                      ])}
                       draggable
                       onDragStart={(e) => {
                         setDragId(rule.id);
@@ -1046,7 +1057,7 @@ export function RulesPage() {
                           <span className="text-muted px-1">—</span>
                         )}
                       </td>
-                      <td className={cellClass("actions")}>
+                      {!hideActions && <td className={cellClass("actions")}>
                         <div className="flex items-center justify-center gap-0.5">
                           <button
                             onClick={(e) => {
@@ -1082,7 +1093,7 @@ export function RulesPage() {
                             <Trash2 className="w-4 h-4" />
                           </button>
                         </div>
-                      </td>
+                      </td>}
                     </tr>
                   );
                 })}

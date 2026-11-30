@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { LucideIcon } from "lucide-react";
+import { List, ListFilter, type LucideIcon } from "lucide-react";
 import { formatMoney, formatNum, formatPct } from "../lib/format";
 import { diffSortValue, type DiffMode } from "../lib/diffMode";
 import { CategoryDot } from "./CategoryDot";
@@ -234,6 +234,10 @@ export function CategoryTable({
       onExpandedChange={onExpandedChange}
       defaultSortKey="value"
       onRowClick={onRowClick}
+      rowActions={compare?.onClick ? (row) => [
+        { label: `Показать операции · ${valueLabel}`, icon: List, run: () => onRowClick(row) },
+        { label: `Показать операции · ${compare.label}`, icon: ListFilter, run: () => compare.onClick?.(row) },
+      ] : undefined}
       onRowHover={onHover}
       rowClassName={(r) => (hoverKey && hoverKey === r.key ? "bg-panel2/50" : undefined)}
       exportable={!!exportName}

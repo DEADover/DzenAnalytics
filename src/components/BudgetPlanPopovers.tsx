@@ -126,7 +126,7 @@ export function PlanCellPopover({
   // чтобы измерить себя, и скрытое поле фокус не принимает.
   const inputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
-    const id = requestAnimationFrame(() => inputRef.current?.focus());
+    const id = requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
     return () => cancelAnimationFrame(id);
   }, []);
   const amount = Number(value.replace(",", "."));
@@ -151,8 +151,8 @@ export function PlanCellPopover({
       open
       anchorRef={anchorRef}
       onClose={onClose}
-      repositionOnResize
-      className="w-40 max-h-[calc(100dvh-16px)] overflow-y-auto card p-2.5 shadow-lg"
+      fitResizableContent
+      className="w-40 overflow-y-auto card p-2.5 shadow-lg"
     >
       <form
         onSubmit={(e) => {

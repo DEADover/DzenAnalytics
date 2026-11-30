@@ -9,6 +9,7 @@ import { TONE_CLASS } from "../components/table/tableKit";
 import { OperationListRow } from "../components/operations/OperationList";
 import { OperationAmount, OperationCategory, OperationComment, OperationPayee } from "../components/operations/OperationCells";
 import { AccountName } from "../components/AccountName";
+import { useDisplayStore } from "../store/useDisplayStore";
 
 /**
  * Строки планов с меню «⋯» (само меню и его окна — в `usePlanActions`).
@@ -20,7 +21,8 @@ import { AccountName } from "../components/AccountName";
 /** `time` — в сетке есть столбец «Время» ленты: у плана времени нет, ячейка пустая. */
 export function usePlanRows(template: string, time = false) {
   const today = localToday();
-  const { openMenu, menuOpId, overlay } = usePlanActions();
+  const hideActions = useDisplayStore((s) => s.hideActionsColumn);
+  const { openMenu, openContextMenu, menuOpId, overlay } = usePlanActions();
 
   /** Строка плана; `grouped` — лента по дням, дата стоит в шапке дня. */
   const renderRow = (p: PlannedOp, grouped: boolean) => {
@@ -31,7 +33,8 @@ export function usePlanRows(template: string, time = false) {
         key={p.id}
         template={template}
         selected={menuOpId === p.id}
-        // Действия — только по «⋯»: клик по строке ничего не делает, чтобы
+        onContextMenu={(event) => openContextMenu(p, event)}
+        // Действия — по «⋯» или правым кликом: обычный клик по строке ничего не делает, чтобы
         // случайное касание не открывало меню.
         // Будущие — приглушены: их время ещё не пришло. Просроченные — в
         // полную силу, с красной полосой слева и лёгкой заливкой: с ними надо
@@ -83,7 +86,7 @@ export function usePlanRows(template: string, time = false) {
         >
           <OperationAmount tx={tx} />
         </div>
-        <div data-cell="actions" className="flex items-center justify-center">
+        {!hideActions && <div data-cell="actions" className="flex items-center justify-center">
           <button
             type="button"
             className="btn-icon"
@@ -97,7 +100,7 @@ export function usePlanRows(template: string, time = false) {
           >
             <MoreHorizontal className="w-4 h-4" />
           </button>
-        </div>
+        </div>}
       </OperationListRow>
     );
     };

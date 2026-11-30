@@ -160,7 +160,7 @@ export interface DashboardModel {
   months: MonthBucket[];
   /** История месяцев и прогноз следом за ней. */
   forecast: { ym: string; income: number; expense: number; isForecast: boolean }[];
-  /** Категории текущего периода, по убыванию расхода. */
+  /** Доходы и расходы по категориям выбранного периода. */
   categories: CategoryBucket[];
   /** Категории, которые в этом месяце заметно разогнались. */
   spikes: MonthSpike[];
@@ -287,7 +287,7 @@ export function useDashboardModel(opts: DashboardModelOptions = {}): DashboardMo
   );
 
   const categories = useMemo(
-    () => groupByCategory(thisMonthTxs, "top").filter((c) => c.expense > 0),
+    () => groupByCategory(thisMonthTxs, "top"),
     [thisMonthTxs]
   );
 
@@ -470,7 +470,9 @@ export function useDashboardModel(opts: DashboardModelOptions = {}): DashboardMo
   // Факт по статьям за месяц — в том же виде, в каком его ждёт фильтр наблюдений.
   const factByCategory = useMemo(() => {
     const map = new Map<string, number>();
-    for (const c of categories) map.set(c.category, c.expense);
+    for (const c of categories) {
+      if (c.expense > 0) map.set(c.category, c.expense);
+    }
     return map;
   }, [categories]);
 

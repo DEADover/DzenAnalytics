@@ -1,5 +1,6 @@
+import { tableRowMenu } from "../store/useTableRowMenu";
 import { useMemo, useState } from "react";
-import { ArrowLeftRight, GitCompare } from "lucide-react";
+import { CalendarDays, CalendarRange, ArrowLeftRight, GitCompare } from "lucide-react";
 import { useDataStore } from "../store/useDataStore";
 import { useAnalyticsTransactions } from "../hooks/useAnalyticsTransactions";
 import { useFiltersStore, applyFilters } from "../store/useFiltersStore";
@@ -1086,7 +1087,10 @@ export function ComparePage() {
             </thead>
             <tbody>
               {METRICS.map((m) => (
-                <tr key={m.key} className="hover:bg-panel2/50">
+                <tr key={m.key} {...tableRowMenu<HTMLTableRowElement>([
+                  { label: "Показать операции периода А", icon: CalendarDays, run: () => openPeriod("A") },
+                  { label: "Показать операции периода Б", icon: CalendarRange, run: () => openPeriod("B") },
+                ])} className="hover:bg-panel2/50">
                   <td className="table-td whitespace-nowrap" title={m.hint}>
                     {m.label}
                   </td>

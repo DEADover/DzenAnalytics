@@ -1,6 +1,9 @@
+import { tableRowMenu } from "../store/useTableRowMenu";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Select } from "./Select";
 import {
+  ChevronDown,
+  ChevronUp,
   CheckCircle2,
   AlertTriangle,
   AlertCircle,
@@ -386,6 +389,7 @@ function LogTableRow({
   return (
     <>
       <tr
+        {...(hasDetails ? tableRowMenu<HTMLTableRowElement>([{ label: expanded ? "Свернуть подробности" : "Показать подробности", icon: expanded ? ChevronUp : ChevronDown, run: onToggle }]) : {})}
         onClick={hasDetails ? onToggle : undefined}
         className={hasDetails ? "cursor-pointer hover:bg-panel2/50" : undefined}
       >

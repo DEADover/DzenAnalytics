@@ -4,6 +4,9 @@ import type { SelectGesture } from "../lib/rangeSelection";
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, Calendar, Clock, Coins, Copy, List, Trash2, Undo2, X } from "lucide-react";
 import { useDataStore } from "../store/useDataStore";
+import { useDisplayStore } from "../store/useDisplayStore";
+import { openTableRowMenu } from "../store/useTableRowMenu";
+import { escapeLayerCount } from "../lib/escapeStack";
 import { useEditsStore } from "../store/useEditsStore";
 import { useDeletedStore } from "../store/useDeletedStore";
 import { useDeletedPayloadsStore } from "../store/useDeletedPayloadsStore";
@@ -432,7 +435,7 @@ function DeletedFeed({
   useEffect(() => {
     if (!hasSelection || confirmOpen || sortOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setSelected(new Set());
+      if (e.key === "Escape" && escapeLayerCount() === 0) setSelected(new Set());
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -451,9 +454,11 @@ function DeletedFeed({
     deleted: !byDeletion,
     status: mode === "cloud",
   };
+  const hideActions = useDisplayStore((s) => s.hideActionsColumn);
   const columns = useMemo(
-    () => feedColumns({ date: cols.date, deleted: cols.deleted, status: cols.status }),
-    [cols.date, cols.deleted, cols.status]
+    () => feedColumns({ date: cols.date, deleted: cols.deleted, status: cols.status })
+      .filter((column) => !hideActions || column.key !== "actions"),
+    [cols.date, cols.deleted, cols.status, hideActions]
   );
   const resize = useColumnResize(`deleted-${mode}`, useAmountColumns(columns), { mode: "grid" });
   const template = resize.template;
@@ -616,7 +621,7 @@ function DeletedFeed({
               <ListHeadCell col="amount" className="text-right" resize={resize.handle("amount")}>
                 Сумма
               </ListHeadCell>
-              <div className="text-center">Действия</div>
+              {!hideActions && <div className="text-center">Действия</div>}
             </OperationListHead>
             {days
               ? days.map((day) => (
@@ -710,8 +715,14 @@ function FeedRowView({
   onCancel?: () => void;
 }) {
   const { tx } = row;
+  const hideActions = useDisplayStore((s) => s.hideActionsColumn);
+  const restoreAction = row.status === "restore-pending"
+    ? onCancel && { label: "Отменить возврат", icon: X, run: onCancel }
+    : { label: "Вернуть операцию", icon: Undo2, run: onRestore };
   return (
-    <OperationListRow template={template} selected={selected} onToggleSelect={onToggleSelect}>
+    <OperationListRow template={template} selected={selected} onToggleSelect={onToggleSelect}
+      onContextMenu={restoreAction ? (event) => openTableRowMenu(event, [restoreAction]) : undefined}
+    >
       <Checkbox checked={selected} stopPropagation onChange={(_, gesture) => onToggleSelect(gesture)} label="Выбрать операцию" />
       {cols.date && (
         <div className="text-muted tabular-nums whitespace-nowrap">{formatDate(tx.date, "full")}</div>
@@ -736,7 +747,7 @@ function FeedRowView({
       >
         <OperationAmount tx={tx} />
       </div>
-      <div data-cell="actions" className="flex items-center justify-center">
+      {!hideActions && <div data-cell="actions" className="flex items-center justify-center">
         {row.status === "restore-pending" ? (
           onCancel && (
             <button
@@ -766,7 +777,7 @@ function FeedRowView({
             <Undo2 className="w-4 h-4" />
           </button>
         )}
-      </div>
+      </div>}
     </OperationListRow>
   );
 }

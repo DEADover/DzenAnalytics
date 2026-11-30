@@ -6,6 +6,8 @@ import { eventWhen } from "../../lib/whatifView";
 import { shiftPeriod } from "../../lib/period";
 import { parseAmountInput } from "../../lib/splitTransaction";
 import { newWhatIfId } from "../../store/useWhatIfStore";
+import { tableRowMenu } from "../../store/useTableRowMenu";
+import { useDisplayStore } from "../../store/useDisplayStore";
 import { SectionCard } from "../SectionCard";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "../Modal";
 import { Segmented } from "../Segmented";
@@ -39,6 +41,7 @@ export function WhatIfEvents({
   onChange: (next: ScenarioEvent[]) => void;
 }) {
   const [editing, setEditing] = useState<ScenarioEvent | "new" | null>(null);
+  const hideActions = useDisplayStore((s) => s.hideActionsColumn);
   const sorted = [...events].sort((a, b) => a.start.localeCompare(b.start));
 
   return (
@@ -60,48 +63,55 @@ export function WhatIfEvents({
         </div>
       ) : (
         <ul className="divide-y divide-border -my-1">
-          {sorted.map((e) => (
-            <li key={e.id} className="flex items-center gap-3 py-2">
-              <div className="min-w-0 flex-1">
-                <div className="text-sm truncate">
-                  {e.title || (e.sign === "income" ? "Поступление" : "Трата")}
+          {sorted.map((e) => {
+            const edit = () => setEditing(e);
+            const remove = () => onChange(events.filter((event) => event.id !== e.id));
+            return (
+              <li key={e.id} className="flex items-center gap-3 py-2" {...tableRowMenu<HTMLLIElement>([
+                { label: "Изменить событие", icon: Pencil, run: edit },
+                { label: "Удалить событие", icon: Trash2, danger: true, run: remove },
+              ])}>
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm truncate">
+                    {e.title || (e.sign === "income" ? "Поступление" : "Трата")}
+                  </div>
+                  <div className="text-xs text-muted truncate">
+                    {eventWhen(e)}
+                    {isPast(e, startYm) && <span className="text-warn"> · Прошло, не учитывается</span>}
+                  </div>
                 </div>
-                <div className="text-xs text-muted truncate">
-                  {eventWhen(e)}
-                  {isPast(e, startYm) && <span className="text-warn"> · Прошло, не учитывается</span>}
+                <div
+                  className={`text-sm tabular-nums shrink-0 ${e.sign === "income" ? "text-income" : "text-expense"}`}
+                >
+                  {e.sign === "income" ? "+" : "−"}
+                  {formatMoney(e.amount, base)}
+                  {e.kind === "monthly" && <span className="text-muted"> / мес</span>}
                 </div>
-              </div>
-              <div
-                className={`text-sm tabular-nums shrink-0 ${e.sign === "income" ? "text-income" : "text-expense"}`}
-              >
-                {e.sign === "income" ? "+" : "−"}
-                {formatMoney(e.amount, base)}
-                {e.kind === "monthly" && <span className="text-muted"> / мес</span>}
-              </div>
-              <div className="flex shrink-0">
-                <Tooltip content="Изменить">
-                  <button
-                    type="button"
-                    className="btn-ghost !p-1.5"
-                    aria-label="Изменить событие"
-                    onClick={() => setEditing(e)}
-                  >
-                    <Pencil className="w-3.5 h-3.5" />
-                  </button>
-                </Tooltip>
-                <Tooltip content="Удалить">
-                  <button
-                    type="button"
-                    className="btn-ghost !p-1.5 hover:text-expense"
-                    aria-label="Удалить событие"
-                    onClick={() => onChange(events.filter((x) => x.id !== e.id))}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </Tooltip>
-              </div>
-            </li>
-          ))}
+                {!hideActions && <div className="flex shrink-0">
+                  <Tooltip content="Изменить">
+                    <button
+                      type="button"
+                      className="btn-ghost !p-1.5"
+                      aria-label="Изменить событие"
+                      onClick={edit}
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                  </Tooltip>
+                  <Tooltip content="Удалить">
+                    <button
+                      type="button"
+                      className="btn-ghost !p-1.5 hover:text-expense"
+                      aria-label="Удалить событие"
+                      onClick={remove}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </Tooltip>
+                </div>}
+              </li>
+            );
+          })}
         </ul>
       )}
       {editing && (

@@ -16,6 +16,8 @@ import {
   Wand2,
 } from "lucide-react";
 import { useDataStore } from "../store/useDataStore";
+import { useDisplayStore } from "../store/useDisplayStore";
+import { openTableRowMenu } from "../store/useTableRowMenu";
 import { EDIT_STORE_KEYS, useEditsStore, type TransactionEdit } from "../store/useEditsStore";
 import { useFiltersStore, applyFilters } from "../store/useFiltersStore";
 import { useLocalPeriod } from "../hooks/useLocalPeriod";
@@ -307,7 +309,10 @@ export function UncategorizedPage() {
     downloadCsv(csvFileName("uncategorized"), text);
   }
 
-  const resize = useColumnResize("uncategorized", useAmountColumns(COLUMNS), { mode: "grid" });
+  const hideActions = useDisplayStore((s) => s.hideActionsColumn);
+  const resize = useColumnResize("uncategorized", useAmountColumns(
+    hideActions ? COLUMNS.filter((column) => column.key !== "actions") : COLUMNS
+  ), { mode: "grid" });
   const template = resize.template;
 
   if (transactions.length === 0) return <EmptyState />;
@@ -456,7 +461,7 @@ export function UncategorizedPage() {
               <ListHeadCell col="amount" className="text-right">
                 Сумма
               </ListHeadCell>
-              <div className="text-center">Действия</div>
+              {!hideActions && <div className="text-center">Действия</div>}
             </OperationListHead>
             {days
               ? days.map((day) => (
@@ -550,12 +555,19 @@ function Row({
   onApply: (s: CategorySuggestion) => void;
 }) {
   const key = suggestion ? suggestionKey(suggestion) : null;
+  const hideActions = useDisplayStore((s) => s.hideActionsColumn);
   return (
     <OperationListRow
       template={template}
       selected={selected}
       onToggleSelect={onToggleSelect}
       onOpen={onOpen}
+      onContextMenu={(event) => openTableRowMenu(event, [
+        ...(suggestion && !applied && key ? [{
+          label: "Применить подсказку", icon: CheckCircle2, disabled: busy, run: () => onApply(suggestion),
+        }] : []),
+        { label: "Открыть операцию", icon: Pencil, run: onOpen },
+      ])}
     >
       <Checkbox checked={selected} stopPropagation onChange={(_, gesture) => onToggleSelect(gesture)} label="Выбрать операцию" />
       <div className="text-muted tabular-nums whitespace-nowrap">{formatDate(tx.date, "full")}</div>
@@ -574,7 +586,7 @@ function Row({
       >
         <OperationAmount tx={tx} />
       </div>
-      <div data-cell="actions" className="flex items-center justify-center gap-0.5">
+      {!hideActions && <div data-cell="actions" className="flex items-center justify-center gap-0.5">
         {suggestion && !applied && key && (
           <button
             type="button"
@@ -604,7 +616,7 @@ function Row({
         >
           <Pencil className="w-4 h-4" />
         </button>
-      </div>
+      </div>}
     </OperationListRow>
   );
 }

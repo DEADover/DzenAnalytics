@@ -1,6 +1,10 @@
+import { tableRowMenu } from "../store/useTableRowMenu";
 import { localToday } from "../lib/period";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
+  ChevronDown,
+  ChevronUp,
+  List,
   Table as TableIcon,
   Download,
 } from "lucide-react";
@@ -678,7 +682,10 @@ function BodyRow({
 }) {
   if (hidden) return null;
   return (
-    <tr className="group hover:bg-panel2/50">
+    <tr {...tableRowMenu<HTMLTableRowElement>([
+      { label: "Показать операции за весь период", icon: List, disabled: row.values.every((value) => value === 0), run: () => onCell(null) },
+      ...(kids ? [{ label: collapsed ? "Развернуть подкатегории" : "Свернуть подкатегории", icon: collapsed ? ChevronDown : ChevronUp, run: onToggle }] : []),
+    ])} className="group hover:bg-panel2/50">
       {/* Подкатегория — строкой под родителем с уголком и приглушённым именем,
           как в дереве любой таблицы. Ячейка закреплена слева и непрозрачна:
           под ней уезжают столбцы при прокрутке вбок. */}
@@ -709,7 +716,11 @@ function BodyRow({
         )}
       </td>
       {row.values.map((v, i) => (
-        <td key={columns[i].key} className="table-td text-right p-0">
+        <td key={columns[i].key}
+          {...(v !== 0 ? tableRowMenu<HTMLTableCellElement>([
+            { label: `Показать операции · ${columns[i].label}`, icon: List, run: () => onCell(columns[i]) },
+          ], false) : {})}
+          className="table-td text-right p-0">
           <Cell value={v} base={base} onClick={() => onCell(columns[i])} />
         </td>
       ))}

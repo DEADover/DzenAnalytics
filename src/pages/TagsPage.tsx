@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Hash, Pencil, Cloud } from "lucide-react";
+import { List, Hash, Pencil, Cloud } from "lucide-react";
 import { useDataStore } from "../store/useDataStore";
 import { useFiltersStore, applyFilters } from "../store/useFiltersStore";
 import { useReportPeriodStore } from "../store/useReportPeriodStore";
@@ -468,6 +468,10 @@ export function TagsPage() {
       </div>
 
       <DataTable<TagRow>
+        rowActions={(row) => [
+          { label: "Показать операции", icon: List, run: () => openRow(row) },
+          ...(canRename && row.level === 0 ? [{ label: "Переименовать тег", icon: Pencil, run: () => setRenaming(row.tag) }] : []),
+        ]}
         icon={Hash}
         title="Все теги"
         info={

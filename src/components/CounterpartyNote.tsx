@@ -138,19 +138,27 @@ export function CounterpartyNoteButton({ name, className }: { name: string; clas
           <StickyNote className="w-4 h-4" fill={note ? "currentColor" : "none"} fillOpacity={note ? 0.15 : 0} />
         </button>
       </Tooltip>
-      <Popover open={open} anchorRef={anchor} onClose={() => setOpen(false)} align="right" className="card p-3 w-80">
-        {/* Клики внутри окошка не доходят до строки под ним. */}
-        <div onClick={(e) => e.stopPropagation()} className="space-y-2">
-          <div className="text-xs text-muted truncate">Заметка · {name}</div>
-          <CounterpartyNoteField key={name} name={name} rows={5} autoFocus />
-          <div className="flex justify-end">
-            <button type="button" className="btn-ghost text-sm" onClick={() => setOpen(false)}>
-              Готово
-            </button>
-          </div>
-        </div>
-      </Popover>
+      <CounterpartyNoteEditor name={name} open={open} anchorRef={anchor} onClose={() => setOpen(false)} />
     </span>
+  );
+}
+
+export function CounterpartyNoteEditor({ name, open, anchorRef, onClose }: {
+  name: string;
+  open: boolean;
+  anchorRef: React.RefObject<HTMLElement | null>;
+  onClose: () => void;
+}) {
+  return (
+    <Popover open={open} anchorRef={anchorRef} onClose={onClose} align="right" className="card p-3 w-80">
+      <div onClick={(e) => e.stopPropagation()} className="space-y-2">
+        <div className="text-xs text-muted truncate">Заметка · {name}</div>
+        <CounterpartyNoteField key={name} name={name} rows={5} autoFocus />
+        <div className="flex justify-end">
+          <button type="button" className="btn-ghost text-sm" onClick={onClose}>Готово</button>
+        </div>
+      </div>
+    </Popover>
   );
 }
 

@@ -53,6 +53,8 @@ import { SelectionBar } from "./SelectionBar";
 import { MergeSelectionAction } from "./operations/MergeSelectionAction";
 import { kindTotals } from "../lib/aggregations";
 import { queryMatcher } from "../lib/keyboardLayout";
+import { OperationContextMenu } from "./operations/OperationContextMenu";
+import { useOperationContextMenu } from "../hooks/useOperationContextMenu";
 
 
 export function TransactionsDrawer() {
@@ -80,6 +82,7 @@ export function TransactionsDrawer() {
   const [recurring, setRecurring] = useState<Transaction | null>(null);
   const { applySplit } = useSplitTransaction();
   const apiConnected = useZenmoneyStore((s) => !!s.token);
+  const { target: contextTarget, show: showContext, close: closeContext } = useOperationContextMenu();
 
   // ── Bulk selection + edit ──────────────────────────────────────────
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -126,7 +129,8 @@ export function TransactionsDrawer() {
   // поводы перезапускаться (выделение меняется на каждый клик), а перезапускать
   // из-за них блокировку прокрутки незачем.
   const escOnTop =
-    Boolean(editing) || Boolean(copying) || Boolean(splitting) || Boolean(recurring) || bulkOpen || mergeOpen;
+    Boolean(editing) || Boolean(copying) || Boolean(splitting) || Boolean(recurring) ||
+    bulkOpen || mergeOpen || contextTarget !== null;
   useEffect(() => {
     if (!open || escOnTop) return;
     const onKey = (e: KeyboardEvent) => {
@@ -149,6 +153,7 @@ export function TransactionsDrawer() {
   const [prevOpen, setPrevOpen] = useState(open);
   if (open !== prevOpen) {
     setPrevOpen(open);
+    if (contextTarget) closeContext();
     if (open) {
       setSearch("");
       if (selected.size > 0) setSelected(new Set());
@@ -160,6 +165,7 @@ export function TransactionsDrawer() {
   const [prevTx, setPrevTx] = useState(transactions);
   if (transactions !== prevTx) {
     setPrevTx(transactions);
+    if (contextTarget) closeContext();
     if (selected.size > 0) setSelected(new Set());
   }
 
@@ -492,6 +498,7 @@ export function TransactionsDrawer() {
                       selected={on}
                       onToggleSelect={toggle}
                       onOpen={() => setEditing(t)}
+                      onContextMenu={(event) => showContext(t, event)}
                       className={operationMarkClass(newMark, t, !!drafts[t.id])}
                     >
                       <Checkbox checked={on} stopPropagation onChange={(_, gesture) => toggle(gesture)} label="Выбрать операцию" />
@@ -528,6 +535,7 @@ export function TransactionsDrawer() {
             sort={sort}
             onSortChange={setSort}
             onRowDoubleClick={(t) => setEditing(t)}
+            onRowContextMenu={showContext}
             rowClassName={(t) => operationMarkClass(newMark, t, !!drafts[t.id])}
             selection={{ selected, onChange: setSelected, label: "Выбрать все операции" }}
             exportable={false}
@@ -538,6 +546,22 @@ export function TransactionsDrawer() {
         </div>
         </aside>
     </div>
+
+      {contextTarget && (
+        <OperationContextMenu
+          target={contextTarget}
+          onClose={closeContext}
+          onEdit={setEditing}
+          onCopy={apiConnected ? setCopying : undefined}
+          onSplit={apiConnected ? setSplitting : undefined}
+          onRecurring={apiConnected ? setRecurring : undefined}
+          onMarkSeen={async (tx) => {
+            await setEditMany([tx.id], { unseen: false });
+            await refresh();
+          }}
+          onDelete={handleDelete}
+        />
+      )}
 
       {selected.size > 0 && (
         <SelectionBar

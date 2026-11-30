@@ -31,8 +31,12 @@ interface Props {
   align?: "left" | "right";
   /** Force the popover width to equal the anchor's width (dropdowns/selects). */
   matchWidth?: boolean;
-  /** Reposition when the contents expand or shrink while open. */
-  repositionOnResize?: boolean;
+  /** Choose the roomier side once and let its contents scroll when needed. */
+  fitResizableContent?: boolean;
+  /** Точка внутри якоря. При прокрутке меню следует за строкой. */
+  anchorPoint?: { x: number; y: number; underAppHeader?: boolean };
+  /** Закрывать по клику снаружи, пропуская сам клик на страницу. */
+  nonModal?: boolean;
   /** Styling for the popover surface (e.g. "card p-1"). */
   className?: string;
   children: ReactNode;
@@ -52,16 +56,19 @@ export function Popover({
   onClose,
   align = "left",
   matchWidth,
-  repositionOnResize,
+  fitResizableContent = false,
+  anchorPoint,
+  nonModal = false,
   className,
   children,
 }: Props) {
   const menuRef = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<{ left: number; top: number; width?: number; up: boolean } | null>(
+  const [pos, setPos] = useState<{ left: number; top: number; bottom?: number; maxHeight?: number; width?: number; up: boolean } | null>(
     null
   );
   // Закрытое окно ещё доигрывает уход — до этого оно в дереве.
   const { mounted, closing, openKey } = usePresence(open);
+  const underAppHeader = anchorPoint?.underAppHeader ?? false;
 
   useLayoutEffect(() => {
     // Сбрасывать `pos` не нужно: список живёт только при `open`, а при
@@ -72,26 +79,44 @@ export function Popover({
     const anchor = anchorRef.current;
     const menu = menuRef.current;
     if (!anchor || !menu) return;
+    const header = underAppHeader ? document.querySelector(".app-header") : null;
     const update = () => {
-      const a = anchor.getBoundingClientRect();
+      const rect = anchor.getBoundingClientRect();
+      if (header && rect.bottom <= header.getBoundingClientRect().bottom) {
+        onClose();
+        return;
+      }
+      const x = rect.left + (anchorPoint?.x ?? 0);
+      const y = rect.top + (anchorPoint?.y ?? 0);
+      const a = anchorPoint ? { left: x, right: x, top: y, bottom: y, width: 0 } : rect;
       const width = matchWidth ? a.width : menu.offsetWidth;
-      const height = menu.offsetHeight;
-      const openUp = window.innerHeight - a.bottom < height + 12;
       const left = align === "right" ? a.right - width : a.left;
+      const below = window.innerHeight - a.bottom - 12;
+      const above = a.top - (header?.getBoundingClientRect().bottom ?? 0) - 12;
+      const up = fitResizableContent ? above > below : below < menu.offsetHeight;
       setPos({
         left: Math.max(8, Math.min(left, window.innerWidth - width - 8)),
-        top: openUp ? Math.max(8, a.top - height - 4) : a.bottom + 4,
+        top: up && !fitResizableContent ? Math.max(8, a.top - menu.offsetHeight - 4) : a.bottom + 4,
+        bottom: fitResizableContent && up ? window.innerHeight - a.top + 4 : undefined,
+        maxHeight: fitResizableContent ? Math.max(0, up ? above : below) : undefined,
         width: matchWidth ? width : undefined,
-        up: openUp,
+        up,
       });
     };
     update();
-    if (!repositionOnResize) return;
-    const observer = new ResizeObserver(update);
-    observer.observe(menu);
-    return () => observer.disconnect();
+    if (anchorPoint) {
+      const visibility = new IntersectionObserver(([entry]) => {
+        if (!entry.isIntersecting) onClose();
+      });
+      visibility.observe(anchor);
+      window.addEventListener("scroll", update, true);
+      return () => {
+        visibility.disconnect();
+        window.removeEventListener("scroll", update, true);
+      };
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, align, matchWidth, repositionOnResize]);
+  }, [open, align, matchWidth, fitResizableContent, anchorPoint, underAppHeader]);
 
   useEffect(() => {
     if (!open) return;
@@ -123,36 +148,58 @@ export function Popover({
     // Изменился размер окна — якорь наверняка переехал, тут закрываем без
     // разбора, кто источник.
     const onResize = () => onClose();
-    window.addEventListener("scroll", close, true);
+    if (!anchorPoint) window.addEventListener("scroll", close, true);
     window.addEventListener("resize", onResize);
     return () => {
       window.removeEventListener("scroll", close, true);
       window.removeEventListener("resize", onResize);
     };
-  }, [open, onClose, anchorRef]);
+  }, [open, onClose, anchorRef, anchorPoint]);
   // Escape — только верхнему слою: окно под списком остаётся (lib/escapeStack).
   useEscapeLayer(open, onClose);
+  useEffect(() => {
+    if (!open || !nonModal) return;
+    const dismissOutside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !menuRef.current?.contains(event.target)) onClose();
+    };
+    document.addEventListener("pointerdown", dismissOutside, true);
+    return () => document.removeEventListener("pointerdown", dismissOutside, true);
+  }, [open, nonModal, onClose]);
 
   if (!mounted) return null;
   const origin = pos?.up ? (align === "right" ? "up-right" : "up") : align === "right" ? "right" : "down";
+  const surface = (
+    <div
+      ref={menuRef}
+      {...{ [SURFACE_ATTR]: "" }}
+      key={openKey}
+      {...popSurfaceProps(closing, origin)}
+      className={clsx(underAppHeader ? "absolute pointer-events-auto" : "fixed z-[80]", className)}
+      style={
+        pos
+          ? {
+              left: pos.left,
+              top: pos.bottom !== undefined ? undefined : underAppHeader ? `calc(${pos.top}px - var(--app-header-h))` : pos.top,
+              bottom: pos.bottom,
+              maxHeight: pos.maxHeight,
+              width: pos.width,
+            }
+          : { left: -9999, top: 0, visibility: "hidden" }
+      }
+    >
+      {children}
+    </div>
+  );
   return createPortal(
     <>
       {/* Уходящее окно кликов уже не перехватывает — щит снимается сразу. */}
-      {!closing && <div className="fixed inset-0 z-[70]" onClick={onClose} />}
-      <div
-        ref={menuRef}
-        {...{ [SURFACE_ATTR]: "" }}
-        key={openKey}
-        {...popSurfaceProps(closing, origin)}
-        className={clsx("fixed z-[80]", className)}
-        style={
-          pos
-            ? { left: pos.left, top: pos.top, width: pos.width }
-            : { left: -9999, top: 0, visibility: "hidden" }
-        }
-      >
-        {children}
-      </div>
+      {!closing && !nonModal && <div className="fixed inset-0 z-[70]" onClick={onClose} />}
+      {underAppHeader ? (
+        // Обрезаем меню по краю шапки, в том числе под её полупрозрачным стеклом.
+        <div className="pointer-events-none fixed inset-x-0 bottom-0 top-[var(--app-header-h)] z-[80] overflow-hidden">
+          {surface}
+        </div>
+      ) : surface}
     </>,
     document.body
   );

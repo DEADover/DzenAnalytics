@@ -116,6 +116,7 @@ interface DisplayState {
    * операций, а лента и так широкая.
    */
   timeColumn: boolean;
+  hideActionsColumn: boolean;
   /**
    * Чем отмечать новые и ещё не отправленные операции: точкой на значке
    * категории или полоской по левому краю строки (#139). На большом мониторе
@@ -225,6 +226,7 @@ interface DisplayState {
   setStatementLine: (on: boolean) => Promise<void>;
   setCommentWrap: (on: boolean) => Promise<void>;
   setTimeColumn: (on: boolean) => Promise<void>;
+  setHideActionsColumn: (on: boolean) => Promise<void>;
   setNewMark: (style: NewMarkStyle) => Promise<void>;
   setColumnResize: (on: boolean) => Promise<void>;
   setFeedHeadSticky: (on: boolean) => Promise<void>;
@@ -255,6 +257,7 @@ export const useDisplayStore = create<DisplayState>((set, get) => ({
   commentWrap: true,
   amountInBase: false,
   timeColumn: false,
+  hideActionsColumn: false,
   newMark: "dot",
   columnResize: false,
   feedHeadSticky: false,
@@ -285,6 +288,7 @@ export const useDisplayStore = create<DisplayState>((set, get) => ({
       commentWrap?: boolean;
       amountInBase?: boolean;
       timeColumn?: boolean;
+      hideActionsColumn?: boolean;
       newMark?: string;
       columnResize?: boolean;
       feedHeadSticky?: boolean;
@@ -316,6 +320,7 @@ export const useDisplayStore = create<DisplayState>((set, get) => ({
       commentWrap: stored?.commentWrap !== false,
       amountInBase: stored?.amountInBase === true,
       timeColumn: stored?.timeColumn === true,
+      hideActionsColumn: stored?.hideActionsColumn === true,
       newMark: stored?.newMark === "strip" || stored?.newMark === "fill" ? stored.newMark : "dot",
       columnResize: stored?.columnResize === true,
       feedHeadSticky: stored?.feedHeadSticky === true,
@@ -370,6 +375,10 @@ export const useDisplayStore = create<DisplayState>((set, get) => ({
   setTimeColumn: async (on) => {
     set({ timeColumn: on });
     await db.saveJSON(KEY, { ...persisted(get()), timeColumn: on });
+  },
+  setHideActionsColumn: async (on) => {
+    set({ hideActionsColumn: on });
+    await db.saveJSON(KEY, { ...persisted(get()), hideActionsColumn: on });
   },
 
   setNewMark: async (style) => {
@@ -472,6 +481,7 @@ function persisted(s: DisplayState) {
     commentWrap: s.commentWrap,
     amountInBase: s.amountInBase,
     timeColumn: s.timeColumn,
+    hideActionsColumn: s.hideActionsColumn,
     newMark: s.newMark,
     columnResize: s.columnResize,
     feedHeadSticky: s.feedHeadSticky,

@@ -7,12 +7,13 @@
  * строкой и шапке, и строкам, чтобы ширины не разъезжались. Содержимое ячеек —
  * в `OperationCells`.
  */
-import { useEffect, useLayoutEffect, useRef, type ReactNode, type Ref } from "react";
+import { useEffect, useLayoutEffect, useRef, type MouseEventHandler, type ReactNode, type Ref } from "react";
 import { Pin, PinOff } from "lucide-react";
 import clsx from "clsx";
 import { formatNum } from "../../lib/format";
 import type { SelectGesture } from "../../lib/rangeSelection";
 import { useDisplayStore } from "../../store/useDisplayStore";
+import { rowMenuInput } from "../../lib/rowMenuInput";
 
 /**
  * Двойной кант вокруг ленты — как у карточек главной — и строка инструментов
@@ -174,6 +175,7 @@ export function OperationListRow({
   selected,
   onToggleSelect,
   onOpen,
+  onContextMenu,
   className,
   children,
 }: {
@@ -185,9 +187,11 @@ export function OperationListRow({
   onToggleSelect?: (gesture?: SelectGesture) => void;
   /** Двойной клик. Нет — открывать нечего, и выделение не ждёт второго клика. */
   onOpen?: () => void;
+  onContextMenu?: MouseEventHandler<HTMLDivElement>;
   children: ReactNode;
 }) {
   const clickSelects = useDisplayStore((s) => s.rowClickSelect);
+  const hideActions = useDisplayStore((s) => s.hideActionsColumn);
   const onClickSelect = clickSelects ? onToggleSelect : undefined;
   // Двойной клик В ЛЮБОМ СЛУЧАЕ проходит через одиночные, и строка успевала
   // мигнуть выделением. Поэтому выделение откладываем на порог двойного
@@ -204,6 +208,8 @@ export function OperationListRow({
 
   return (
     <div
+      {...(onContextMenu ? rowMenuInput(onContextMenu) : {})}
+      data-hide-actions={hideActions || undefined}
       // Shift + клик иначе растянул бы выделение текста от прошлого клика.
       onMouseDown={(e) => {
         if (onClickSelect && e.shiftKey) e.preventDefault();

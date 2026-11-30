@@ -86,6 +86,7 @@ export function DuplicateExclusionsModal({ onClose }: { onClose: () => void }) {
           </SectionEmpty>
         ) : (
           <DataTable<(typeof list)[number]>
+            rowActions={(r) => [{ label: "Удалить правило", icon: X, danger: true, run: () => void remove(r.signature) }]}
             bare
             exportable={false}
             data={list}

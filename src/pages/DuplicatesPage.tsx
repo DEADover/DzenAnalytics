@@ -3,6 +3,8 @@ import { useRangeToggle } from "../hooks/useRangeToggle";
 import { useEffect, useMemo, useState } from "react";
 import { AlertCircle, Calendar, Coins, Copy, CopyCheck, Layers, Pencil, ShieldOff, Trash2 } from "lucide-react";
 import { useDataStore } from "../store/useDataStore";
+import { useDisplayStore } from "../store/useDisplayStore";
+import { openTableRowMenu, tableRowMenu } from "../store/useTableRowMenu";
 import { useEditsStore } from "../store/useEditsStore";
 import type { TransactionEdit } from "../store/useEditsStore";
 import { useDuplicateExclusionsStore } from "../store/useDuplicateExclusionsStore";
@@ -197,7 +199,10 @@ export function DuplicatesPage() {
     [allOps, selected]
   );
 
-  const resize = useColumnResize("duplicates", useAmountColumns(COLUMNS), { mode: "grid" });
+  const hideActions = useDisplayStore((s) => s.hideActionsColumn);
+  const resize = useColumnResize("duplicates", useAmountColumns(
+    hideActions ? COLUMNS.filter((column) => column.key !== "actions") : COLUMNS
+  ), { mode: "grid" });
   const template = resize.template;
 
   if (transactions.length === 0) return <EmptyState />;
@@ -288,7 +293,7 @@ export function DuplicatesPage() {
             <ListHeadCell col="amount" className="text-right">
               Сумма
             </ListHeadCell>
-            <div className="text-center">Действия</div>
+            {!hideActions && <div className="text-center">Действия</div>}
           </OperationListHead>
           {lazy.visible.map((g) => (
             <div key={`${g.signature}|${g.txs[0].id}`}>
@@ -306,6 +311,10 @@ export function DuplicatesPage() {
                   selected={selected.has(t.id)}
                   onToggleSelect={(gesture) => toggleOne(t.id, gesture)}
                   onOpen={() => setEditing(t)}
+                  onContextMenu={(event) => openTableRowMenu(event, [
+                    { label: "Изменить операцию", icon: Pencil, run: () => setEditing(t) },
+                    { label: "Удалить операцию", icon: Trash2, danger: true, run: () => void deleteOne(t) },
+                  ])}
                 >
                   <Checkbox
                     checked={selected.has(t.id)}
@@ -411,7 +420,10 @@ function GroupHeader({
       ? formatDate(first.date, "full")
       : `${formatDate(first.date, "full")} – ${formatDate(last.date, "full")}`;
   return (
-    <div className="px-4 py-2 border-b border-t border-border bg-panel2/60 flex items-center gap-3 text-sm flex-wrap">
+    <div {...tableRowMenu([
+      { label: copiesSelected ? "Снять отметку" : "Выбрать копии", icon: CopyCheck, run: onToggleCopies },
+      { label: "Не дубликаты", icon: ShieldOff, run: onNotDuplicates },
+    ])} className="px-4 py-2 border-b border-t border-border bg-panel2/60 flex items-center gap-3 text-sm flex-wrap">
       <div className="flex items-baseline gap-2 min-w-0">
         <span className="font-semibold truncate">{first.payee || first.categoryFull}</span>
         <span className="text-[13px] text-muted truncate">

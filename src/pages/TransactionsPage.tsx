@@ -3,9 +3,8 @@ import { useRangeToggle } from "../hooks/useRangeToggle";
 import type { SelectGesture } from "../lib/rangeSelection";
 import { accountKeyOf, txAccountKey } from "../lib/accountKey";
 import { AccountName } from "../components/AccountName";
-import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import {
-  Download,
   Plus,
   Pencil,
   Trash2,
@@ -44,7 +43,7 @@ import {
   OperationTime,
 } from "../components/operations/OperationCells";
 import { operationMarkClass } from "../lib/operationMarks";
-import { downloadCsv, TONE_CLASS } from "../components/table/tableKit";
+import { TONE_CLASS } from "../components/table/tableKit";
 import { SplitTransactionModal } from "../components/SplitTransactionModal";
 import { MakeRecurringModal } from "../components/operations/MakeRecurringModal";
 import { MergeSelectionAction } from "../components/operations/MergeSelectionAction";
@@ -68,7 +67,11 @@ import { PageHeader } from "../components/PageHeader";
 import { StatCell, StatRow } from "../components/SectionCard";
 import { formatMoney, formatNum, payeeSearchText } from "../lib/format";
 import { ScopedSearchInput, type SearchScope } from "../components/operations/ScopedSearchInput";
-import { kindLabel, operationTone } from "../lib/txKindStyle";
+import { operationTone } from "../lib/txKindStyle";
+import { OperationExportMenu } from "../components/operations/OperationExportMenu";
+import { OperationContextMenu } from "../components/operations/OperationContextMenu";
+import { useOperationContextMenu } from "../hooks/useOperationContextMenu";
+import { escapeLayerCount } from "../lib/escapeStack";
 import type { Transaction, TxKind } from "../types";
 import { SectionEmpty } from "../components/SectionEmpty";
 import { SortMenu, type SortOption } from "../components/SortMenu";
@@ -149,8 +152,8 @@ const OPS_COLUMNS: ResizeColumn[] = [
   { key: "actions", size: "118px", resizable: false },
 ];
 /** Колонки ленты: без даты — когда лента по дням, без времени — когда оно выключено. */
-function opsColumns(byDate: boolean, time: boolean): ResizeColumn[] {
-  return OPS_COLUMNS.filter((c) => (c.key !== "date" || !byDate) && (c.key !== "time" || time));
+function opsColumns(byDate: boolean, time: boolean, hideActions: boolean): ResizeColumn[] {
+  return OPS_COLUMNS.filter((c) => (c.key !== "date" || !byDate) && (c.key !== "time" || time) && (c.key !== "actions" || !hideActions));
 }
 
 const PAGE_SIZE = 100;
@@ -263,6 +266,7 @@ export function TransactionsPage() {
   const [copying, setCopying] = useState<Transaction | null>(null);
   const [splitting, setSplitting] = useState<Transaction | null>(null);
   const [recurring, setRecurring] = useState<Transaction | null>(null);
+  const { target: contextTarget, show: showContext, close: closeContext } = useOperationContextMenu();
   const { applySplit } = useSplitTransaction();
   // Окно объединения выделенных открыто — Escape принадлежит ему.
   const [mergeOpen, setMergeOpen] = useState(false);
@@ -279,6 +283,7 @@ export function TransactionsPage() {
   // handled by <Popover>.
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const addMenuRef = useRef<HTMLDivElement>(null);
+  const [exportOpen, setExportOpen] = useState(false);
 
   // ── Bulk selection + edit ──────────────────────────────────────────
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -298,12 +303,14 @@ export function TransactionsPage() {
     mergeOpen ||
     trashOpen ||
     addMenuOpen ||
+    exportOpen ||
+    contextTarget !== null ||
     sortOpen ||
     confirmOpen;
   useEffect(() => {
     if (selected.size === 0 || anythingOnTop) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setSelected(new Set());
+      if (e.key === "Escape" && escapeLayerCount() === 0) setSelected(new Set());
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -445,6 +452,7 @@ export function TransactionsPage() {
   // Счета выбраны в фильтре и через их границу ходили переводы: карточка
   // «Переводы» показывает, сколько пришло и ушло, а не перекладывание внутри.
   const borderTransfers = pickedAccounts && (totals.xferIn > 0 || totals.xferOut > 0);
+  const transferAmount = borderTransfers ? totals.xferIn - totals.xferOut : totals.xfer;
 
   // Lazy reveal: render PAGE_SIZE rows initially; an IntersectionObserver at
   // the bottom of the list increases this by another PAGE_SIZE whenever the
@@ -562,7 +570,8 @@ export function TransactionsPage() {
   // Лента по дням — без колонки даты: дата стоит в шапке дня.
   const byDate = sortMode === "date-desc" || sortMode === "date-asc";
   const timeColumn = useDisplayStore((s) => s.timeColumn);
-  const columns = useMemo(() => opsColumns(byDate, timeColumn), [byDate, timeColumn]);
+  const hideActions = useDisplayStore((s) => s.hideActionsColumn);
+  const columns = useMemo(() => opsColumns(byDate, timeColumn, hideActions), [byDate, timeColumn, hideActions]);
   const resize = useColumnResize("operations", useAmountColumns(columns), {
     mode: "grid",
   });
@@ -589,26 +598,6 @@ export function TransactionsPage() {
     }
     return Array.from(groups.entries());
   }, [visible, byDate]);
-
-  function exportCsv() {
-    const header = ["Дата", "Тип", "Категория", "Получатель", "Комментарий", "Счёт", "Сумма", "Валюта"];
-    const lines = [
-      header.join(";"),
-      ...sorted.map((t) =>
-        [
-          t.date,
-          kindLabel(t.kind),
-          `"${t.categoryFull.replace(/"/g, '""')}"`,
-          `"${(t.payee || "").replace(/"/g, '""')}"`,
-          `"${(t.comment || "").replace(/"/g, '""')}"`,
-          `"${t.account.replace(/"/g, '""')}"`,
-          t.amount,
-          t.currency,
-        ].join(";")
-      ),
-    ];
-    downloadCsv("dzenanalytics_операции.csv", lines.join("\n"));
-  }
 
   if (transactions.length === 0) return <EmptyState />;
 
@@ -653,16 +642,12 @@ export function TransactionsPage() {
         />
         <StatCell
           label="Переводы"
-          value={
-            borderTransfers
-              ? formatMoney(totals.xferIn - totals.xferOut, base, { signed: true })
-              : formatMoney(totals.xfer, base)
-          }
+          value={formatMoney(transferAmount, base, { signed: borderTransfers })}
           tone={
             borderTransfers
-              ? totals.xferIn - totals.xferOut > 0
+              ? transferAmount > 0
                 ? "income"
-                : totals.xferIn - totals.xferOut < 0
+                : transferAmount < 0
                   ? "expense"
                   : "default"
               : "default"
@@ -760,80 +745,108 @@ export function TransactionsPage() {
               onChange={setSortMode}
               onOpenChange={setSortOpen}
             />
-            <button onClick={exportCsv} className="btn-ghost text-xs whitespace-nowrap">
-              <Download className="w-3.5 h-3.5" />
-              CSV
-            </button>
-            {/* «Удалённые» без Дзен-мани — меню, а не ссылка: чтобы стереть
-                спрятанное, приходилось идти на отдельную страницу и возвращаться
-                обратно. С Дзен-мани стирать у нас нечего — удалённые хранит он
-                сам, и остаётся простая ссылка без счётчика: номера наших
-                удалений копятся всю жизнь, и число на значке только росло бы. */}
-            <div ref={trashRef} className="relative">
-              {deletedCount > 0 && !zenToken ? (
-                <button
-                  type="button"
-                  onClick={() => setTrashOpen((o) => !o)}
-                  aria-haspopup="menu"
-                  aria-expanded={trashOpen}
-                  aria-label={`Удалённые операции: ${deletedCount}`}
-                  title="Удалённые"
-                  className="relative btn-ghost text-xs !px-2"
-                >
-                  <Trash2 className="w-4 h-4" />
-                  <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-expense text-on-tone text-[10px] leading-4 text-center tabular-nums">
-                    {deletedCount}
-                  </span>
-                </button>
-              ) : (
-                <Link
-                  to="/trash"
-                  className="relative btn-ghost text-xs !px-2"
-                  title="Удалённые"
-                  aria-label="Удалённые операции"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </Link>
-              )}
-              <Popover
-                open={trashOpen}
-                anchorRef={trashRef}
-                onClose={() => setTrashOpen(false)}
-                align="right"
-                className="card p-1.5 shadow-lg w-64"
+            <OperationExportMenu
+              transactions={sorted}
+              summary={{
+                base,
+                income: totals.inc,
+                expense: totals.exp,
+                net: totals.net,
+                transfers: transferAmount,
+                signedTransfers: borderTransfers,
+                savings: totals.savings,
+                count: totals.count,
+              }}
+              timeColumn={timeColumn}
+              open={exportOpen}
+              onOpenChange={setExportOpen}
+              plannedOnly={apiConnected && plannedMode}
+            />
+            <div className="flex shrink-0 items-center gap-3">
+              <button
+                type="button"
+                onClick={() => filters.setOnlyNew(!filters.onlyNew)}
+                aria-pressed={filters.onlyNew}
+                aria-label="Только новые операции"
+                title="Только новые операции — ещё не просмотренные"
+                className="btn-ghost text-xs !px-2 aria-pressed:!text-accent aria-pressed:!bg-accent/10"
               >
-                <Link
-                  to="/trash"
-                  onClick={() => setTrashOpen(false)}
-                  className="w-full text-left rounded-lg px-3 py-2 hover:bg-panel2 flex gap-3 items-start"
-                >
-                  <Eye className="w-4 h-4 mt-0.5 shrink-0 text-accent" />
-                  <span>
-                    <span className="block text-sm font-medium">Просмотреть</span>
-                    <span className="block text-xs text-muted">
-                      Список удалённых и возврат
+                <span className="relative" aria-hidden="true">
+                  <List className="w-4 h-4" />
+                  <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-accent ring-1 ring-panel2" />
+                </span>
+              </button>
+              {/* «Удалённые» без Дзен-мани — меню, а не ссылка: чтобы стереть
+                  спрятанное, приходилось идти на отдельную страницу и возвращаться
+                  обратно. С Дзен-мани стирать у нас нечего — удалённые хранит он
+                  сам, и остаётся простая ссылка без счётчика: номера наших
+                  удалений копятся всю жизнь, и число на значке только росло бы. */}
+              <div ref={trashRef} className="relative">
+                {deletedCount > 0 && !zenToken ? (
+                  <button
+                    type="button"
+                    onClick={() => setTrashOpen((o) => !o)}
+                    aria-haspopup="menu"
+                    aria-expanded={trashOpen}
+                    aria-label={`Удалённые операции: ${deletedCount}`}
+                    title="Удалённые"
+                    className="relative btn-ghost text-xs !px-2"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-expense text-on-tone text-[10px] leading-4 text-center tabular-nums">
+                      {deletedCount}
                     </span>
-                  </span>
-                </Link>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTrashOpen(false);
-                    void emptyTrash();
-                  }}
-                  className="w-full text-left rounded-lg px-3 py-2 hover:bg-panel2 flex gap-3 items-start"
+                  </button>
+                ) : (
+                  <Link
+                    to="/trash"
+                    className="relative btn-ghost text-xs !px-2"
+                    title="Удалённые"
+                    aria-label="Удалённые операции"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </Link>
+                )}
+                <Popover
+                  open={trashOpen}
+                  anchorRef={trashRef}
+                  onClose={() => setTrashOpen(false)}
+                  align="right"
+                  className="card p-1.5 shadow-lg w-64"
                 >
-                  <Trash2 className="w-4 h-4 mt-0.5 shrink-0 text-expense" />
-                  <span>
-                    <span className="block text-sm font-medium">Удалить окончательно</span>
-                    <span className="block text-xs text-muted">
-                      Удалить {formatNum(deletedCount)}{" "}
-                      {pluralRu(deletedCount, ["операцию", "операции", "операций"])}{" "}
-                      безвозвратно
+                  <Link
+                    to="/trash"
+                    onClick={() => setTrashOpen(false)}
+                    className="w-full text-left rounded-lg px-3 py-2 hover:bg-panel2 flex gap-3 items-start"
+                  >
+                    <Eye className="w-4 h-4 mt-0.5 shrink-0 text-accent" />
+                    <span>
+                      <span className="block text-sm font-medium">Просмотреть</span>
+                      <span className="block text-xs text-muted">
+                        Список удалённых и возврат
+                      </span>
                     </span>
-                  </span>
-                </button>
-              </Popover>
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTrashOpen(false);
+                      void emptyTrash();
+                    }}
+                    className="w-full text-left rounded-lg px-3 py-2 hover:bg-panel2 flex gap-3 items-start"
+                  >
+                    <Trash2 className="w-4 h-4 mt-0.5 shrink-0 text-expense" />
+                    <span>
+                      <span className="block text-sm font-medium">Удалить окончательно</span>
+                      <span className="block text-xs text-muted">
+                        Удалить {formatNum(deletedCount)}{" "}
+                        {pluralRu(deletedCount, ["операцию", "операции", "операций"])}{" "}
+                        безвозвратно
+                      </span>
+                    </span>
+                  </button>
+                </Popover>
+              </div>
             </div>
           </>
         }
@@ -893,6 +906,7 @@ export function TransactionsPage() {
                 edits={edits}
                 drafts={drafts}
                 onEdit={openEditor}
+                onContextMenu={showContext}
                 onCopy={apiConnected ? setCopying : undefined}
                 onDelete={handleDelete}
                 onSplit={apiConnected ? setSplitting : undefined}
@@ -920,6 +934,7 @@ export function TransactionsPage() {
                 edited={!!edits[t.id]}
                 draft={!!drafts[t.id]}
                 onEdit={openEditor}
+                onContextMenu={showContext}
                 onCopy={apiConnected ? setCopying : undefined}
                 onDelete={handleDelete}
                 onSplit={apiConnected ? setSplitting : undefined}
@@ -935,6 +950,22 @@ export function TransactionsPage() {
           <LazyListFooter shown={visibleCount} total={feedRows.length} sentinelRef={sentinelRef} />
         )}
       </OperationListTray>
+
+      {contextTarget && (
+        <OperationContextMenu
+          target={contextTarget}
+          onClose={closeContext}
+          onEdit={openEditor}
+          onCopy={apiConnected ? setCopying : undefined}
+          onSplit={apiConnected ? setSplitting : undefined}
+          onRecurring={apiConnected ? setRecurring : undefined}
+          onMarkSeen={async (tx) => {
+            await setEdit(tx.id, { unseen: false });
+            await refresh();
+          }}
+          onDelete={handleDelete}
+        />
+      )}
 
       {recurring && <MakeRecurringModal tx={recurring} onClose={() => setRecurring(null)} />}
 
@@ -1078,6 +1109,7 @@ function HeaderRow({
   onToggleAll: () => void;
 }) {
   const timeColumn = useDisplayStore((s) => s.timeColumn);
+  const hideActions = useDisplayStore((s) => s.hideActionsColumn);
   return (
     <OperationListHead template={template}>
       {noSelect ? (
@@ -1120,7 +1152,7 @@ function HeaderRow({
       <ListHeadCell col="amount" className="text-right">
         Сумма
       </ListHeadCell>
-      <div className="text-center">Действия</div>
+      {!hideActions && <div className="text-center">Действия</div>}
     </OperationListHead>
   );
 }
@@ -1134,6 +1166,7 @@ function DayGroup({
   edits,
   drafts,
   onEdit,
+  onContextMenu,
   onCopy,
   onDelete,
   onSplit,
@@ -1149,6 +1182,7 @@ function DayGroup({
   edits: Record<string, unknown>;
   drafts: Record<string, unknown>;
   onEdit: (t: Transaction) => void;
+  onContextMenu: (t: Transaction, event: MouseEvent<HTMLDivElement>) => void;
   /** Не задан — копировать некуда: без подключённого Дзен-мани новых операций
    *  не создать, и кнопка не рисуется. */
   onCopy?: (t: Transaction) => void;
@@ -1181,6 +1215,7 @@ function DayGroup({
           edited={!!edits[t.id]}
           draft={!!drafts[t.id]}
           onEdit={onEdit}
+          onContextMenu={onContextMenu}
           onCopy={onCopy}
           onDelete={onDelete}
           onSplit={onSplit}
@@ -1204,6 +1239,7 @@ const Row = memo(function Row({
   edited,
   draft = false,
   onEdit,
+  onContextMenu,
   onCopy,
   onDelete,
   onSplit,
@@ -1216,6 +1252,7 @@ const Row = memo(function Row({
   edited: boolean;
   draft?: boolean;
   onEdit: (t: Transaction) => void;
+  onContextMenu: (t: Transaction, event: MouseEvent<HTMLDivElement>) => void;
   onCopy?: (t: Transaction) => void;
   onDelete: (t: Transaction) => void;
   /** Разделить операцию на части. Нет — делить нечего или незачем. */
@@ -1234,6 +1271,7 @@ const Row = memo(function Row({
       selected={selected}
       onToggleSelect={toggle}
       onOpen={open}
+      onContextMenu={(event) => onContextMenu(tx, event)}
       className={operationMarkClass(newMark, tx, draft)}
     >
       <Checkbox

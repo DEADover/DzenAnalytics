@@ -57,6 +57,10 @@ test("планы в общей ленте по периоду", async ({ page })
   await plan(page, "mk-adv-2026-11").click();
   await expect(page.getByRole("button", { name: "Сохранить как факт" })).toBeVisible();
   await page.keyboard.press("Escape");
+  await page.locator(".op-row").filter({ has: plan(page, "mk-adv-2026-11") }).click({ button: "right" });
+  await expect(page.getByRole("menu", { name: "Действия с запланированной операцией" })
+    .getByRole("menuitem", { name: "Сохранить как факт" })).toBeVisible();
+  await page.keyboard.press("Escape");
 
   // Фильтр по категориям действует и на планы.
   await setFilters(page, { preset: "year", categories: ["Зарплата"] });

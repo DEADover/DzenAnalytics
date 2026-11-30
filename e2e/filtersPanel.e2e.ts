@@ -32,6 +32,45 @@ test("включённые фильтры не меняют размер пан�
   expect(await size()).toBe(before);
 });
 
+test("кнопка «Только новые операции» включает тот же фильтр, что меню «Дополнительно»", async ({ page }) => {
+  await connectZen(page, "/transactions");
+  const feed = page.locator('[data-tour="feed"]');
+  const quick = feed.getByRole("button", { name: "Только новые операции" });
+  const trash = feed.getByRole("link", { name: "Удалённые операции" });
+  const rows = feed.locator(".op-row");
+  const salary = rows.filter({ hasText: "ООО Ромашка" });
+
+  await expect(salary.first()).toBeVisible();
+  await expect(quick).toHaveAttribute("aria-pressed", "false");
+  await quick.click();
+  await expect(quick).toHaveAttribute("aria-pressed", "true");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.filter({ hasText: "Перекрёсток" })).toBeVisible();
+  await expect(rows.filter({ hasText: "Кофейня у дома" })).toBeVisible();
+
+  await page.getByTitle("Дополнительные фильтры", { exact: true }).click();
+  const onlyNew = page.locator("label").filter({ has: page.getByText("Только новые", { exact: true }) })
+    .getByRole("checkbox");
+  await expect(onlyNew).toBeChecked();
+  await onlyNew.uncheck();
+  await expect(quick).toHaveAttribute("aria-pressed", "false");
+  await onlyNew.check();
+  await expect(quick).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Escape");
+  await quick.click();
+  await expect(salary.first()).toBeVisible();
+
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    const quickBox = await quick.boundingBox();
+    const trashBox = await trash.boundingBox();
+    expect(quickBox).not.toBeNull();
+    expect(trashBox).not.toBeNull();
+    expect(quickBox!.x + quickBox!.width).toBeLessThan(trashBox!.x);
+    expect(Math.abs(quickBox!.y - trashBox!.y)).toBeLessThan(1);
+  }
+});
+
 test("условия в текстовом поиске: «-слово», «комм:нет», «комм:есть» (#135)", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await connectZen(page, "/transactions");

@@ -68,6 +68,8 @@ export function InterfaceSettings() {
   const commentWrap = useDisplayStore((s) => s.commentWrap);
   const setCommentWrap = useDisplayStore((s) => s.setCommentWrap);
   const timeColumn = useDisplayStore((s) => s.timeColumn);
+  const hideActionsColumn = useDisplayStore((s) => s.hideActionsColumn);
+  const setHideActionsColumn = useDisplayStore((s) => s.setHideActionsColumn);
   const setTimeColumn = useDisplayStore((s) => s.setTimeColumn);
   const newMark = useDisplayStore((s) => s.newMark);
   const setNewMark = useDisplayStore((s) => s.setNewMark);
@@ -553,7 +555,7 @@ export function InterfaceSettings() {
 
       <div className="card-tray card-pad">
         <SettingsSectionHeader icon={Table2} title="Таблицы и списки" className="mb-1" />
-        <p className="text-xs text-muted mb-3">Размер текста и ширина столбцов во всех таблицах.</p>
+        <p className="text-xs text-muted mb-3">Размер текста, ширина столбцов и показ действий в строках.</p>
 
         <SettingRow
           title="Размер текста в таблицах"
@@ -650,6 +652,21 @@ export function InterfaceSettings() {
                 onChange={(next) => setColumnResize(next)}
               />
             </div>
+          }
+        />
+
+        <SettingRow
+          title="Скрыть столбец действий"
+          status={hideActionsColumn ? "Действия доступны из меню строки" : "Кнопки действий видны в таблицах"}
+          help={
+            <>
+              <p>Скрывает столбец с кнопками действий, чтобы освободить место в списках операций, счетов, справочниках и других таблицах.</p>
+              <p>Щёлкните правой кнопкой мыши по нужной строке. В меню появятся доступные для неё команды, например «Изменить», «Копировать» или «Удалить».</p>
+              <p>В «Счетах» на месте столбца «Действия» появится «В аналитике». Значок глаза показывает, учитывается ли счёт в активном разрезе, и позволяет изменить это прямо в таблице.</p>
+            </>
+          }
+          control={
+            <Switch checked={hideActionsColumn} label="Скрыть столбец действий" onChange={(on) => void setHideActionsColumn(on)} />
           }
         />
       </div>

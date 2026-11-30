@@ -77,7 +77,7 @@ function pdfText(s: string): Uint8Array {
  * Каждая картинка растягивается на весь лист: поля уже заложены в саму
  * вёрстку, и добавлять их второй раз значит получить рамку в рамке.
  */
-export function buildPdf(pages: PdfPage[], opts: PdfOptions = {}): Uint8Array {
+export function buildPdf(pages: PdfPage[], opts: PdfOptions = {}): Uint8Array<ArrayBuffer> {
   if (pages.length === 0) throw new Error("PDF без страниц не бывает");
   const sheet = opts.page ?? A4_LANDSCAPE;
 

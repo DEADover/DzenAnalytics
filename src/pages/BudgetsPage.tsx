@@ -1,5 +1,9 @@
+import { tableRowMenu, type RowAction } from "../store/useTableRowMenu";
+import { useDisplayStore } from "../store/useDisplayStore";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
+  ChevronUp,
+  List,
   Plus,
   Trash2,
   Wallet,
@@ -1702,6 +1706,7 @@ function OutOfPlanRow({
     <div className="card">
       <button
         type="button"
+        {...tableRowMenu<HTMLButtonElement>([{ label: open ? "Свернуть" : "Развернуть", icon: open ? ChevronUp : ChevronDown, run: onToggle }], false)}
         onClick={onToggle}
         aria-expanded={open}
         // Та же сетка, что у строки статьи (`BudgetRow`): шеврон, значок, имя
@@ -1884,6 +1889,7 @@ function TransferList({
             <button
               key={r.account}
               type="button"
+              {...tableRowMenu<HTMLButtonElement>([{ label: "Показать операции", icon: List, run: () => onOpen(r.account) }], false)}
               onClick={() => onOpen(r.account)}
               className="w-full flex items-center gap-2.5 px-3 py-2 text-left hover:bg-panel2/40"
             >
@@ -2183,8 +2189,19 @@ function BudgetRow({
   const close = () => setMenuOpen(false);
 
   const isSub = !!line.subcategory;
+  const hideActions = useDisplayStore((s) => s.hideActionsColumn);
+  const rowActions: RowAction[] = [
+    { label: "Показать операции", icon: List, run: () => onOpen(line.category, line.subcategory ?? null) },
+    ...(hasSubs && onToggle ? [{ label: expanded ? "Свернуть подкатегории" : "Показать подкатегории", icon: expanded ? ChevronUp : ChevronDown, run: onToggle }] : []),
+    ...(plannable ? [
+      { label: "Изменить план", icon: Pencil, run: startEdit },
+      ...quick.map((q) => ({ label: q.label, icon: q.icon, run: () => applyQuick(q.plan) })),
+      ...(planned > 0 ? [{ label: "Убрать план на месяц", icon: Trash2, danger: true, run: clearPlan }] : []),
+    ] : []),
+  ];
   return (
     <div
+      {...tableRowMenu(rowActions)}
       // На узком экране строка в две линии: имя и меню сверху, полоса, суммы
       // и процент — под ними (`sm:contents` ниже). В одну линию эти колонки
       // занимают 600 с лишним пикселей и уводили страницу вбок.
@@ -2316,7 +2333,7 @@ function BudgetRow({
         </span>
       </Tooltip>
 
-      <div ref={menuAnchorRef} className="relative shrink-0">
+      {!hideActions && <div ref={menuAnchorRef} className="relative shrink-0">
         <Tooltip content="Действия">
           {/* На широком экране кнопка проявляется по наведению на строку: два
               десятка одинаковых «…» в столбик — это шум, а не управление.
@@ -2365,7 +2382,7 @@ function BudgetRow({
             </>
           )}
         </Popover>
-      </div>
+      </div>}
     </div>
   );
 }

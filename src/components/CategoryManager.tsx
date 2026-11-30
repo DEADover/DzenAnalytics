@@ -1,3 +1,5 @@
+import { useDisplayStore } from "../store/useDisplayStore";
+import { tableRowMenu } from "../store/useTableRowMenu";
 // Editor for a category's «обязательная» (`tag.required`) flag — the field
 // Zenmoney uses to mark mandatory expenses, and the source the 50/30/20 page
 // reads to split needs vs wants. Edits are optimistic locally (the split
@@ -14,6 +16,7 @@ import { categoryKeysOf, categoryRootsOf, hasCategory } from "../lib/operationTa
 import { useLazyList } from "../hooks/useLazyList";
 import { Link } from "react-router-dom";
 import {
+  List,
   RotateCcw,
   Eye,
   EyeOff,
@@ -69,6 +72,7 @@ function isObligatory(required: boolean | null): boolean {
 }
 
 export function CategoryManager() {
+  const hideActions = useDisplayStore((s) => s.hideActionsColumn);
   const serverTimestamp = useZenmoneyStore((s) => s.serverTimestamp);
 
   const tagEdits = useTagEditsStore((s) => s.edits);
@@ -450,7 +454,7 @@ export function CategoryManager() {
               <CountSortHeader sort={sort} onChange={setSort} />
             </span>
             <span className="shrink-0 text-center whitespace-nowrap" style={{ width: scaledWidth("7rem") }}>В аналитике</span>
-            <span className="shrink-0 text-center whitespace-nowrap" style={{ width: scaledWidth("5rem") }}>Действия</span>
+            {!hideActions && <span className="shrink-0 text-center whitespace-nowrap" style={{ width: scaledWidth("5rem") }}>Действия</span>}
           </div>
 
           {groups.length === 0 && !showNoCategory ? (
@@ -463,7 +467,10 @@ export function CategoryManager() {
                 // «Без категории» — не тег Дзен-мани, а операции, которым тег не
                 // назначен. Править и удалять нечего, а вынести из аналитики
                 // (и из разреза) — можно: ключ тот же, что у категории.
-                <div data-no-category className="flex items-center gap-3 px-3 py-1.5 hover:bg-panel2/40 select-none">
+                <div data-no-category {...tableRowMenu([
+                  { label: "Показать операции без категории", icon: List, disabled: !noCategoryCount, run: () => openOperations(NO_CATEGORY) },
+                  { label: noCategoryExcluded ? "Вернуть в аналитику" : "Исключить из аналитики", icon: noCategoryExcluded ? Eye : EyeOff, run: () => toggleExcluded(NO_CATEGORY) },
+                ])} className="flex items-center gap-3 px-3 py-1.5 hover:bg-panel2/40 select-none">
                   <span className="flex items-center gap-2 min-w-0 flex-1">
                     <CategoryDot category={NO_CATEGORY} size="w-7 h-7" />
                     <span className="truncate">{NO_CATEGORY}</span>
@@ -500,7 +507,7 @@ export function CategoryManager() {
                         : "Исключить операции без категории из аналитики"
                     }
                   />
-                  <span className="shrink-0" style={{ width: scaledWidth("5rem") }} />
+                  {!hideActions && <span className="shrink-0" style={{ width: scaledWidth("5rem") }} />}
                 </div>
               )}
               {visibleGroups.map(({ root, children }) => {
@@ -519,6 +526,14 @@ export function CategoryManager() {
                 return (
                   <div key={root.id}>
                     <div
+                      {...tableRowMenu([
+                        { label: "Изменить категорию", icon: Pencil, disabled: rDeleted, run: () => openEdit(root) },
+                        { label: "Показать операции", icon: List, disabled: !rCount, run: () => openBranch(root.title) },
+                        { label: rExcluded ? "Вернуть категорию в аналитику" : "Исключить категорию из аналитики", icon: rExcluded ? Eye : EyeOff, run: () => toggleExcluded(root.title) },
+                        rDeleted
+                          ? { label: "Отменить удаление категории", icon: Undo2, run: () => void useTagDeletionsStore.getState().restore(root.id) }
+                          : { label: "Удалить категорию", icon: Trash2, danger: true, run: () => void onDelete(root) },
+                      ])}
                       onDoubleClick={(e) => onRowDoubleClick(e, root)}
                       title={rDeleted ? undefined : "Двойной клик — редактирование"}
                       className={clsx(
@@ -584,7 +599,7 @@ export function CategoryManager() {
                       {/* Both row actions share ONE cell so the pair sits under
                           the «Действия» header as a block and the two icons stay
                           next to each other instead of drifting apart. */}
-                      <span className="shrink-0 flex items-center justify-center gap-0.5" style={{ width: scaledWidth("5rem") }}>
+                      {!hideActions && <span className="shrink-0 flex items-center justify-center gap-0.5" style={{ width: scaledWidth("5rem") }}>
                         <button
                           onClick={() => openEdit(root)}
                           disabled={rDeleted}
@@ -613,7 +628,7 @@ export function CategoryManager() {
                             <Trash2 className="w-4 h-4" />
                           </button>
                         )}
-                      </span>
+                      </span>}
                     </div>
                     {hasKids && (
                       <div className="mb-2" style={{ marginLeft: "19px", borderLeft: `3px solid ${rail}` }}>
@@ -638,6 +653,16 @@ export function CategoryManager() {
                           return (
                             <div
                               key={c.id}
+                              {...tableRowMenu([
+                                { label: "Изменить подкатегорию", icon: Pencil, disabled: cDeleted, run: () => openEdit(c) },
+                                { label: "Показать операции", icon: List, disabled: !cCount, run: () => openOperations(cKey) },
+                                { label: cExcluded ? "Вернуть подкатегорию в аналитику" : "Исключить подкатегорию из аналитики",
+                                  icon: cExcluded ? Eye : EyeOff,
+                                  disabled: rExcluded, run: () => toggleExcluded(cKey) },
+                                tagDeletions[c.id] !== undefined
+                                  ? { label: "Отменить удаление подкатегории", icon: Undo2, run: () => void useTagDeletionsStore.getState().restore(c.id) }
+                                  : { label: "Удалить подкатегорию", icon: Trash2, danger: true, disabled: rDeleted, run: () => void onDelete(c) },
+                              ])}
                               onDoubleClick={(e) => onRowDoubleClick(e, c)}
                               title={cDeleted ? undefined : "Двойной клик — редактирование"}
                               className={clsx(
@@ -713,7 +738,7 @@ export function CategoryManager() {
                                     : "Исключить подкатегорию из аналитики"
                                 }
                               />
-                              <span className="shrink-0 flex items-center justify-center gap-0.5" style={{ width: scaledWidth("5rem") }}>
+                              {!hideActions && <span className="shrink-0 flex items-center justify-center gap-0.5" style={{ width: scaledWidth("5rem") }}>
                                 <button
                                   onClick={() => openEdit(c)}
                                   disabled={cDeleted}
@@ -747,7 +772,7 @@ export function CategoryManager() {
                                     <Trash2 className="w-4 h-4" />
                                   </button>
                                 )}
-                              </span>
+                              </span>}
                             </div>
                           );
                         })}
