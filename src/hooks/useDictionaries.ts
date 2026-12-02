@@ -7,8 +7,8 @@
 // которого справочники строят свои списки, — кэш Дзен-мани плюс ещё не
 // отправленные черновики, поэтому числа совпадают с длиной списка внутри.
 
-import { useEffect, useMemo, useState } from "react";
-import { getZenCache } from "../lib/zenCacheMemo";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { getZenCache, peekZenCache, subscribeZenCache } from "../lib/zenCacheMemo";
 import { useZenmoneyStore } from "../store/useZenmoneyStore";
 import { useNewCategoriesStore } from "../store/useNewCategoriesStore";
 import { useCounterpartyEditsStore } from "../store/useCounterpartyEditsStore";
@@ -52,6 +52,8 @@ export function useDictionaryCounts(): DictionaryCounts {
   };
 }
 
+const cachedMerchants = () => peekZenCache()?.merchants;
+
 /**
  * Названия контрагентов из справочника — чтобы страницы могли отличить
  * получателя, заведённого в Дзен-мани, от строки, которую прислал банк.
@@ -62,31 +64,24 @@ export function useDictionaryCounts(): DictionaryCounts {
  * синхронизации): тогда делить получателей не на что.
  */
 export function useCounterpartyTitles(): Set<string> {
-  const serverTimestamp = useZenmoneyStore((s) => s.serverTimestamp);
+  const merchants = useSyncExternalStore(subscribeZenCache, cachedMerchants, cachedMerchants);
   const created = useCounterpartyEditsStore((s) => s.created);
   const renames = useCounterpartyEditsStore((s) => s.renames);
-  const [titles, setTitles] = useState<Map<string, string>>(new Map());
+  const deleted = useCounterpartyEditsStore((s) => s.deleted);
+  const merges = useCounterpartyEditsStore((s) => s.merges);
 
   useEffect(() => {
-    let alive = true;
-    void getZenCache().then((cache) => {
-      if (!alive) return;
-      setTitles(new Map((cache?.merchants ?? []).map((m) => [m.id, m.title])));
-    });
-    return () => {
-      alive = false;
-    };
-  }, [serverTimestamp]);
+    void getZenCache();
+  }, []);
 
   return useMemo(() => {
     const out = new Set<string>();
-    // Переименование ещё не уехало в облако, но в справочнике человек видит уже
-    // новое имя — иначе только что переименованный контрагент выпал бы из
-    // «своих» на других экранах.
-    for (const [id, title] of titles) out.add(renames[id] ?? title);
-    for (const c of created) out.add(c.title);
+    const removed = new Set(deleted);
+    for (const { id, title } of [...(merchants ?? []), ...created]) {
+      if (!removed.has(id) && !merges[id]) out.add(renames[id] ?? title);
+    }
     return out;
-  }, [titles, renames, created]);
+  }, [merchants, created, renames, deleted, merges]);
 }
 
 /**

@@ -68,7 +68,7 @@ import { StatCell, StatRow } from "../components/SectionCard";
 import { formatMoney, formatNum, payeeSearchText } from "../lib/format";
 import { ScopedSearchInput, type SearchScope } from "../components/operations/ScopedSearchInput";
 import { operationTone } from "../lib/txKindStyle";
-import { OperationExportMenu } from "../components/operations/OperationExportMenu";
+import { FileExportMenu } from "../components/FileExportMenu";
 import { OperationContextMenu } from "../components/operations/OperationContextMenu";
 import { useOperationContextMenu } from "../hooks/useOperationContextMenu";
 import { escapeLayerCount } from "../lib/escapeStack";
@@ -745,22 +745,24 @@ export function TransactionsPage() {
               onChange={setSortMode}
               onOpenChange={setSortOpen}
             />
-            <OperationExportMenu
-              transactions={sorted}
-              summary={{
-                base,
-                income: totals.inc,
-                expense: totals.exp,
-                net: totals.net,
-                transfers: transferAmount,
-                signedTransfers: borderTransfers,
-                savings: totals.savings,
-                count: totals.count,
+            <FileExportMenu
+              subject="операции"
+              onExport={async (format) => {
+                const { downloadOperations } = await import("../lib/operationsExport");
+                await downloadOperations(sorted, format, timeColumn, {
+                  base,
+                  income: totals.inc,
+                  expense: totals.exp,
+                  net: totals.net,
+                  transfers: transferAmount,
+                  signedTransfers: borderTransfers,
+                  savings: totals.savings,
+                  count: totals.count,
+                });
               }}
-              timeColumn={timeColumn}
               open={exportOpen}
               onOpenChange={setExportOpen}
-              plannedOnly={apiConnected && plannedMode}
+              unavailableReason={apiConnected && plannedMode ? "Выгрузка доступна в ленте операций" : undefined}
             />
             <div className="flex shrink-0 items-center gap-3">
               <button

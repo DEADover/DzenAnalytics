@@ -477,6 +477,14 @@ describe("incomeStillToCome — «Ещё поступит» (#100)", () => {
     expect(incomeStillToCome(m({ salary: 100 }), m({}), m({ advance: 30 }), parents)).toBe(70);
   });
 
+  it("под замком назначенные поступления подкатегорий остаются в остатке ветки", () => {
+    const parents = new Map([["advance", "salary"], ["bonus", "salary"]]);
+    const plan = m({ salary: 100, advance: 40, other: 15 });
+    const pending = m({ advance: 40, bonus: 20 });
+    const fact = m({ salary: 120 });
+    expect(incomeStillToCome(plan, pending, fact, parents, new Set(["salary"]))).toBe(75);
+  });
+
   it("доход вне плана остаток не трогает", () => {
     expect(incomeStillToCome(m({ salary: 100 }), m({}), m({ gift: 5 }), roots)).toBe(100);
   });

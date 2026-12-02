@@ -379,7 +379,7 @@ describe("hashtagCategoryTrees", () => {
     expect(katya.map((n) => n.category)).toEqual(["Транспорт", "Еда"]);
     const eda = katya.find((n) => n.category === "Еда")!;
     expect(eda).toMatchObject({ expense: 150, income: 0, count: 2 });
-    expect(eda.subs).toEqual([{ name: "Кафе", expense: 150, income: 0, count: 2 }]);
+    expect(eda.subs).toMatchObject([{ name: "Кафе", expense: 150, income: 0, count: 2 }]);
     expect(trees.has("другой")).toBe(true);
   });
 
@@ -393,6 +393,23 @@ describe("hashtagCategoryTrees", () => {
     expect(x).toHaveLength(2);
     expect(x.find((n) => n.category === "Еда")).toMatchObject({ expense: 300, income: 0, count: 2 });
     expect(x.find((n) => n.category === "Зарплата")).toMatchObject({ expense: 0, income: 9999, count: 1 });
+  });
+
+  it("разбивает операции по получателям внутри своей ветки, включая возвраты и пустые имена", () => {
+    const common = { comment: "#поездка", category: "Транспорт" };
+    const [node] = hashtagCategoryTrees([
+      tx({ ...common, subcategory: "Такси", payee: "Продавец", brand: "Такси", amountBase: 100 }),
+      tx({ ...common, subcategory: "Такси", payee: "Такси", kind: "refund", amountBase: 20 }),
+      tx({ ...common, subcategory: "Такси", payee: "", amountBase: 10 }),
+      tx({ ...common, subcategory: null, payee: "Такси", kind: "income", amountBase: 50 }),
+      tx({ ...common, subcategory: "Такси", payee: "Такси", kind: "transfer", amountBase: 999 }),
+    ]).get("поездка")!;
+    expect(node).toMatchObject({ expense: 90, income: 50, count: 4 });
+    expect(node.own.payees).toEqual([{ name: "Такси", expense: 0, income: 50, count: 1 }]);
+    expect(node.subs[0].payees).toEqual([
+      { name: "Такси", expense: 80, income: 0, count: 2 },
+      { name: "", expense: 10, income: 0, count: 1 },
+    ]);
   });
 });
 

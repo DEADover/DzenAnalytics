@@ -1,9 +1,13 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type InputHTMLAttributes } from "react";
+import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type InputHTMLAttributes } from "react";
 import clsx from "clsx";
-import { awaitsValue, completePrefix, completeValue, queryPieces } from "../lib/textQuery";
+import { awaitsValue, completePrefix, completeValue, counterpartyFragment, insertCounterparty, matchCounterparties, queryPieces } from "../lib/textQuery";
 import { queryHashtags, queryValueLists } from "../lib/queryValueLists";
 import { hashFragment, insertHashtag, matchHashtags, type HashFragment } from "../lib/hashtagInput";
-import { HashtagMenu } from "./HashtagMenu";
+import { InputSuggestionList } from "./InputSuggestionList";
+
+type SuggestionTarget =
+  | { kind: "hashtag"; value: string; fragment: HashFragment }
+  | { kind: "counterparty"; value: string; fragment: NonNullable<ReturnType<typeof counterpartyFragment>> };
 
 /**
  * Поле текстового поиска, которое понимает условия (#135): подсвечивает
@@ -24,46 +28,62 @@ export function SyntaxInput({
   onChange,
   className,
   onKeyDown,
+  counterpartyTitles,
   ...rest
 }: Omit<InputHTMLAttributes<HTMLInputElement>, "value" | "onChange"> & {
   value: string;
   onChange: (next: string) => void;
+  counterpartyTitles?: ReadonlySet<string>;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const layer = useRef<HTMLDivElement>(null);
   const [focused, setFocused] = useState(false);
   const [box, setBox] = useState<CSSProperties | null>(null);
-
-  // Набираемый «#тег». Считается от каретки, поэтому хранится отдельно от текста.
-  const [fragment, setFragment] = useState<HashFragment | null>(null);
-  const [hashIndex, setHashIndex] = useState(0);
-  const hashtags = useMemo(
-    () => (focused && fragment ? matchHashtags(queryHashtags(), fragment.query) : []),
-    [focused, fragment]
-  );
-  const menuOpen = hashtags.length > 0;
-  const closeMenu = useCallback(() => setFragment(null), []);
-  const syncFragment = (text: string, caret: number) => {
-    const next = hashFragment(text, caret);
-    if (next?.query !== fragment?.query) setHashIndex(0);
-    setFragment(next);
-  };
-  const pickHashtag = (tag: string) => {
-    if (!fragment) return;
-    const { next, caret } = insertHashtag(value, fragment, tag);
-    onChange(next);
-    setFragment(null);
-    requestAnimationFrame(() => {
-      input.current?.focus();
-      input.current?.setSelectionRange(caret, caret);
-    });
-  };
+  const listId = useId();
+  const [target, setTarget] = useState<SuggestionTarget | null>(null);
+  const [index, setIndex] = useState(0);
 
   const pieces = queryPieces(value);
   // Сначала — условие («сумм» → «сумма:»), а после двоеточия — название счёта
   // или категории целиком. Списки названий нужны только в этот момент.
   const completion = focused ? (completePrefix(value) ?? completeValue(value, queryValueLists())) : null;
   const awaits = focused ? awaitsValue(value) : null;
+  const active = focused && target?.value === value ? target : null;
+  const syntaxHint = completion !== null || awaits !== null;
+  const items = useMemo(() => {
+    if (active?.kind === "hashtag") return matchHashtags(queryHashtags(), active.fragment.query);
+    if (active?.kind === "counterparty" && counterpartyTitles && !syntaxHint) {
+      return matchCounterparties(counterpartyTitles, active.fragment.query);
+    }
+    return [];
+  }, [active, counterpartyTitles, syntaxHint]);
+  const menuOpen = items.length > 0;
+  const activeIndex = Math.min(index, items.length - 1);
+  const closeMenu = useCallback(() => setTarget(null), []);
+
+  const syncFragment = (text: string, caret: number) => {
+    const hashtag = hashFragment(text, caret);
+    const counterparty = !hashtag && counterpartyTitles && caret === text.length
+      ? counterpartyFragment(text)
+      : null;
+    const next = hashtag
+      ? { kind: "hashtag", value: text, fragment: hashtag } as const
+      : counterparty ? { kind: "counterparty", value: text, fragment: counterparty } as const : null;
+    if (next?.kind !== target?.kind || next?.fragment.query !== target?.fragment.query) setIndex(0);
+    setTarget(next);
+  };
+
+  const pick = (title: string) => {
+    if (!active) return;
+    closeMenu();
+    if (active.kind === "counterparty") {
+      onChange(insertCounterparty(value, active.fragment.start, title));
+      return;
+    }
+    const { next, caret } = insertHashtag(value, active.fragment, title);
+    onChange(next);
+    requestAnimationFrame(() => input.current?.setSelectionRange(caret, caret));
+  };
   const overlay = completion !== null || awaits !== null || pieces.some((p) => p.op);
 
   // Слой повторяет отступы и шрифт поля — иначе буквы разъедутся.
@@ -92,6 +112,12 @@ export function SyntaxInput({
         {...rest}
         ref={input}
         value={value}
+        autoComplete="off"
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded={menuOpen}
+        aria-controls={menuOpen ? listId : undefined}
+        aria-activedescendant={menuOpen ? `${listId}-${activeIndex}` : undefined}
         onChange={(e) => {
           onChange(e.target.value);
           syncFragment(e.target.value, e.target.selectionStart ?? e.target.value.length);
@@ -103,7 +129,7 @@ export function SyntaxInput({
         }}
         onBlur={(e) => {
           setFocused(false);
-          setFragment(null);
+          closeMenu();
           rest.onBlur?.(e);
         }}
         onScroll={follow}
@@ -117,27 +143,28 @@ export function SyntaxInput({
           }
         }}
         onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return;
           if (menuOpen) {
             if (e.key === "ArrowDown") {
               e.preventDefault();
-              setHashIndex((i) => (i + 1) % hashtags.length);
+              setIndex((activeIndex + 1) % items.length);
               return;
             }
             if (e.key === "ArrowUp") {
               e.preventDefault();
-              setHashIndex((i) => (i - 1 + hashtags.length) % hashtags.length);
+              setIndex((activeIndex - 1 + items.length) % items.length);
               return;
             }
             if (e.key === "Enter" || (e.key === "Tab" && !e.shiftKey)) {
               e.preventDefault();
-              pickHashtag(hashtags[Math.min(hashIndex, hashtags.length - 1)]);
+              pick(items[activeIndex]);
               return;
             }
             if (e.key === "Escape") {
               // Закрываем список, а не шторку или окно вокруг поля.
               e.preventDefault();
               e.stopPropagation();
-              setFragment(null);
+              closeMenu();
               return;
             }
           }
@@ -158,11 +185,13 @@ export function SyntaxInput({
         className={clsx(className, overlay && box && "!text-transparent caret-text")}
       />
       {menuOpen && (
-        <HashtagMenu
+        <InputSuggestionList
           anchorRef={input}
-          items={hashtags}
-          index={Math.min(hashIndex, hashtags.length - 1)}
-          onPick={pickHashtag}
+          items={items}
+          index={activeIndex}
+          kind={active?.kind}
+          listId={listId}
+          onPick={pick}
           onDismiss={closeMenu}
         />
       )}

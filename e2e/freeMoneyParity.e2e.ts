@@ -137,6 +137,48 @@ test("доход подкатегории не увеличивает остат
   await expect.poll(async () => plain(await page.getByTestId("budget-summary").textContent())).toContain("Ещё 8 500 ₽ в планах");
 });
 
+test("«Ещё поступит» совпадает с Бюджетом при замке доходной категории (#149)", async ({ page, zen }) => {
+  await open(page, zen, (diff) => {
+    const data = scenario(diff);
+    const sample = data.transaction[0];
+    const parent = { ...data.tag[1], title: "Структуры", showIncome: true, budgetIncome: true };
+    const child = { ...data.tag[2], title: "Финансы", budgetIncome: true };
+    const marker = diff.reminderMarker!.find((m) => m.income > 0)!;
+    return {
+      ...data,
+      instrument: data.instrument.map((i) => i.id === sample.incomeInstrument
+        ? { ...i, title: "Евро", shortTitle: "EUR", symbol: "€" }
+        : i),
+      tag: [parent, child],
+      budget: [
+        { ...data.budget[0], tag: parent.id, income: 195 },
+        { ...data.budget[0], tag: child.id, income: 195, outcome: 20 },
+      ],
+      transaction: [
+        { ...sample, id: "received", tag: [child.id], income: 1.94 },
+        { ...sample, id: "spent", tag: [child.id], income: 0, outcome: 3 },
+      ],
+      reminderMarker: [{ ...marker, tag: [child.id], income: 193.06 }],
+    };
+  });
+  await page.evaluate(async () => {
+    type Display = { useDisplayStore: { getState(): { setFractionDigits(value: number): Promise<void> } } };
+    type Data = { useDataStore: { getState(): { setBase(value: string): Promise<void> } } };
+    const lookup = (window as unknown as { __store: <Store>(name: string) => Promise<Store> }).__store;
+    await (await lookup<Data>("useDataStore")).useDataStore.getState().setBase("EUR");
+    await (await lookup<Display>("useDisplayStore")).useDisplayStore.getState().setFractionDigits(2);
+  });
+
+  await page.goto("/budgets");
+  const budget = page.getByTestId("month-plan-summary");
+  await expect.poll(async () => plain(await budget.textContent())).toContain("Ещё поступит193,06 €");
+
+  await page.goto("/");
+  const widget = page.locator('[data-tour="widget-freeMoney"]');
+  const income = widget.getByText("Ещё поступит", { exact: true }).locator("..");
+  await expect.poll(async () => plain(await income.textContent())).toContain("193,06 €");
+});
+
 for (const [mode, parentLeft] of [
   ["balance", "3,50"],
   ["excludeOpeningBalance", "133,00"],

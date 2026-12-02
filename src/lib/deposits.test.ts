@@ -48,17 +48,82 @@ describe("projectDeposit", () => {
 
   it("«ещё набежит» считается от остатка срока, а не от всего", () => {
     // Полгода позади: впереди примерно половина процентов.
-    const p = projectDeposit(1_000_000, terms(), "2026-07-01")!;
+    const p = projectDeposit(1_000_000, terms(), "2026-07-01", 1_000_000)!;
     expect(p.interestLeft).toBeGreaterThan(55_000);
     expect(p.interestLeft).toBeLessThan(65_000);
-    expect(p.atMaturity).toBeCloseTo(1_000_000 + p.interestLeft, 6);
+    expect(p.atMaturity).toBeCloseTo(1_120_000, 6);
+  });
+
+  it("с капитализацией уже начисленные проценты входят в текущий остаток", () => {
+    const principal = 8000;
+    const balance = principal * 1.005 ** 3;
+    const deposit = terms({ percent: 6, endDateOffset: 6, endDateOffsetInterval: "month", capitalization: true });
+    const p = projectDeposit(balance, deposit, "2026-04-15", principal)!;
+    expect(p.interestAccrued).toBeCloseTo(balance - principal, 2);
+    expect(p.atMaturity).toBeCloseTo(principal * 1.005 ** 6, 2);
+  });
+
+  it("при квартальной капитализации последний неполный период приносит простой процент", () => {
+    const deposit = terms({
+      endDateOffset: 7,
+      endDateOffsetInterval: "month",
+      payoffStep: 3,
+      capitalization: true,
+    });
+    const p = projectDeposit(10_300, deposit, "2026-04-15", 10_000)!;
+    expect(p.interestAccrued).toBeCloseTo(300, 2);
+    expect(p.interestLeft).toBeCloseTo(415.09, 2);
+    expect(p.atMaturity).toBeCloseTo(10_715.09, 2);
+  });
+
+  it("делит проценты по датам выплат, сохраняя день открытия после короткого месяца", () => {
+    const deposit = terms({ startDate: "2026-01-31", endDateOffset: 3, endDateOffsetInterval: "month" });
+    const before = projectDeposit(10_000, deposit, "2026-02-27", 10_000)!;
+    expect(before.interestAccrued).toBe(0);
+    expect(before.interestLeft).toBeCloseTo(300, 2);
+
+    const first = projectDeposit(10_000, deposit, "2026-02-28", 10_000)!;
+    expect(first.endDate).toBe("2026-04-30");
+    expect(first.interestAccrued).toBeCloseTo(100, 2);
+    expect(first.interestLeft).toBeCloseTo(200, 2);
+
+    const next = projectDeposit(10_000, deposit, "2026-03-30", 10_000)!;
+    expect(next.interestAccrued).toBeCloseTo(100, 2);
+    const unknown = projectDeposit(10_000, deposit, "2026-03-31")!;
+    expect(unknown.interestAccrued).toBeNull();
+    expect(unknown.atMaturity).toBeNull();
+  });
+
+  it.each([
+    { payoffStep: 0, payoffInterval: null },
+    { payoffStep: 6, payoffInterval: "month" as const },
+  ])("при разовой выплате в конце срока ожидаются проценты за весь срок (#150, %j)", (payoff) => {
+    const deposit = terms({
+      ...payoff,
+      percent: 2.5,
+      startDate: "2026-04-23",
+      endDateOffset: 6,
+      endDateOffsetInterval: "month",
+      capitalization: true,
+    });
+    const p = projectDeposit(6300, deposit, "2026-10-15", 6300)!;
+    expect(p.daysLeft).toBe(8);
+    expect(p.compounded).toBe(false);
+    expect(p.interestAccrued).toBe(0);
+    expect(p.interestLeft).toBeCloseTo(78.75, 2);
+    expect(p.atMaturity).toBeCloseTo(6378.75, 2);
+
+    const closed = projectDeposit(6378.75, deposit, "2026-10-24", 6300)!;
+    expect(closed.interestAccrued).toBeCloseTo(78.75, 2);
+    expect(closed.interestLeft).toBe(0);
+    expect(closed.atMaturity).toBe(6378.75);
   });
 
   it("срок вышел — не набежит ничего", () => {
-    const p = projectDeposit(1_000_000, terms(), "2027-06-01")!;
+    const p = projectDeposit(1_000_000, terms(), "2027-06-01", 1_000_000)!;
     expect(p.daysLeft).toBe(0);
     expect(p.interestLeft).toBe(0);
-    expect(p.atMaturity).toBe(1_000_000);
+    expect(p.atMaturity).toBe(1_120_000);
   });
 
   it("без ставки, срока или даты открытия — молчим, а не показываем ноль", () => {
@@ -98,9 +163,7 @@ describe("depositTotals", () => {
     const rows = [row(1_000_000, 12), row(500_000, 10)];
     const t = depositTotals(rows);
     expect(t.atMaturity).toBeCloseTo(t.balance + t.interestLeft, 6);
-    // Остаток срока меряется календарными днями, поэтому чуть меньше
-    // договорных 170 000: 365 дней против 365,25 в году.
-    expect(t.interestLeft).toBeCloseTo(120_000 + 50_000, -3);
+    expect(t.interestLeft).toBeCloseTo(120_000 + 50_000, 2);
   });
 
   it("пустой список не делит на ноль", () => {

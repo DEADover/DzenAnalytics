@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import {
-  activeProfileId,
+  tabProfileId,
   addProfile,
   dbNameFor,
   profileLabel,
@@ -19,10 +19,10 @@ import { useZenmoneyStore } from "../store/useZenmoneyStore";
 
 /** Снимок для React — строкой: новые массивы на каждый вызов зациклили бы отрисовку. */
 function snapshot(): string {
-  return JSON.stringify([readProfiles(), activeProfileId()]);
+  return JSON.stringify([readProfiles(), tabProfileId()]);
 }
 
-/** Список аккаунтов устройства и выбранный — живьём, с соседними вкладками. */
+/** Общий список профилей и профиль, с которым открыта эта вкладка. */
 export function useProfiles(): { profiles: Profile[]; activeId: string } {
   const snap = useSyncExternalStore(subscribeProfiles, snapshot, snapshot);
   return useMemo(() => {
@@ -45,7 +45,7 @@ export function profileFace(p: Profile): SwitchFace {
  * аккаунта показаться не может.
  */
 export function switchProfile(id: string): void {
-  if (id === activeProfileId()) return;
+  if (id === tabProfileId()) return;
   const target = readProfiles().find((p) => p.id === id);
   // Перезагрузка — под плавной заглушкой (`lib/switchOverlay`): страница гаснет,
   // новая стартует с той же заглушки и проявляется, когда данные прочитаны.
@@ -96,7 +96,7 @@ export function useProfileLoginSync(): void {
       if (cancelled || !cache) return;
       const users = zenUsers(cache.user);
       const owner = users.find((u) => u.parent == null) ?? users[0];
-      setProfileLogin(activeProfileId(), owner?.login ?? null);
+      setProfileLogin(tabProfileId(), owner?.login ?? null);
     });
     return () => {
       cancelled = true;

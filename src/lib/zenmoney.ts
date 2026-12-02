@@ -54,7 +54,7 @@ export interface ZenAccount {
   /** Срок: число единиц (вместе с `endDateOffsetInterval`). */
   endDateOffset?: number | null;
   endDateOffsetInterval?: ZenTermUnit | null;
-  /** Периодичность начисления процентов (вместе с `payoffInterval`). */
+  /** Шаг между выплатами. Для выплаты в конце срока: 0 и `payoffInterval: null`. */
   payoffStep?: number | null;
   payoffInterval?: ZenTermUnit | null;
   changed: number;

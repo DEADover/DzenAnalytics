@@ -1,3 +1,4 @@
+import { isSyncBusy } from "../lib/syncDecisions";
 /**
  * Главная страница — тонкая оболочка над `DashboardView`.
  *
@@ -23,7 +24,7 @@ export function DashboardPage() {
   // синхронизация или ещё не поднялось локальное хранилище, показываем форму
   // будущей страницы, а не приглашение подключить то, что уже подключено.
   if (!hasData) {
-    const busy = !dataLoaded || syncStatus === "checking" || syncStatus === "syncing";
+    const busy = !dataLoaded || isSyncBusy(syncStatus);
     return busy ? <DashboardSkeleton /> : <EmptyState />;
   }
 

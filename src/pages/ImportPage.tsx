@@ -23,6 +23,7 @@ import { Select } from "../components/Select";
 import { useDeletedStore } from "../store/useDeletedStore";
 import { useDataStore } from "../store/useDataStore";
 import { useZenmoneyStore } from "../store/useZenmoneyStore";
+import { isSyncBusy } from "../lib/syncDecisions";
 import { useCloudSnapshotStore } from "../store/useCloudSnapshotStore";
 import { useEditsStore } from "../store/useEditsStore";
 import { useDraftsStore } from "../store/useDraftsStore";
@@ -56,6 +57,7 @@ export function ImportPage() {
   // Zenmoney API sync state
   const zenToken = useZenmoneyStore((s) => s.token);
   const zenStatus = useZenmoneyStore((s) => s.status);
+  const zenBusy = isSyncBusy(zenStatus);
   const zenError = useZenmoneyStore((s) => s.error);
   const zenLastSyncAt = useZenmoneyStore((s) => s.lastSyncAt);
 
@@ -296,6 +298,7 @@ export function ImportPage() {
   }
 
   async function runSync() {
+    if (isSyncBusy(useZenmoneyStore.getState().status)) return;
     setSyncSuccess(null);
     try {
       const r = await zenSync();
@@ -314,7 +317,7 @@ export function ImportPage() {
       confirmLabel: "Полная синхронизация",
       tone: "warning",
     });
-    if (!ok) return;
+    if (!ok || isSyncBusy(useZenmoneyStore.getState().status)) return;
     try {
       const r = await zenSync({ force: true });
       setSyncSuccess(formatSyncResult(r));
@@ -340,7 +343,7 @@ export function ImportPage() {
       confirmLabel: "Отключить",
       tone: "danger",
     });
-    if (!ok) return;
+    if (!ok || isSyncBusy(useZenmoneyStore.getState().status)) return;
     await zenRemoveToken();
     setSyncSuccess(null);
   }
@@ -607,7 +610,7 @@ export function ImportPage() {
                   className="input text-sm pr-9 w-full font-mono"
                   autoComplete="off"
                   spellCheck={false}
-                  disabled={zenStatus === "checking" || zenStatus === "syncing"}
+                  disabled={zenBusy}
                 />
                 <button
                   type="button"
@@ -624,25 +627,21 @@ export function ImportPage() {
               </div>
               <button
                 onClick={connectToken}
-                disabled={
-                  !tokenDraft.trim() ||
-                  zenStatus === "checking" ||
-                  zenStatus === "syncing"
-                }
+                disabled={!tokenDraft.trim() || zenBusy}
                 className="btn-primary text-sm whitespace-nowrap"
               >
                 {zenStatus === "checking" ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
-                ) : zenStatus === "syncing" ? (
+                ) : zenBusy ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
                 ) : (
                   <LinkIcon className="w-3.5 h-3.5" />
                 )}
                 {zenStatus === "checking"
                   ? "Проверяю…"
-                  : zenStatus === "syncing"
-                    ? "Качаю данные…"
-                    : "Подключить и синхронизировать"}
+                  : zenStatus === "queued"
+                    ? "Ожидает синхронизации"
+                    : zenStatus === "syncing" ? "Качаю данные…" : "Подключить и синхронизировать"}
               </button>
             </div>
           </div>
@@ -673,19 +672,19 @@ export function ImportPage() {
               </div>
               <button
                 onClick={runSync}
-                disabled={zenStatus === "syncing"}
+                disabled={zenBusy}
                 className="btn-primary text-sm"
               >
-                {zenStatus === "syncing" ? (
+                {zenBusy ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
                 ) : (
                   <RefreshCw className="w-4 h-4" />
                 )}
-                {zenStatus === "syncing" ? "Синхронизирую…" : "Синхронизировать"}
+                {zenStatus === "queued" ? "Ожидает синхронизации" : zenBusy ? "Синхронизирую…" : "Синхронизировать"}
               </button>
               <button
                 onClick={runFullSync}
-                disabled={zenStatus === "syncing"}
+                disabled={zenBusy}
                 className="btn-ghost text-sm text-muted"
                 title="Сбросить локальный кэш и скачать всё заново"
               >
@@ -694,7 +693,7 @@ export function ImportPage() {
               </button>
               <button
                 onClick={disconnectToken}
-                disabled={zenStatus === "syncing"}
+                disabled={zenBusy}
                 className="btn-danger text-sm"
                 title="Удалить токен из браузера"
               >
@@ -721,7 +720,7 @@ export function ImportPage() {
                   {isOAuthConfigured() && (
                     <button
                       onClick={() => startOAuth({ replaceCsv: false })}
-                      disabled={zenStatus === "checking" || zenStatus === "syncing"}
+                      disabled={zenBusy}
                       className="btn-primary text-sm"
                     >
                       Войти через Дзен-мани
@@ -736,11 +735,11 @@ export function ImportPage() {
                     className="input text-sm flex-1 min-w-[220px] font-mono"
                     autoComplete="off"
                     spellCheck={false}
-                    disabled={zenStatus === "checking" || zenStatus === "syncing"}
+                    disabled={zenBusy}
                   />
                   <button
                     onClick={replaceToken}
-                    disabled={!tokenDraft.trim() || zenStatus === "checking" || zenStatus === "syncing"}
+                    disabled={!tokenDraft.trim() || zenBusy}
                     className={clsx(isOAuthConfigured() ? "btn-ghost" : "btn-primary", "text-sm whitespace-nowrap")}
                   >
                     {zenStatus === "checking" ? (

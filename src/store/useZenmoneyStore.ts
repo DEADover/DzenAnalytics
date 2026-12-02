@@ -10,7 +10,7 @@ import { pluralRu } from "../lib/plural";
 import { changedFields, sameEntry, unchangedSince } from "../lib/pushQueue";
 import { zenExclusive } from "../lib/zenLock";
 import { pushHoldLeft } from "../lib/pushHold";
-import { autoSyncDue, canSkipEmptySync, pushGate, settleFailure, syncSummary } from "../lib/syncDecisions";
+import { autoSyncDue, canSkipEmptySync, isSyncBusy, pushGate, settleFailure, syncSummary } from "../lib/syncDecisions";
 import * as db from "../lib/db";
 import { fetchDiff, fetchTokenUserIds } from "../lib/zenmoney";
 import {
@@ -225,7 +225,7 @@ export function autoSyncToMs(value: number, unit: AutoSyncUnit): number {
 export type SnapshotPolicy = "always" | "daily" | "never";
 const SNAPSHOT_POLICY_DEFAULT: SnapshotPolicy = "daily";
 
-export type SyncStatus = "idle" | "checking" | "syncing" | "ok" | "error";
+export type SyncStatus = "idle" | "queued" | "checking" | "syncing" | "ok" | "error";
 
 /**
  * How (and whether) local edits flow back to Zenmoney.
@@ -957,6 +957,16 @@ async function finishSync(a: {
   };
 }
 
+function queuePull<T>(
+  get: () => ZenmoneyState,
+  set: (state: Partial<ZenmoneyState>) => void,
+  pull: () => Promise<T>
+): Promise<T> {
+  // Очередь может ждать отправку правок или синхронизацию в другой вкладке.
+  if (!isSyncBusy(get().status)) set({ status: "queued", error: null });
+  return zenExclusive(pull);
+}
+
 export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
   token: null,
   serverTimestamp: 0,
@@ -1148,7 +1158,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
   },
 
   // Синхронизация и отправка — по очереди, см. lib/zenLock.
-  sync: (opts = {}) => zenExclusive(async () => {
+  sync: (opts = {}) => queuePull(get, set, async () => {
     const token = get().token;
     if (!token) {
       set({ status: "error", error: "Сначала подключите Дзен-мани на вкладке «Данные»" });

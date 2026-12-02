@@ -13,6 +13,10 @@ import { nextAutoRetryAt, type SyncFailure } from "./syncDiagnostics";
 /** Как часто перепроверять, пока отправку что-то держит, мс. */
 export const PUSH_RECHECK_MS = 500;
 
+export function isSyncBusy(status: SyncStatus): boolean {
+  return status === "queued" || status === "checking" || status === "syncing";
+}
+
 export type PushGate = { action: "go" } | { action: "drop" } | { action: "wait"; ms: number };
 
 /**
@@ -57,7 +61,7 @@ export function autoSyncDue(
   now: number
 ): boolean {
   if (!s.token || !s.enabled) return false;
-  if (s.status === "syncing" || s.status === "checking") return false;
+  if (isSyncBusy(s.status)) return false;
   const lastMs = s.lastSyncAt ? new Date(s.lastSyncAt).getTime() : 0;
   if (now - lastMs < s.intervalMs) return false;
   const retryAt = nextAutoRetryAt(s.pullFailure);

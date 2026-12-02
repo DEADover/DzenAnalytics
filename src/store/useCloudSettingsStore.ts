@@ -1,3 +1,4 @@
+import { isSyncBusy } from "../lib/syncDecisions";
 import { create } from "zustand";
 import * as db from "../lib/db";
 import { fetchDiff, pushDiff, type PushPayload, type ZenDeletion } from "../lib/zenmoney";
@@ -216,7 +217,7 @@ async function runSync(): Promise<void> {
   const { useZenmoneyStore } = await import("./useZenmoneyStore");
   const z = useZenmoneyStore.getState();
   if (!z.token) return;
-  if (z.status === "syncing" || z.status === "checking") {
+  if (isSyncBusy(z.status)) {
     schedulePush();
     return;
   }

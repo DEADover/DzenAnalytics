@@ -3,7 +3,7 @@ import { WEEKDAYS_BY_JS_DAY, WEEKDAYS_SHORT_BY_JS_DAY } from "./weekdays";
 import { MONTHS_SHORT } from "./months";
 import { median } from "./stats";
 import type { Transaction } from "../types";
-import { ymKey, ymdKey } from "./format";
+import { displayPayee, ymKey, ymdKey } from "./format";
 import { periodKey } from "./period";
 import { MONTHS } from "./months";
 import { affectsExpense, expenseDelta } from "./txKindStyle";
@@ -2049,24 +2049,32 @@ export function groupByHashtag(txs: Transaction[], tagsOf: TagGetter = hashtagsO
   return Array.from(map.values()).sort((a, b) => b.expense + b.income - (a.expense + a.income));
 }
 
-export interface TagCatSub {
-  name: string;
+interface TagTotals {
   expense: number;
   income: number;
   count: number;
 }
-export interface TagCatNode {
+
+interface TagPayee extends TagTotals {
+  name: string;
+}
+
+interface TagPayeeBranch extends TagTotals {
+  payees: TagPayee[];
+}
+
+interface TagCatSub extends TagPayeeBranch {
+  name: string;
+}
+
+interface TagCatNode extends TagTotals {
   category: string;
-  expense: number;
-  income: number;
-  count: number;
   subs: TagCatSub[];
+  own: TagPayeeBranch;
 }
 
 /**
- * For each hashtag, a breakdown by category → subcategory with expense,
- * income and operation count — so the Hashtags page can show each tag's
- * «Категория → Подкатегория» rows aligned with the table's columns.
+ * Breakdown by category, optional subcategory and displayed payee.
  * Refunds shrink the expense bucket (same convention as groupByHashtag);
  * income lands in its own bucket. Sorted by expense+income, descending.
  */
@@ -2074,16 +2082,21 @@ export function hashtagCategoryTrees(
   txs: Transaction[],
   tagsOf: TagGetter = hashtagsOf
 ): Map<string, TagCatNode[]> {
-  const add = (b: { expense: number; income: number }, t: Transaction) => {
+  const add = (b: TagTotals, t: Transaction) => {
     if (t.kind === "income") b.income += t.amountBase;
     else if (t.kind === "refund") b.expense -= t.amountBase;
     else b.expense += t.amountBase;
+    b.count++;
   };
-  const byTag = new Map<string, Map<string, TagCatNode>>();
+  type Branch = TagTotals & { payees: Map<string, TagPayee> };
+  type Category = TagTotals & { subs: Map<string, Branch>; own: Branch };
+  const emptyBranch = (): Branch => ({ expense: 0, income: 0, count: 0, payees: new Map() });
+  const byTag = new Map<string, Map<string, Category>>();
   for (const t of txs) {
     if (t.kind === "transfer") continue;
     const tags = tagsOf(t);
     if (tags.length === 0) continue;
+    const name = displayPayee(t).trim();
     for (const tag of tags) {
       let cats = byTag.get(tag);
       if (!cats) {
@@ -2092,28 +2105,40 @@ export function hashtagCategoryTrees(
       }
       let node = cats.get(t.category);
       if (!node) {
-        node = { category: t.category, expense: 0, income: 0, count: 0, subs: [] };
+        node = { expense: 0, income: 0, count: 0, subs: new Map(), own: emptyBranch() };
         cats.set(t.category, node);
       }
       add(node, t);
-      node.count++;
+      let branch = node.own;
       if (t.subcategory) {
-        let sub = node.subs.find((s) => s.name === t.subcategory);
-        if (!sub) {
-          sub = { name: t.subcategory, expense: 0, income: 0, count: 0 };
-          node.subs.push(sub);
+        const sub = node.subs.get(t.subcategory) ?? emptyBranch();
+        if (!node.subs.has(t.subcategory)) {
+          node.subs.set(t.subcategory, sub);
         }
-        add(sub, t);
-        sub.count++;
+        branch = sub;
       }
+      add(branch, t);
+      let payee = branch.payees.get(name);
+      if (!payee) {
+        payee = { name, expense: 0, income: 0, count: 0 };
+        branch.payees.set(name, payee);
+      }
+      add(payee, t);
     }
   }
-  const score = (b: { expense: number; income: number }) => b.expense + b.income;
+  const byFlow = (a: TagTotals, b: TagTotals) => b.expense + b.income - (a.expense + a.income);
+  const finishBranch = ({ payees, ...totals }: Branch): TagPayeeBranch => ({
+    ...totals,
+    payees: [...payees.values()].sort(byFlow),
+  });
   const out = new Map<string, TagCatNode[]>();
   for (const [tag, cats] of byTag) {
-    const nodes = Array.from(cats.values()).sort((a, b) => score(b) - score(a));
-    for (const n of nodes) n.subs.sort((a, b) => score(b) - score(a));
-    out.set(tag, nodes);
+    out.set(tag, Array.from(cats, ([category, { subs, own, ...totals }]) => ({
+      ...totals,
+      category,
+      own: finishBranch(own),
+      subs: Array.from(subs, ([name, branch]) => ({ name, ...finishBranch(branch) })).sort(byFlow),
+    })).sort(byFlow));
   }
   return out;
 }

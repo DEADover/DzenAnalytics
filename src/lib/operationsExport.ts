@@ -1,5 +1,4 @@
 import type { CellObject, SheetData } from "write-excel-file/browser";
-import logoUrl from "../assets/logo-da.png";
 import { buildCsv, downloadCsv } from "../components/table/tableKit";
 import { getAccountDirectory } from "../hooks/useAccountDirectory";
 import { useDisplayStore } from "../store/useDisplayStore";
@@ -8,7 +7,7 @@ import { txAccountKey, txInKey } from "./accountKey";
 import { downloadBlob } from "./downloadBlob";
 import { currencySymbol, displayPayee, formatMoney, formatNum, stripAmountMarks, transferCounterparty } from "./format";
 import { operationTime } from "./operationMarks";
-import { A4_LANDSCAPE, buildPdf, type PdfPage } from "./pdf";
+import { displayDay, exportDateRange, reportColors as colors, tablePdf } from "./tableDocumentExport";
 import { kindLabel, operationTone } from "./txKindStyle";
 
 export type OperationExportFormat = "csv" | "xlsx" | "pdf";
@@ -46,10 +45,7 @@ type ExportRow = {
   [K in ExportColumn["key"]]: K extends "amount" ? number : string;
 } & { tone: Tone };
 
-const colors = {
-  ink: "#12161D", muted: "#536071", line: "#E5E7EB", header: "#F4F6F8",
-  alternate: "#F8FAFC", accent: "#0891B2", accentSoft: "#E6F6F9",
-};
+const pdfAmount = new Intl.NumberFormat("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 8 });
 const tones: Record<Tone, { text: string; background: string }> = {
   income: { text: "#15803D", background: "#E6F4EA" },
   expense: { text: "#B91C1C", background: "#FCE8E6" },
@@ -90,23 +86,14 @@ function excelSummary(summary: OperationExportSummary, columns: number, decimals
   ]);
 }
 
-function displayDay(iso: string, shortYear = false): string {
-  const [year, month, day] = iso.slice(0, 10).split("-");
-  return day && month ? `${day}.${month}.${shortYear ? year.slice(-2) : year}` : iso;
-}
-
 export async function downloadOperations(
   transactions: readonly Transaction[], format: OperationExportFormat, timeColumn: boolean, summary: OperationExportSummary
 ): Promise<void> {
   const directory = getAccountDirectory();
   const reportColumns = (format === "csv" ? columns : documentColumns).filter((column) => timeColumn || column.key !== "time");
   const decimals = useDisplayStore.getState().fractionDigits;
-  let from = transactions[0]?.date.slice(0, 10) ?? "";
-  let to = from;
+  const { fileRange, range } = exportDateRange(transactions);
   const rows = transactions.map<ExportRow>((tx) => {
-    const date = tx.date.slice(0, 10);
-    if (date < from) from = date;
-    if (date > to) to = date;
     const accountKey = txAccountKey(tx);
     const label = kindLabel(tx.kind);
     return {
@@ -122,9 +109,7 @@ export async function downloadOperations(
       tone: operationTone(tx),
     };
   });
-  const fileRange = from === to ? displayDay(from, true) : `${displayDay(from, true)}-${displayDay(to, true)}`;
   const fileName = `DzenAnalytics_Операции${fileRange ? `_${fileRange}` : ""}.${format}`;
-  const range = from === to ? displayDay(from) : `${displayDay(from)} – ${displayDay(to)}`;
 
   if (format === "csv") {
     downloadCsv(fileName, buildCsv(
@@ -176,198 +161,24 @@ export async function downloadOperations(
     }, { fontFamily: "Arial", fontSize: 10 }).toBlob();
     downloadBlob(blob, fileName);
   } else {
-    const bytes = await operationsPdf(rows, reportColumns, range, summary, decimals);
+    const bytes = await tablePdf({
+      title: "Операции",
+      range,
+      columns: reportColumns.map((column) => ({ ...column, right: column.key === "amount" })),
+      rows,
+      summary: summaryMetrics(summary).map(({ label, value, color, signed, count }) => ({
+        label, color,
+        text: count ? formatNum(value) : stripAmountMarks(formatMoney(value, summary.base, { signed, decimals })),
+      })),
+      cell(row, index) {
+        const { key } = reportColumns[index];
+        const tone = tones[row.tone];
+        if (key === "amount") return { text: pdfAmount.format(row.amount), color: tone.text, bold: true };
+        if (key === "kind") return { text: row.kind, color: tone.text, background: tone.background, bold: true };
+        if (key === "date") return { text: displayDay(row.date), color: colors.muted };
+        return { text: row[key], color: key === "time" || key === "currency" ? colors.muted : undefined };
+      },
+    });
     downloadBlob(new Blob([bytes], { type: "application/pdf" }), fileName);
   }
-}
-
-const PAGE_WIDTH = 1123;
-const PAGE_HEIGHT = 794;
-const MARGIN = 34;
-const ROW_PADDING = 5;
-const LINE_HEIGHT = 18;
-const TABLE_WIDTH = PAGE_WIDTH - MARGIN * 2;
-const FIRST_ROW_Y = 137;
-const PDF_SUMMARY_HEIGHT = 62;
-const FOOT_Y = PAGE_HEIGHT - 39;
-const PDF_SCALE = 1.5;
-const pdfAmount = new Intl.NumberFormat("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 8 });
-const pdfFont = '"Geist Variable", system-ui, sans-serif';
-
-/** Переносим слова и длинные фрагменты без пробелов, чтобы комментарий помещался целиком. */
-function wrapCell(ctx: CanvasRenderingContext2D, value: string, width: number): string[] {
-  const lines: string[] = [];
-  for (const paragraph of value.split(/\r\n?|\n/)) {
-    let line = "";
-    for (const word of paragraph.trim().split(/\s+/)) {
-      const combined = line ? `${line} ${word}` : word;
-      if (ctx.measureText(combined).width <= width) {
-        line = combined;
-        continue;
-      }
-      if (line) lines.push(line);
-      if (ctx.measureText(word).width <= width) {
-        line = word;
-        continue;
-      }
-      line = "";
-      for (const char of word) {
-        if (ctx.measureText(line + char).width > width) {
-          lines.push(line);
-          line = "";
-        }
-        line += char;
-      }
-    }
-    lines.push(line);
-  }
-  return lines;
-}
-
-/** Те же страницы JPEG, что в PDF-отчётах, с отдельной шапкой на каждом листе. */
-async function operationsPdf(
-  rows: readonly ExportRow[], reportColumns: readonly ExportColumn[], range: string,
-  summary: OperationExportSummary, decimals: number
-): Promise<Uint8Array<ArrayBuffer>> {
-  const canvas = document.createElement("canvas");
-  canvas.width = PAGE_WIDTH * PDF_SCALE;
-  canvas.height = PAGE_HEIGHT * PDF_SCALE;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("Не удалось подготовить страницу для PDF");
-  ctx.scale(PDF_SCALE, PDF_SCALE);
-  ctx.textBaseline = "top";
-  const logo = new Image();
-  logo.src = logoUrl;
-  await logo.decode().catch(() => undefined);
-  await document.fonts.load(`13px ${pdfFont}`, "Операции DzenAnalytics").catch(() => undefined);
-
-  const totalWidth = reportColumns.reduce((sum, { width }) => sum + width, 0);
-  let nextX = MARGIN;
-  const layout = reportColumns.map((column) => {
-    const width = column.width * TABLE_WIDTH / totalWidth;
-    const x = nextX;
-    nextX += width;
-    return { ...column, x, width, right: column.key === "amount" };
-  });
-
-  const pages: PdfPage[] = [];
-  let firstRowY = FIRST_ROW_Y;
-  let y = FIRST_ROW_Y;
-  const startPage = () => {
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, PAGE_WIDTH, PAGE_HEIGHT);
-    if (logo.naturalWidth > 0) ctx.drawImage(logo, MARGIN, 26, 19 * logo.naturalWidth / logo.naturalHeight, 19);
-    ctx.fillStyle = colors.muted;
-    ctx.font = `600 13px ${pdfFont}`;
-    ctx.fillText("DzenAnalytics", MARGIN + (logo.naturalWidth > 0 ? 38 : 0), 27);
-    ctx.fillStyle = colors.ink;
-    ctx.font = `700 34px ${pdfFont}`;
-    ctx.fillText("Операции", MARGIN, 55);
-    ctx.textAlign = "right";
-    ctx.fillStyle = colors.muted;
-    ctx.font = `13px ${pdfFont}`;
-    ctx.fillText(range, PAGE_WIDTH - MARGIN, 65);
-    ctx.fillStyle = colors.accent;
-    ctx.fillRect(MARGIN, 101, TABLE_WIDTH, 2);
-    ctx.fillStyle = colors.line;
-    ctx.fillRect(MARGIN, FOOT_Y, TABLE_WIDTH, 1);
-    ctx.fillStyle = colors.muted;
-    ctx.fillText(String(pages.length + 1), PAGE_WIDTH - MARGIN, FOOT_Y + 9);
-    firstRowY = FIRST_ROW_Y;
-    if (pages.length === 0) {
-      const metrics = summaryMetrics(summary);
-      const width = TABLE_WIDTH / metrics.length;
-      ctx.fillStyle = colors.alternate;
-      ctx.fillRect(MARGIN, 108, TABLE_WIDTH, PDF_SUMMARY_HEIGHT - 6);
-      ctx.textAlign = "left";
-      metrics.forEach(({ label, value, color, signed, count }, i) => {
-        const x = MARGIN + i * width;
-        if (i > 0) {
-          ctx.fillStyle = colors.line;
-          ctx.fillRect(x, 118, 1, 36);
-        }
-        ctx.font = `600 11px ${pdfFont}`;
-        ctx.fillStyle = colors.muted;
-        ctx.fillText(label.toUpperCase(), x + 12, 117);
-        ctx.font = `700 22px ${pdfFont}`;
-        ctx.fillStyle = color;
-        const text = count ? formatNum(value) : stripAmountMarks(formatMoney(value, summary.base, { signed, decimals }));
-        ctx.fillText(text, x + 12, 135, width - 24);
-      });
-      firstRowY += PDF_SUMMARY_HEIGHT;
-    }
-    ctx.fillStyle = colors.header;
-    ctx.fillRect(MARGIN, firstRowY - 29, TABLE_WIDTH, 29);
-    ctx.fillStyle = colors.muted;
-    ctx.font = `600 11px ${pdfFont}`;
-    for (const { label, x, width, right } of layout) {
-      ctx.textAlign = right ? "right" : "left";
-      ctx.fillText(label.toUpperCase(), x + (right ? width - ROW_PADDING : ROW_PADDING), firstRowY - 21);
-    }
-    ctx.textAlign = "left";
-    ctx.font = `13px ${pdfFont}`;
-    y = firstRowY;
-  };
-
-  async function finishPage() {
-    const jpeg = await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(
-        (blob) => blob ? resolve(blob) : reject(new Error("Не удалось сохранить страницу PDF")),
-        "image/jpeg",
-        0.88
-      );
-    });
-    pages.push({ jpeg: new Uint8Array(await jpeg.arrayBuffer()), width: canvas.width, height: canvas.height });
-  }
-
-  const linesFit = () => Math.floor((FOOT_Y - 7 - y - ROW_PADDING * 2) / LINE_HEIGHT);
-  startPage();
-  for (const [rowIndex, row] of rows.entries()) {
-    const tone = tones[row.tone];
-    const cells = layout.map(({ key, width }) => {
-      const value = key === "date" ? displayDay(row.date) : key === "amount" ? pdfAmount.format(row.amount) : row[key];
-      ctx.font = `${key === "amount" || key === "kind" ? "600 " : ""}13px ${pdfFont}`;
-      return wrapCell(ctx, value, width - ROW_PADDING * 2);
-    });
-    const lineCount = Math.max(...cells.map((lines) => lines.length));
-    if (lineCount > linesFit() && y !== firstRowY) {
-      await finishPage();
-      startPage();
-    }
-    // Если одна операция занимает больше листа, продолжаем её на следующем.
-    for (let offset = 0; offset < lineCount;) {
-      const count = Math.min(lineCount - offset, linesFit());
-      const height = count * LINE_HEIGHT + ROW_PADDING * 2;
-      if (rowIndex % 2 !== 0) {
-        ctx.fillStyle = colors.alternate;
-        ctx.fillRect(MARGIN, y, TABLE_WIDTH, height);
-      }
-      for (const [index, lines] of cells.entries()) {
-        const { key, x, width, right } = layout[index];
-        if (key === "kind" && offset === 0) {
-          ctx.fillStyle = tone.background;
-          ctx.fillRect(x + 2, y + 3, width - 4, LINE_HEIGHT + ROW_PADDING);
-        }
-        const emphasized = key === "amount" || key === "kind";
-        ctx.fillStyle = emphasized ? tone.text : key === "date" || key === "time" || key === "currency" ? colors.muted : colors.ink;
-        ctx.font = `${emphasized ? "600 " : ""}13px ${pdfFont}`;
-        ctx.textAlign = right ? "right" : "left";
-        const textX = x + (right ? width - ROW_PADDING : ROW_PADDING);
-        lines.slice(offset, offset + count).forEach((line, index) => {
-          ctx.fillText(line, textX, y + ROW_PADDING + index * LINE_HEIGHT);
-        });
-      }
-      ctx.textAlign = "left";
-      y += height;
-      ctx.fillStyle = colors.line;
-      ctx.fillRect(MARGIN, y - 1, TABLE_WIDTH, 1);
-      offset += count;
-      if (offset < lineCount) {
-        await finishPage();
-        startPage();
-      }
-    }
-  }
-  await finishPage();
-  return buildPdf(pages, { page: A4_LANDSCAPE, title: "Операции — DzenAnalytics" });
 }

@@ -11,6 +11,9 @@
 
 import type { CategoryReport, ReportRow } from "./categoryReport";
 import { downloadBlob } from "./downloadBlob";
+import { addRowOutline } from "./xlsxOutline";
+
+export { addRowOutline } from "./xlsxOutline";
 
 /** Тип ячейки листа. Повторяет форму, которую ждёт write-excel-file, но не
  *  тянет пакет в основной бандл — сам пакет подгружается только при выгрузке. */
@@ -184,40 +187,6 @@ export function outlineRowNumbers(report: CategoryReport): number[] {
     if (r.depth === 1) out.push(expenseStart + i);
   });
   return out;
-}
-
-/**
- * Проставить в разметке листа группировку указанным строкам.
- *
- * `summaryBelow="0"` — потому что итоговая строка (категория) у нас стоит НАД
- * своими подкатегориями. Без этого Excel ищет итог снизу и рисует скобку не там.
- *
- * Бросает, если нашлись не все ожидаемые строки: лучше честная ошибка с
- * понятным текстом, чем молча выгруженный файл без плюсиков.
- */
-export function addRowOutline(sheetXml: string, rowNumbers: number[]): string {
-  if (rowNumbers.length === 0) return sheetXml;
-  let xml = sheetXml;
-  if (!xml.includes("<sheetPr")) {
-    // `sheetPr` по схеме идёт первым потомком `worksheet`.
-    xml = xml.replace(
-      /(<worksheet\b[^>]*>)/,
-      '$1<sheetPr><outlinePr summaryBelow="0"/></sheetPr>'
-    );
-  }
-  const wanted = new Set(rowNumbers);
-  let patched = 0;
-  xml = xml.replace(/<row r="(\d+)"/g, (match, n: string) => {
-    if (!wanted.has(Number(n))) return match;
-    patched++;
-    return `${match} outlineLevel="1"`;
-  });
-  if (patched !== wanted.size) {
-    throw new Error(
-      `группировка строк: ожидали ${wanted.size}, разметили ${patched}`
-    );
-  }
-  return xml;
 }
 
 /** Достать лист из xlsx, проставить группировку, собрать файл обратно. */

@@ -1,4 +1,4 @@
-import { queryMatcher } from "./keyboardLayout";
+import { prefixMatcher, queryMatcher } from "./keyboardLayout";
 
 /**
  * Запрос текстового поиска с условиями (#135). Один разбор на оба поля —
@@ -58,7 +58,7 @@ const PREFIX_ALT = [...FIELD_OF.keys()].sort((a, b) => b.length - a.length).join
 
 // Пробел после «комм:» не обязателен и не мешает: «комм:-кофе», «комм: -кофе»,
 // «комм: нет» читаются одинаково. Минус годится и перед условием, и после.
-const TOKEN = new RegExp(`(-?)(?:(${PREFIX_ALT}):\\s*(-?))?(?:"([^"]*)"?|(\\S+))`, "giu");
+const TOKEN = new RegExp(String.raw`(-?)(?:(${PREFIX_ALT}):\s*(-?))?(?:"((?:\\["\\]|[^"\\]|\\(?!["\\]))*)"?|(\S+))`, "giu");
 const PREFIX_ONLY = new RegExp(`^(?:${PREFIX_ALT}):$`, "iu");
 // Ровно по одному слову на состояние: чем меньше служебных слов, тем реже
 // они совпадут с тем, что человек хотел найти в самом комментарии.
@@ -121,7 +121,7 @@ export function parseTextQuery(raw: string): TextQuery {
     // Два минуса («-комм:-кофе») друг друга гасят — это уже «содержит».
     const minus = (m[1] === "-") !== (m[3] === "-");
     const quoted = m[4] !== undefined;
-    const value = (quoted ? m[4] : m[5]).trim();
+    const value = (quoted ? m[4].replace(/\\(["\\])/g, "$1") : m[5]).trim();
     // «комм:-» — условие ещё набирают.
     if (field && !quoted && value === "-") continue;
     if (!value) {
@@ -267,6 +267,46 @@ export interface QueryValueLists {
 }
 
 const fold = (v: string) => v.toLowerCase().replace(/ё/g, "е");
+
+/** Последняя свободная фраза после условий, хэштегов и заключённых в кавычки слов. */
+export function counterpartyFragment(value: string): { start: number; query: string } | null {
+  let start = 0;
+  for (const token of value.matchAll(TOKEN)) {
+    if (token[1] || token[2] || token[4] !== undefined || token[5]?.includes("#") || PREFIX_ONLY.test(token[0])) {
+      start = token.index + token[0].length;
+    }
+  }
+  const phrase = value.slice(start).trimStart();
+  const query = phrase.trimEnd();
+  return query ? { start: value.length - phrase.length, query } : null;
+}
+
+export function matchCounterparties(titles: ReadonlySet<string>, query: string): string[] {
+  const { rank } = prefixMatcher(query);
+  const matches = queryMatcher(query);
+  const exact = fold(query);
+  const candidates = new Map<string, { title: string; rank: number }>();
+  for (const title of titles) {
+    const name = title.trim();
+    const folded = fold(name);
+    if (folded === exact || candidates.has(folded) || !matches(name)) continue;
+    const prefixRank = rank(name);
+    candidates.set(folded, { title: name, rank: prefixRank < 0 ? 2 : prefixRank });
+  }
+  return [...candidates.values()]
+    .sort((a, b) => a.rank - b.rank || a.title.localeCompare(b.title, "ru"))
+    .slice(0, 10)
+    .map(({ title }) => title);
+}
+
+export function insertCounterparty(value: string, start: number, title: string): string {
+  const before = value.slice(0, start);
+  // Отдельная фраза остаётся самостоятельным условием рядом с «#тегом»
+  // или другими словами. Название может само содержать кавычки или «кат:».
+  const needsQuotes = before.trim() || /["\\]/.test(title) || queryPieces(title).some((part) => part.op);
+  const literal = needsQuotes ? `"${title.replace(/["\\]/g, "\\$&")}"` : title;
+  return before + literal;
+}
 
 // Значение условия в конце запроса: без кавычек — до пробела, с открытой
 // кавычкой — со всеми пробелами внутри.

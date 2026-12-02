@@ -75,3 +75,51 @@ test("две вкладки: синхронизация в одной обнов
   await expect.poll(() => count(page)).toBe(before - 1);
   await expect.poll(() => count(second)).toBe(before - 1);
 });
+
+test("смена аккаунта в другой вкладке сохраняет профиль и очередь синхронизации", async ({ page, context, zen }) => {
+  await connectZen(page, "/transactions");
+  const second = await context.newPage();
+  await preparePage(second);
+  await second.goto("/");
+  await second.evaluate(async () => {
+    const path = "/src/lib/profiles.ts";
+    const { addProfile, setActiveProfileId } = await import(path);
+    setActiveProfileId(addProfile("Работа").id);
+  });
+  await second.reload();
+  await expect(second.getByRole("button", { name: "Аккаунт: Работа" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Аккаунт: Основной" })).toBeVisible();
+
+  const otherLock = await second.evaluate(() => `dzenanalytics-zen:${localStorage.getItem("dzenanalytics:activeProfile")}`);
+  const originalLock = "dzenanalytics-zen:default";
+  await second.evaluate(async (names) => {
+    await Promise.all(names.map((name) => new Promise<void>((started) => {
+      void navigator.locks.request(name, () => {
+        started();
+        return new Promise<void>((release) => window.addEventListener(name, () => release(), { once: true }));
+      });
+    })));
+  }, [originalLock, otherLock]);
+
+  const before = zen.pullStarts;
+  await page.bringToFront();
+  const sync = page.getByRole("button", { name: "Синхронизация с Дзен-мани (только изменения)", exact: true });
+  await sync.click();
+  const waiting = page.getByRole("status").filter({ hasText: "Ожидает синхронизации" });
+  await expect(waiting).toBeVisible();
+  await expect(sync).toBeDisabled();
+  await expect(sync.locator("svg.lucide-clock-3")).toBeVisible();
+  await expect.poll(() => page.evaluate(async () => (await navigator.locks.query()).pending?.map((lock) => lock.name)))
+    .toEqual([originalLock]);
+  // Повторный клик по занятой кнопке не добавляет запрос.
+  await sync.evaluate((button: HTMLButtonElement) => button.click());
+  expect(zen.pullStarts).toBe(before);
+
+  zen.pullDelays.push(1000);
+  await second.evaluate((name) => window.dispatchEvent(new Event(name)), originalLock);
+  await expect(page.getByRole("status").filter({ hasText: "Синхронизация выполняется" })).toBeAttached();
+  await expect(sync.locator("svg.lucide-refresh-cw")).toHaveClass(/animate-spin/);
+  await expect(page.getByText("Без изменений.", { exact: true })).toBeVisible();
+  await expect(sync).toBeEnabled();
+  expect(zen.pullStarts).toBe(before + 1);
+});

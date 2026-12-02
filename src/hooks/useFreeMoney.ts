@@ -460,7 +460,7 @@ export function zenPeriodPlan(
     const tag = key.slice(0, sep);
     upcomingIn.set(tag, (upcomingIn.get(tag) ?? 0) + ops.income);
   }
-  const stillToCome = incomeStillToCome(incomePlan, upcomingIn, receivedByTag, parents);
+  const stillToCome = incomeStillToCome(incomePlan, upcomingIn, receivedByTag, parents, incomeLocked);
 
   const plan = planRemainder(planRows, aheadOut, factByTag, parents);
   // Свободные деньги по плану — от них считается постоянный лимит на день.

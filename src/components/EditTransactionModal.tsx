@@ -45,7 +45,7 @@ import { formatDate, formatMoney } from "../lib/format";
 import { ExprAmountInput } from "./ExprAmountInput";
 import { rankPayees } from "../lib/payeeSuggest";
 import { NO_CATEGORY, isServiceCategory } from "../lib/zenmoneyMap";
-import { activeProfileId } from "../lib/profiles";
+import { tabProfileId } from "../lib/profiles";
 import { parseAmountInput } from "../lib/splitTransaction";
 import type { Transaction, TxKind } from "../types";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "./Modal";
@@ -127,7 +127,7 @@ const DEBT_ACCOUNT_TYPES = DEBT_TYPES;
  * в браузере, а не в общих настройках.
  */
 // У каждого аккаунта свои счета — и последний счёт свой.
-const lastAccountKey = () => `lastOperationAccount:${activeProfileId()}`;
+const lastAccountKey = () => `lastOperationAccount:${tabProfileId()}`;
 function loadLastAccount(): string | null {
   try {
     return localStorage.getItem(lastAccountKey());

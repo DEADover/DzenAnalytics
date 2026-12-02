@@ -60,6 +60,7 @@
 
 import { LIABILITY_TYPES } from "./accountType";
 import { sumMoney } from "./money";
+import { monthResidues } from "./zenPlanRules";
 
 /** Как делить свободные деньги по дням. */
 export type DailyMethod = "cumulative" | "daily";
@@ -374,9 +375,9 @@ function byLeft(a: PlanLeft, b: PlanLeft): number {
  * назначенное» без вычета пришедшего считала пришедшее дважды, а вычет
  * пришедшего из назначенного съедал будущую зарплату авансом.
  *
- * Полученное поднимается по дереву к ближайшей категории, у которой есть план:
- * доход по подкатегории гасит бюджет её родителя. Доход вне плана остаток не
- * трогает — его и не ждали.
+ * Факт поднимается к ближайшей строке плана. Замок у категории объединяет её
+ * с подкатегориями в одну статью: как в «Бюджете», берём больший из остатков
+ * всей ветки и её подкатегорий (#149).
  */
 export function incomeStillToCome(
   /** Доходный бюджет месяца, по тегу. */
@@ -386,7 +387,9 @@ export function incomeStillToCome(
   /** Уже получено с начала периода, по тегу. */
   received: ReadonlyMap<string, number>,
   /** Тег → его родитель. Тега без записи считаем корнем. */
-  parentOf: ReadonlyMap<string, string | null>
+  parentOf: ReadonlyMap<string, string | null>,
+  /** Доходные статьи с замком. */
+  locked: ReadonlySet<string> = new Set()
 ): number {
   const keys = new Set([...plan.keys(), ...upcoming.keys()]);
   const got = new Map<string, number>();
@@ -400,12 +403,24 @@ export function incomeStillToCome(
       cur = parentOf.get(cur) ?? null;
     }
   }
-  let total = 0;
-  for (const tag of keys) {
-    const budgetLeft = Math.max(0, (plan.get(tag) ?? 0) - (got.get(tag) ?? 0));
-    total += Math.max(upcoming.get(tag) ?? 0, budgetLeft);
-  }
-  return total;
+  return monthResidues([...keys].map((tag) => {
+    let holder: string | null = null;
+    let cur = parentOf.get(tag) ?? null;
+    for (let i = 0; i < 32 && cur; i++) {
+      if (locked.has(cur) && keys.has(cur)) holder = cur;
+      cur = parentOf.get(cur) ?? null;
+    }
+    const ahead = upcoming.get(tag) ?? 0;
+    return {
+      kind: "income",
+      category: holder ?? tag,
+      subcategory: holder === null ? null : tag,
+      planned: plan.get(tag) || ahead,
+      fact: got.get(tag) ?? 0,
+      ahead,
+      locked: locked.has(tag),
+    };
+  })).income;
 }
 
 /**

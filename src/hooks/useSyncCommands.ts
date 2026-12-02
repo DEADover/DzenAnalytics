@@ -3,6 +3,7 @@ import { pluralRu } from "../lib/plural";
 import { toast } from "../store/useToastStore";
 import { confirm } from "../store/useConfirmStore";
 import { formatNum } from "../lib/format";
+import { isSyncBusy } from "../lib/syncDecisions";
 
 /** Итог синхронизации одной фразой — для плашки внизу по центру. */
 export function formatSyncResult(r: SyncResult): string {
@@ -28,10 +29,11 @@ export function formatSyncResult(r: SyncResult): string {
 export function useSyncCommands() {
   const status = useZenmoneyStore((s) => s.status);
   const sync = useZenmoneyStore((s) => s.sync);
-  const busy = status === "syncing" || status === "checking";
+  const busy = isSyncBusy(status);
+  const queued = status === "queued";
 
   async function runIncremental() {
-    if (busy) return;
+    if (isSyncBusy(useZenmoneyStore.getState().status)) return;
     try {
       toast(formatSyncResult(await sync()), { tone: "ok" });
     } catch {
@@ -40,7 +42,7 @@ export function useSyncCommands() {
   }
 
   async function runFull() {
-    if (busy) return;
+    if (isSyncBusy(useZenmoneyStore.getState().status)) return;
     const ok = await confirm({
       title: "Полная синхронизация?",
       message:
@@ -48,7 +50,7 @@ export function useSyncCommands() {
       confirmLabel: "Синхронизировать всё",
       tone: "warning",
     });
-    if (!ok) return;
+    if (!ok || isSyncBusy(useZenmoneyStore.getState().status)) return;
     try {
       toast(formatSyncResult(await sync({ force: true })), { tone: "ok" });
     } catch {
@@ -56,5 +58,5 @@ export function useSyncCommands() {
     }
   }
 
-  return { busy, runIncremental, runFull };
+  return { busy, queued, runIncremental, runFull };
 }

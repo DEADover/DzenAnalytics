@@ -18,7 +18,7 @@ const ROWS: { code: string; text: string }[] = [
  * Один на «Фильтр» общей панели и «Быстрый поиск по таблице» — разбор у них
  * общий (`lib/textQuery`), значит, и памятка одна.
  */
-export function SearchSyntaxHint() {
+export function SearchSyntaxHint({ counterparties = false }: { counterparties?: boolean }) {
   return (
     <InfoPopover label="Как искать">
       <p className="text-text font-medium">Как искать</p>
@@ -53,6 +53,9 @@ export function SearchSyntaxHint() {
         Начните писать «комм», «сумм», «счёт» или «кат» и нажмите <kbd className="kbd">Tab</kbd> — поле само
         подставит условие. После «счёт:» и «кат:» Tab так же дописывает название счёта или категории.
       </p>
+      {counterparties && (
+        <p>Начните вводить название контрагента. Выберите подсказку стрелками и нажмите <kbd className="kbd">Tab</kbd>.</p>
+      )}
     </InfoPopover>
   );
 }

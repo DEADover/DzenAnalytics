@@ -9,7 +9,7 @@
  * Очередь держит порядок внутри вкладки, а замок браузера (`navigator.locks`)
  * — между вкладками одного аккаунта: две вкладки не пишут в один кэш разом.
  */
-import { activeProfileId } from "./profiles";
+import { tabProfileId } from "./profiles";
 
 let tail: Promise<unknown> = Promise.resolve();
 
@@ -31,7 +31,7 @@ function withTabLock<T>(fn: () => Promise<T>): Promise<T> {
     return fn();
   };
   try {
-    return (locks.request(`dzenanalytics-zen:${activeProfileId()}`, guarded) as Promise<T>).catch(
+    return (locks.request(`dzenanalytics-zen:${tabProfileId()}`, guarded) as Promise<T>).catch(
       (e: unknown) => {
         // Замок недоступен (страница без своего адреса) — работаем без него.
         // Ошибку самой работы, конечно, отдаём как есть.

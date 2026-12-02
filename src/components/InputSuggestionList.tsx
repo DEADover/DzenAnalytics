@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { Hash } from "lucide-react";
+import { Hash, UsersRound } from "lucide-react";
 import { popSurfaceProps } from "../hooks/usePresence";
 
 const ITEM_H = 34; // px per row, for height estimation
@@ -15,26 +15,31 @@ type MenuPos = {
 };
 
 /**
- * Список хэштегов под полем — один на поле комментария и поля поиска.
+ * Список подсказок под полем комментария или поиска.
  *
  * В портале с `position: fixed`: плавает поверх всего, не двигает форму и
  * открывается вверх, если снизу нет места. Какой пункт активен и что делать с
  * выбором — решает поле.
  */
-export function HashtagMenu({
+export function InputSuggestionList({
   anchorRef,
   items,
   index,
   onPick,
   onDismiss,
+  kind = "hashtag",
+  listId,
 }: {
   /** Поле, под которым стоит список. */
   anchorRef: RefObject<HTMLElement | null>;
   items: readonly string[];
   index: number;
-  onPick: (tag: string) => void;
+  onPick: (value: string) => void;
   /** Страница прокрутилась или окно сменило размер: координаты устарели. */
   onDismiss: () => void;
+  kind?: "hashtag" | "counterparty";
+  /** Для поля, которое ссылается на активный вариант через aria-activedescendant. */
+  listId?: string;
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<MenuPos | null>(null);
@@ -84,10 +89,15 @@ export function HashtagMenu({
   }, [index, pos]);
 
   if (!pos || items.length === 0) return null;
+  const isHashtag = kind === "hashtag";
+  const Icon = isHashtag ? Hash : UsersRound;
   return createPortal(
     <div
       ref={menuRef}
-      data-hashtag-menu
+      data-hashtag-menu={isHashtag ? "" : undefined}
+      id={listId}
+      role={listId ? "listbox" : undefined}
+      aria-label={listId ? (isHashtag ? "Хэштеги" : "Контрагенты") : undefined}
       // Только появление: подсказки меняются на каждой букве, и уходящий
       // список показывал бы уже не те варианты.
       {...popSurfaceProps(false, pos.bottom != null ? "up" : "down")}
@@ -98,17 +108,19 @@ export function HashtagMenu({
         <button
           key={t}
           type="button"
-          // mousedown, а не click: срабатывает раньше потери фокуса полем.
-          onMouseDown={(e) => {
-            e.preventDefault();
-            onPick(t);
-          }}
+          role={listId ? "option" : undefined}
+          id={listId ? `${listId}-${i}` : undefined}
+          aria-selected={listId ? i === index : undefined}
+          tabIndex={listId ? -1 : undefined}
+          // При выборе мышью сохраняем фокус в поле.
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => onPick(t)}
           className={`w-full text-left px-3 py-1.5 text-sm flex items-center gap-1.5 ${
             i === index ? "bg-accent/10 text-accent" : "hover:bg-panel2"
           }`}
         >
-          <Hash className="w-3 h-3 text-accent shrink-0" />
-          {t}
+          <Icon className="w-3 h-3 text-accent shrink-0" aria-hidden />
+          <span className="truncate" title={t}>{t}</span>
         </button>
       ))}
     </div>,

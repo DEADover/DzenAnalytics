@@ -1,3 +1,4 @@
+import { isSyncBusy } from "../lib/syncDecisions";
 import { useState } from "react";
 import { Cloud, ExternalLink, Eye, EyeOff, Link as LinkIcon, Loader2, Lock, TriangleAlert } from "lucide-react";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "./Modal";
@@ -30,7 +31,7 @@ function Dialog() {
   // прежняя, не про этот токен.
   const [tried, setTried] = useState(false);
 
-  const busy = running || status === "checking" || status === "syncing";
+  const busy = running || isSyncBusy(status);
 
   async function connect() {
     if (!token.trim() || busy) return;
@@ -111,7 +112,7 @@ function Dialog() {
             <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden />
             {status === "syncing"
               ? "Загружаю операции, счета и категории — при первом подключении это может занять минуту"
-              : "Проверяю токен…"}
+              : status === "queued" ? "Ожидает синхронизации" : "Проверяю токен…"}
           </p>
         )}
 

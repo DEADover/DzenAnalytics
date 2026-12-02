@@ -1,30 +1,29 @@
 import { useId, useRef, useState } from "react";
 import { Download, LoaderCircle } from "lucide-react";
-import type { OperationExportFormat, OperationExportSummary } from "../../lib/operationsExport";
-import { navigateMenu } from "../../lib/menuNavigation";
-import { toast } from "../../store/useToastStore";
-import type { Transaction } from "../../types";
-import { Popover } from "../Popover";
+import { navigateMenu } from "../lib/menuNavigation";
+import { toast } from "../store/useToastStore";
+import { Popover } from "./Popover";
 
-const formats = { csv: "CSV", xlsx: "Excel", pdf: "PDF" } satisfies Record<OperationExportFormat, string>;
-const options = Object.keys(formats) as OperationExportFormat[];
+const formats = { csv: "CSV", xlsx: "Excel", pdf: "PDF" } as const;
+export type ExportFormat = keyof typeof formats;
+const options: ExportFormat[] = ["csv", "xlsx", "pdf"];
 
-export function OperationExportMenu({
-  transactions, summary, timeColumn, open, onOpenChange, plannedOnly,
+export function FileExportMenu({
+  subject, onExport, open, onOpenChange, unavailableReason,
 }: {
-  transactions: readonly Transaction[];
-  summary: OperationExportSummary;
-  timeColumn: boolean;
+  subject: string;
+  onExport: (format: ExportFormat) => Promise<void>;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  plannedOnly: boolean;
+  unavailableReason?: string;
 }) {
   const anchor = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const menuId = useId();
   const [exporting, setExporting] = useState(false);
-  const unavailable = exporting || plannedOnly;
+  const unavailable = exporting || Boolean(unavailableReason);
+  const label = `Выгрузить ${subject}`;
 
   function close() {
     if (menu.current?.contains(document.activeElement)) trigger.current?.focus({ preventScroll: true });
@@ -40,14 +39,13 @@ export function OperationExportMenu({
     requestAnimationFrame(() => focusOption(index));
   }
 
-  async function exportAs(format: OperationExportFormat) {
+  async function exportAs(format: ExportFormat) {
     close();
     setExporting(true);
     try {
-      const { downloadOperations } = await import("../../lib/operationsExport");
-      await downloadOperations(transactions, format, timeColumn, summary);
+      await onExport(format);
     } catch {
-      toast(`Не удалось выгрузить операции в ${formats[format]}. Попробуйте ещё раз.`, { tone: "err" });
+      toast(`Не удалось выгрузить ${subject} в ${formats[format]}. Попробуйте ещё раз.`, { tone: "err" });
     } finally {
       setExporting(false);
     }
@@ -58,13 +56,13 @@ export function OperationExportMenu({
       <button
         ref={trigger}
         type="button"
-        aria-label="Выгрузить операции"
+        aria-label={label}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
         aria-disabled={unavailable || undefined}
         aria-busy={exporting || undefined}
-        title={exporting ? "Готовим файл…" : plannedOnly ? "Выгрузка доступна в ленте операций" : "Выгрузить операции"}
+        title={exporting ? "Готовим файл…" : unavailableReason ?? label}
         className="btn-ghost text-xs !px-2 aria-expanded:!text-accent aria-expanded:!bg-accent/10 aria-disabled:opacity-50"
         onClick={(event) => {
           if (unavailable) return;

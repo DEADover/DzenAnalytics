@@ -1,3 +1,4 @@
+import { isSyncBusy } from "../lib/syncDecisions";
 import { useEffect, useRef, useState } from "react";
 import { Checkbox } from "./Checkbox";
 import {
@@ -648,7 +649,7 @@ function DoneStep({
 }) {
   const dropped = result?.skipped.transactions ?? 0;
   const sent = result?.accepted;
-  const syncing = useZenmoneyStore((z) => z.status === "syncing");
+  const syncing = useZenmoneyStore((z) => isSyncBusy(z.status));
   const lastSyncAt = useZenmoneyStore((z) => z.lastSyncAt);
   const sync = useZenmoneyStore((z) => z.sync);
   const [synced, setSynced] = useState(false);

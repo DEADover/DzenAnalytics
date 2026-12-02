@@ -438,16 +438,20 @@ function passesFilter(selected: Set<string>, value: string): boolean {
 const CAPITAL_FILTERS_HINT =
   "На «Капитале» работает только период: остаток на дату складывается из всей истории до неё. Какие счета показать на графике — в его карточке. Фильтры по счетам, категориям и суммам живут на вкладке «Движение».";
 
-/** Колонки свода вкладов: ставка, остаток срока, сумма, что ещё набежит. */
-/** Колонки таблицы вкладов. Ширины по умолчанию — прежние, в пикселях. */
 const DEPOSIT_COLUMNS: ResizeColumn[] = [
   { key: "name", label: "Вклад", type: "text" },
   { key: "rate", label: "Ставка", type: "number", width: "84px" },
   { key: "left", label: "До закрытия", type: "number", width: "124px" },
   { key: "amount", label: "Сумма", type: "money", width: "124px" },
-  { key: "interest", label: "Проценты", type: "money", width: "124px" },
+  { key: "accrued", label: "Уже начислено", type: "money", width: "160px" },
+  { key: "interest", label: "Ещё начислится", type: "money", width: "160px" },
   { key: "total", label: "На конец срока", type: "main", width: "152px" },
 ];
+
+function formatAccruedInterest(value: number | null, base: string): string {
+  if (value === null) return "—";
+  return `${value > 0 ? "≈ " : ""}${formatMoney(value, base)}`;
+}
 
 /** Точка графика «Совокупно»: настоящий остаток, отрезок сравнения, прогноз. */
 interface NetPlotRow {
@@ -860,7 +864,7 @@ export function AccountsPage() {
       // прогноз от нативной суммы складывался бы с базовым остатком строки —
       // у валютного вклада доллары попадали бы в рублёвый итог.
       const balance = toBase(a.balance, a.currency);
-      const projection = projectDeposit(balance, a, today);
+      const projection = projectDeposit(balance, a, today, toBase(a.startBalance, a.currency));
       if (!projection) continue;
       out.push({ account: a, balance, projection });
     }
@@ -3046,16 +3050,24 @@ export function AccountsPage() {
           icon={PiggyBank} tone="income"
           title="Вклады"
           info={
-            <p>
-              Проценты считаются от <InfoTerm>текущего остатка</InfoTerm> по
-              ставке, сроку и капитализации, которые заданы у счёта в Дзен-мани.
-              Это прогноз «сколько набежит, если ничего не трогать», а не выписка
-              банка: будущие пополнения и снятия не учитываются — их никто не
-              обещал. Налог с процентов тоже не считаем: он зависит от ключевой
-              ставки и от всех ваших вкладов сразу, включая те, которых в
-              Дзен-мани нет. Вклад без ставки или без срока в список не попадает
-              — про него нечего сказать.
-            </p>
+            <>
+              <p>
+                <InfoTerm>Уже начислено</InfoTerm> — оценка по прошедшим датам
+                выплат и сумме при открытии вклада. Прочерк означает, что для
+                оценки не хватает данных.
+              </p>
+              <p>
+                <InfoTerm>Ещё начислится</InfoTerm> — проценты, ожидаемые по
+                графику, от текущего остатка. При разовой выплате сюда входят
+                проценты за весь срок.
+              </p>
+              <p>
+                <InfoTerm>На конец срока</InfoTerm> — текущий остаток плюс
+                будущие проценты и уже начисленные проценты без капитализации.
+                При капитализации они уже входят в остаток. Расчёт
+                предполагает неизменные условия и не учитывает налог.
+              </p>
+            </>
           }
           right={
             <span className="text-[11px] text-muted tabular-nums">
@@ -3067,8 +3079,8 @@ export function AccountsPage() {
           {/* Ширины колонок ЗАДАНЫ, а не подобраны по содержимому: иначе один
               вклад с длинным названием сдвигал бы столбцы с деньгами у всех
               остальных. Резиновым остаётся только название. */}
-          <div className="overflow-x-auto -mx-1 px-1">
-            <table className="w-full table-fixed min-w-[50rem]">
+          <div className="overflow-x-auto -mx-1 px-1" role="region" aria-label="Таблица вкладов" tabIndex={0}>
+            <table aria-label="Вклады" className="w-full table-fixed min-w-[59rem]">
               <colgroup>
                 {DEPOSIT_COLUMNS.map((c) => {
                   const w = depositsResize.custom ? depositsResize.widthOf(c.key) : c.width;
@@ -3136,11 +3148,14 @@ export function AccountsPage() {
                       <td className={cellClass("money")}>
                         {formatMoney(r.balance, base)}
                       </td>
+                      <td className={cellClass("money", { muted: p.interestAccrued === null })}>
+                        {formatAccruedInterest(p.interestAccrued, base)}
+                      </td>
                       <td className={cellClass("money", { muted: done })}>
                         {done ? "—" : `+${formatMoney(p.interestLeft, base)}`}
                       </td>
-                      <td className={cellClass("main")}>
-                        {formatMoney(p.atMaturity, base)}
+                      <td className={cellClass("main", { muted: p.atMaturity === null })}>
+                        {p.atMaturity === null ? "—" : formatMoney(p.atMaturity, base)}
                       </td>
                     </ClickableTableRow>
                   );
@@ -3162,10 +3177,13 @@ export function AccountsPage() {
                     {formatMoney(depositSum.balance, base)}
                   </td>
                   <td className={cellClass("money")}>
+                    {formatAccruedInterest(depositSum.interestAccrued, base)}
+                  </td>
+                  <td className={cellClass("money")}>
                     +{formatMoney(depositSum.interestLeft, base)}
                   </td>
                   <td className={cellClass("money")}>
-                    {formatMoney(depositSum.atMaturity, base)}
+                    {depositSum.atMaturity === null ? "—" : formatMoney(depositSum.atMaturity, base)}
                   </td>
                 </tr>
               </tfoot>

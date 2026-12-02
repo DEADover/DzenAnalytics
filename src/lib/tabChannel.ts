@@ -8,7 +8,7 @@
  * `lib/crossTab`). Здесь только сам канал — без хранилищ, чтобы `lib/db` мог
  * звать его, не затягивая за собой полприложения.
  */
-import { activeProfileId } from "./profiles";
+import { tabProfileId } from "./profiles";
 
 /** Таблица операций — у неё нет своего ключа в `meta`. */
 export const TRANSACTIONS_KEY = "#transactions";
@@ -26,7 +26,7 @@ function getChannel(): BroadcastChannel | null {
     channel =
       typeof window === "undefined" || typeof BroadcastChannel === "undefined"
         ? null
-        : new BroadcastChannel(`dzenanalytics-data:${activeProfileId()}`);
+        : new BroadcastChannel(`dzenanalytics-data:${tabProfileId()}`);
   }
   return channel;
 }

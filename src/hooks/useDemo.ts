@@ -1,5 +1,5 @@
 import {
-  activeProfileId,
+  tabProfileId,
   addProfile,
   profileLabel,
   readProfiles,
@@ -46,14 +46,14 @@ export function demoProfileId(): string | null {
 /** Открыт ли сейчас аккаунт демо-данных. */
 export function isDemoActive(): boolean {
   const id = demoProfileId();
-  return !!id && id === activeProfileId();
+  return !!id && id === tabProfileId();
 }
 
 /** Открыть демо-данные: завести их аккаунт (если ещё нет) и перейти в него. */
 export async function startDemo(): Promise<void> {
   const existing = demoProfileId();
-  if (existing === activeProfileId()) return;
-  put(RETURN_KEY, activeProfileId());
+  if (existing === tabProfileId()) return;
+  put(RETURN_KEY, tabProfileId());
   const id = existing ?? addProfile("Семья (демо)").id;
   put(DEMO_KEY, id);
   // Свой аватар — дом с сердцем на тёплом градиенте: виден в переключателе

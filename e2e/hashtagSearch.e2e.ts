@@ -23,13 +23,13 @@ test("общий фильтр: «#» показывает теги, Enter под
   zen.patchFull = withTags as never;
   await page.setViewportSize({ width: 1440, height: 1000 });
   await connectZen(page, "/categories");
-  const field = page.getByRole("textbox", { name: "Фильтр: получатель, комментарий" });
+  const field = page.getByRole("combobox", { name: "Фильтр: получатель, комментарий" });
   await field.click();
   await field.pressSequentially("#");
   const menu = page.locator("[data-hashtag-menu]");
-  await expect(menu.getByRole("button")).toHaveText(["отдых", "отпуск"]);
+  await expect(menu.getByRole("option")).toHaveText(["отдых", "отпуск"]);
   await field.pressSequentially("отп");
-  await expect(menu.getByRole("button")).toHaveText(["отпуск"]);
+  await expect(menu.getByRole("option")).toHaveText(["отпуск"]);
   await field.press("Enter");
   await expect(field).toHaveValue("#отпуск ");
   await expect(menu).toHaveCount(0);
@@ -52,7 +52,7 @@ test("быстрый поиск в «Операциях»: вместо выбо
   const menu = page.locator("[data-hashtag-menu]");
   await expect(menu).toBeVisible();
   await expect(page.locator("#search-scope-list")).toHaveCount(0);
-  await menu.getByRole("button", { name: "отпуск" }).click();
+  await menu.getByRole("option", { name: "отпуск" }).click();
   await expect(field).toHaveValue("#отпуск ");
   await expect(page.locator(".op-row", { hasText: "Покупка #отпуск" })).toHaveCount(3);
 });

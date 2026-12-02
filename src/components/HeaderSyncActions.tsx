@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { RefreshCw, CloudDownload, UploadCloud, ListChecks, KeyRound } from "lucide-react";
+import { RefreshCw, CloudDownload, UploadCloud, ListChecks, KeyRound, Clock3 } from "lucide-react";
 import clsx from "clsx";
 import { useZenmoneyStore } from "../store/useZenmoneyStore";
 import { toast } from "../store/useToastStore";
@@ -39,7 +39,7 @@ export function HeaderSyncActions({ leading }: { leading?: ReactNode }) {
   const lastSyncAt = useZenmoneyStore((s) => s.lastSyncAt);
   const loaded = useZenmoneyStore((s) => s.loaded);
   const hydrate = useZenmoneyStore((s) => s.hydrate);
-  const { busy, runIncremental, runFull } = useSyncCommands();
+  const { busy, queued, runIncremental, runFull } = useSyncCommands();
   // Push side of the header (issue #50): in «Вручную» the only way to send
   // edits used to be a trip into Настройки, which is slow and easy to forget.
   const pushMode = useZenmoneyStore((s) => s.pushMode);
@@ -88,6 +88,7 @@ export function HeaderSyncActions({ leading }: { leading?: ReactNode }) {
   // store is in `error` and we don't have a flash up at the moment.
   // Кнопки дорожки — общий `.seg-icon`: 32 в дорожке 42, как у значков шапки.
   const innerBtn = "seg-icon seg-icon-md group";
+  const syncStatus = queued ? "Ожидает синхронизации" : busy ? "Синхронизация выполняется" : "";
 
   // Which push controls the header shows, per the mode:
   //   • «Выключено» — nothing: edits never leave the device.
@@ -219,12 +220,14 @@ export function HeaderSyncActions({ leading }: { leading?: ReactNode }) {
           type="button"
           onClick={runIncremental}
           disabled={busy}
-          title={`Синхронизация с Дзен-мани (только изменения)\n${lastSyncHuman}${lastErrorHuman}`}
-          className={innerBtn}
+          aria-busy={busy}
+          aria-label="Синхронизация с Дзен-мани (только изменения)"
+          title={`Синхронизация с Дзен-мани (только изменения)\n${syncStatus ? `${syncStatus}\n` : ""}${lastSyncHuman}${lastErrorHuman}`}
+          className={clsx(innerBtn, busy && "text-accent")}
         >
-          <RefreshCw
-            className={clsx("w-4 h-4", busy && "animate-spin")}
-          />
+          {queued
+            ? <Clock3 className="w-4 h-4" aria-hidden />
+            : <RefreshCw className={clsx("w-4 h-4", busy && "motion-safe:animate-spin")} aria-hidden />}
         </button>
 
         {/* На телефоне полная синхронизация — в меню: в шапку шириной 375
@@ -239,6 +242,10 @@ export function HeaderSyncActions({ leading }: { leading?: ReactNode }) {
         >
           <CloudDownload className="w-4 h-4" />
         </button>
+      </div>
+
+      <div role="status" className={queued ? "pointer-events-none absolute right-0 top-full z-10 mt-2 card px-2.5 py-1 text-xs whitespace-nowrap text-muted shadow-md" : "sr-only"}>
+        {syncStatus}
       </div>
 
       {reviewOpen && <PendingChangesModal onClose={() => setReviewOpen(false)} />}

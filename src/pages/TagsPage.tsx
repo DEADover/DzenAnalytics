@@ -8,23 +8,25 @@ import { useDrillStore } from "../store/useDrillStore";
 import {
   groupByHashtag,
   hashtagCategoryTrees,
+  NO_PAYEE_LABEL,
   computeKPI,
   tagReturn,
 } from "../lib/aggregations";
-import { formatMoney, formatNum, formatPct } from "../lib/format";
+import { displayPayee, formatMoney, formatNum, formatPct } from "../lib/format";
 import { pluralRu } from "../lib/plural";
 import { EmptyState } from "../components/EmptyState";
 import { CategoryDot } from "../components/CategoryDot";
 import { GlobalFilters } from "../components/GlobalFilters";
 import { PageHeader } from "../components/PageHeader";
 import { Segmented } from "../components/Segmented";
-import { DataTable, type Column } from "../components/DataTable";
-import { toneOfSigned } from "../components/table/tableKit";
+import { DataTable, type Column, type SortState } from "../components/DataTable";
+import { sortRows, toneOfSigned } from "../components/table/tableKit";
 import { HashtagRenameModal } from "../components/HashtagRenameModal";
 import { useTagModeStore } from "../store/useTagModeStore";
 import { tagLabel, tagsOf, type TagMode } from "../lib/operationTags";
 import type { Transaction } from "../types";
 import { CardHeader } from "../components/CardHeader";
+import { FileExportMenu } from "../components/FileExportMenu";
 import { TooltipFacts } from "../components/TooltipFacts";
 import { WordCloud } from "../components/WordCloud";
 import { SectionEmpty } from "../components/SectionEmpty";
@@ -84,22 +86,52 @@ function rateText(rate: number | null): string {
   return `${rate > 0 ? "+" : ""}${formatPct(rate, 1)}`;
 }
 
+const TAG_SORT_LABELS: Record<string, string> = {
+  tag: "По имени тега",
+  expense: "По расходу",
+  income: "По доходу",
+  net: "По разнице доходов и расходов",
+  rate: "По доходности",
+  total: "По доле от расходов",
+  incomeShare: "По доле от дохода",
+  count: "По числу операций",
+};
+
 /**
- * Строка таблицы тегов: сам тег, категория внутри тега или подкатегория. Одна
- * форма на все три уровня — таблица рисует их одними колонками, дерево
- * раскрывается шевроном.
+ * Строка дерева тегов: тег, категория, подкатегория или получатель.
  */
 interface TagRow {
   key: string;
-  level: 0 | 1 | 2;
+  level: 0 | 1 | 2 | 3;
   name: string;
   tag: string;
   category?: string;
-  sub?: string;
+  /** null — операции самой категории. undefined — вместе с подкатегориями. */
+  sub?: string | null;
+  /** Пустое имя — операции без получателя. */
+  payee?: string;
   expense: number;
   income: number;
   count: number;
   children?: TagRow[];
+}
+
+function recipientRows(
+  payees: readonly { name: string; expense: number; income: number; count: number }[],
+  tag: string,
+  category: string,
+  sub?: string | null
+): TagRow[] {
+  return payees.map((p) => ({
+    ...p,
+    key: encodeURIComponent(p.name),
+    level: sub === undefined ? 2 : 3,
+    name: p.name || NO_PAYEE_LABEL,
+    payee: p.name,
+    tag,
+    category,
+    sub,
+  }));
 }
 
 export function TagsPage() {
@@ -141,7 +173,7 @@ export function TagsPage() {
 
   const filtered = useMemo(() => applyFilters(transactions, filters, monthStartDay), [transactions, filters, monthStartDay]);
   const tags = useMemo(() => groupByHashtag(filtered, getTags), [filtered, getTags]);
-  // Per-tag expense breakdown by category → subcategory.
+  // Разбивка тега по категориям, подкатегориям и получателям.
   const catTrees = useMemo(() => hashtagCategoryTrees(filtered, getTags), [filtered, getTags]);
 
   useEffect(() => {
@@ -160,19 +192,14 @@ export function TagsPage() {
   const periodKpi = useMemo(() => computeKPI(filtered), [filtered]);
   const periodExpense = periodKpi.expense;
   const periodIncome = periodKpi.income;
-  const taggedCount = useMemo(
-    () => filtered.filter((t) => getTags(t).length > 0).length,
+  const taggedTransactions = useMemo(
+    () => filtered.filter((t) => getTags(t).length > 0),
     [filtered, getTags]
   );
+  const taggedCount = taggedTransactions.length;
 
-
-  // Tag cloud ordering: by total flow (default) or alphabetically (issue #20).
-  const [cloudAlpha, setCloudAlpha] = useState(false);
-  const cloudTags = useMemo(() => {
-    // По сумме — от крупных к мелким, как в «Облаке слов».
-    if (!cloudAlpha) return tags;
-    return [...tags].sort((a, b) => a.tag.localeCompare(b.tag, "ru"));
-  }, [tags, cloudAlpha]);
+  const [sort, setSort] = useState<SortState>({ key: "total", dir: "desc" });
+  const [exportOpen, setExportOpen] = useState(false);
 
   // Какой тег сейчас переименовывают. Окно берёт операции из стора само —
   // здешний `filtered` для этого не годится: переименовать тег только внутри
@@ -184,18 +211,21 @@ export function TagsPage() {
     showDrill(label(tag), txs, "Операции с тегом");
   }
 
-  /** Тот же дрилл, но сузенный до одной категории или подкатегории тега. */
-  function openTagCategory(tag: string, category: string, sub?: string) {
+  function openTagCategory(tag: string, category: string, sub?: string | null, payee?: string) {
     const txs = filtered.filter(
       (t) =>
-        getTags(t).includes(tag) &&
+        t.kind !== "transfer" &&
         t.category === category &&
-        (sub === undefined || t.subcategory === sub)
+        (sub === undefined || (t.subcategory || null) === sub) &&
+        (payee === undefined || displayPayee(t).trim() === payee) &&
+        getTags(t).includes(tag)
     );
+    const branch = sub === null ? `${category} / Без подкатегории` : sub ?? category;
     showDrill(
-      `${label(tag)} · ${sub ?? category}`,
+      [label(tag), branch, payee === undefined ? "" : payee || NO_PAYEE_LABEL].filter(Boolean).join(" · "),
       txs,
-      sub ? "Операции с тегом по подкатегории" : "Операции с тегом по категории"
+      payee !== undefined ? "Операции с тегом по получателю"
+        : sub ? "Операции с тегом по подкатегории" : "Операции с тегом по категории"
     );
   }
 
@@ -218,7 +248,6 @@ export function TagsPage() {
     </button>
   );
 
-  // Дерево для таблицы: тег → категория → подкатегория, одними колонками.
   const tagRows = useMemo<TagRow[]>(
     () =>
       tags.map((t) => ({
@@ -230,7 +259,7 @@ export function TagsPage() {
         income: t.income,
         count: t.count,
         children: (catTrees.get(t.tag) ?? []).map((n) => ({
-          key: n.category,
+          key: encodeURIComponent(n.category),
           level: 1,
           name: n.category,
           tag: t.tag,
@@ -238,24 +267,50 @@ export function TagsPage() {
           expense: n.expense,
           income: n.income,
           count: n.count,
-          children: n.subs.map((sub) => ({
-            key: sub.name,
-            level: 2,
-            name: sub.name,
-            tag: t.tag,
-            category: n.category,
-            sub: sub.name,
-            expense: sub.expense,
-            income: sub.income,
-            count: sub.count,
-          })),
+          children: n.subs.length === 0
+            ? recipientRows(n.own.payees, t.tag, n.category)
+            : [
+                ...n.subs.map((sub): TagRow => ({
+                  key: `sub:${encodeURIComponent(sub.name)}`,
+                  level: 2,
+                  name: sub.name,
+                  tag: t.tag,
+                  category: n.category,
+                  sub: sub.name,
+                  expense: sub.expense,
+                  income: sub.income,
+                  count: sub.count,
+                  children: recipientRows(sub.payees, t.tag, n.category, sub.name),
+                })),
+                ...(n.own.count > 0 ? [{
+                  key: "own",
+                  level: 2 as const,
+                  name: "Без подкатегории",
+                  tag: t.tag,
+                  category: n.category,
+                  sub: null,
+                  expense: n.own.expense,
+                  income: n.own.income,
+                  count: n.own.count,
+                  children: recipientRows(n.own.payees, t.tag, n.category, null),
+                }] : []),
+              ],
         })),
       })),
     [tags, catTrees]
   );
 
   const openRow = (r: TagRow) =>
-    r.level === 0 ? openTag(r.tag) : openTagCategory(r.tag, r.category!, r.sub);
+    r.level === 0 ? openTag(r.tag) : openTagCategory(r.tag, r.category!, r.sub, r.payee);
+
+  const operationsTitle = (r: TagRow) => {
+    const prefix = `Показать операции с тегом ${label(r.tag)}`;
+    if (r.payee !== undefined) return r.payee ? `${prefix} по получателю «${r.name}»` : `${prefix} без получателя`;
+    if (r.sub === null) return `${prefix} без подкатегории в «${r.category}»`;
+    if (r.level === 1) return `${prefix} в категории «${r.name}»`;
+    if (r.sub !== undefined) return `${prefix} в подкатегории «${r.name}»`;
+    return prefix;
+  };
 
   const tagColumns: Column<TagRow>[] = [
     {
@@ -273,13 +328,24 @@ export function TagsPage() {
             <TagMark tag={r.tag} mode={mode} />
             <span className="truncate">{r.name}</span>
           </span>
+        ) : r.payee !== undefined ? (
+          <button
+            type="button"
+            className="block max-w-full truncate text-left hover:text-accent hover:underline underline-offset-2"
+            title={r.name}
+            onClick={() => openRow(r)}
+          >
+            {r.name}
+          </button>
         ) : (
           <span className="flex items-center gap-2 min-w-0">
-            <CategoryDot
-              category={r.name}
-              parent={r.level === 2 ? r.category : undefined}
-              size={r.level === 2 ? "w-3.5 h-3.5" : "w-4 h-4"}
-            />
+            {r.sub !== null && (
+              <CategoryDot
+                category={r.name}
+                parent={r.level === 2 ? r.category : undefined}
+                size={r.level === 2 ? "w-3.5 h-3.5" : "w-4 h-4"}
+              />
+            )}
             <span className="truncate">{r.name}</span>
           </span>
         ),
@@ -339,16 +405,7 @@ export function TagsPage() {
       type: "count",
       label: "Операций",
       sortValue: (r) => r.count,
-      render: (r) =>
-        countButton(
-          r.count,
-          () => openRow(r),
-          r.level === 0
-            ? `Показать операции с тегом ${label(r.tag)}`
-            : r.level === 1
-              ? `Показать операции с тегом ${label(r.tag)} в категории «${r.name}»`
-              : `Показать операции с тегом ${label(r.tag)} в подкатегории «${r.name}»`
-        ),
+      render: (r) => countButton(r.count, () => openRow(r), operationsTitle(r)),
     },
     ...(canRename
       ? [
@@ -378,6 +435,10 @@ export function TagsPage() {
         ]
       : []),
   ];
+
+  const sortValue = tagColumns.find((column) => column.key === sort.key)?.sortValue;
+  const cloudTags = sortValue ? sortRows(tagRows, sortValue, sort.dir) : tagRows;
+  const ascending = sort.dir === "asc";
 
   if (transactions.length === 0) return <EmptyState />;
 
@@ -422,23 +483,17 @@ export function TagsPage() {
           title="Облако тегов"
           subtitle={
             <>
-              {tags.length} {pluralRu(tags.length, ["тег", "тега", "тегов"])} в{" "}
-              {taggedCount}{" "}
+              {formatNum(tags.length)} {pluralRu(tags.length, ["тег", "тега", "тегов"])} в{" "}
+              {formatNum(taggedCount)}{" "}
               {pluralRu(taggedCount, ["операции", "операциях", "операциях"])}
-              {totalExpense > 0 && ` · По тегам ${formatMoney(totalExpense, base)}`}
+              {" · Общая сумма по тегам "}{formatMoney(totalExpense, base)}
+              {" · "}
+              <span role="status">
+                Сортировка: {TAG_SORT_LABELS[sort.key ?? "total"]}{" "}
+                <span aria-hidden>{ascending ? "(↑)" : "(↓)"}</span>
+                <span className="sr-only">{ascending ? " по возрастанию" : " по убыванию"}</span>
+              </span>
             </>
-          }
-          right={
-            <Segmented
-              size="sm"
-              label="Порядок тегов в облаке"
-              value={cloudAlpha ? "alpha" : "sum"}
-              onChange={(next) => setCloudAlpha(next === "alpha")}
-              options={[
-                { value: "sum", label: "По сумме" },
-                { value: "alpha", label: "А–Я" },
-              ]}
-            />
           }
         />
         {/* То же облако, что в «Облаке слов»: размер — сумма по тегу, числа —
@@ -474,24 +529,44 @@ export function TagsPage() {
         ]}
         icon={Hash}
         title="Все теги"
-        info={
-          periodExpense > 0 ? (
-            <p>
-              Проценты — доля от всех расходов за период ({formatMoney(periodExpense, base)})
-              {periodIncome > 0 && ` и от всех доходов (${formatMoney(periodIncome, base)})`}, а
-              не только от операций с тегами. Строка тега раскрывается разбивкой по
-              категориям и подкатегориям.
-            </p>
-          ) : undefined
-        }
+        info={(
+          <>
+            <p>Раскройте тег, затем категорию или подкатегорию, чтобы увидеть получателей. Нажмите на имя получателя или число операций, чтобы открыть список.</p>
+            {periodExpense > 0 && (
+              <p>Проценты считаются от всех расходов за период ({formatMoney(periodExpense, base)})
+                {periodIncome > 0 && ` и от всех доходов (${formatMoney(periodIncome, base)})`}.</p>
+            )}
+          </>
+        )}
         data={tagRows}
         rowKey={(r) => r.key}
         subRows={(r) => r.children}
         expanded={expanded}
         onExpandedChange={setExpanded}
         rowClassName={(r) => (r.level === 0 && r.tag === focusTag ? "tag-focus bg-accent/5" : undefined)}
-        defaultSortKey="total"
-        exportName={mode === "hashtags" ? "hashtags" : "tags"}
+        sort={sort}
+        onSortChange={setSort}
+        exportable={false}
+        actions={
+          <FileExportMenu
+            subject="теги"
+            open={exportOpen}
+            onOpenChange={setExportOpen}
+            onExport={async (format) => {
+              const { downloadTags } = await import("../lib/tagsExport");
+              await downloadTags({
+                rows: cloudTags,
+                columns: tagColumns,
+                format,
+                mode,
+                base,
+                taggedCount,
+                transactions: taggedTransactions,
+                sort,
+              });
+            }}
+          />
+        }
         columns={tagColumns}
       />
 

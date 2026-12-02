@@ -96,6 +96,13 @@ export function activeProfileId(kv: KV | null = storage()): string {
   return id && list.some((p) => p.id === id) ? id : list[0].id;
 }
 
+let tabProfile: string | undefined;
+
+/** До перезагрузки вкладка работает с той же базой и тем же аккаунтом. */
+export function tabProfileId(): string {
+  return tabProfile ??= activeProfileId();
+}
+
 export function setActiveProfileId(id: string, kv: KV | null = storage()): void {
   try {
     kv?.setItem(ACTIVE_KEY, id);

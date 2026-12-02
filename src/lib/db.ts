@@ -1,7 +1,7 @@
 import { openDB, type IDBPDatabase } from "idb";
 import type { Transaction, CurrencyRates, ImportMeta } from "../types";
 
-import { activeProfileId, dbNameFor } from "./profiles";
+import { tabProfileId, dbNameFor } from "./profiles";
 import { announceWrite, EVERYTHING_KEY, TRANSACTIONS_KEY } from "./tabChannel";
 
 const DB_VERSION = 1;
@@ -15,7 +15,7 @@ let dbPromise: Promise<IDBPDatabase> | null = null;
  */
 function getDB(): Promise<IDBPDatabase> {
   if (!dbPromise) {
-    const opening: Promise<IDBPDatabase> = openDB(dbNameFor(activeProfileId()), DB_VERSION, {
+    const opening: Promise<IDBPDatabase> = openDB(dbNameFor(tabProfileId()), DB_VERSION, {
       upgrade(db) {
         if (!db.objectStoreNames.contains("transactions")) {
           db.createObjectStore("transactions", { keyPath: "id" });

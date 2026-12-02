@@ -6,14 +6,13 @@
  * они приезжают в том же обмене, что и остатки, и правятся в карточке счёта, —
  * но нигде не считали. Здесь считаем.
  *
- * Что считаем и чего НЕ считаем. Проценты берутся от ТЕКУЩЕГО остатка: это
- * прогноз «сколько набежит, если ничего не трогать», а не выписка банка.
- * Пополнения и снятия внутри срока не учитываются — их никто не обещал, и
- * притворяться, что мы знаем будущие взносы, нечестно. Налог с процентов тоже
- * не считаем: он зависит от ключевой ставки и всех вкладов человека сразу,
- * включая те, которых в Дзен-мани нет.
+ * Прошедшие начисления оцениваем от суммы при открытии, предстоящие — от
+ * текущего остатка. Расчёт следует графику выплат и предполагает неизменные
+ * условия вклада. Пополнения, снятия и налог с процентов в прогноз не входят.
  */
 
+import { addDays, addMonths, differenceInCalendarDays, differenceInCalendarMonths, parseISO } from "date-fns";
+import { toIsoDate } from "./period";
 import type { ZenTermUnit } from "./zenmoney";
 
 /** Параметры вклада — ровно те поля, что приезжают из Дзен-мани. */
@@ -41,14 +40,16 @@ export interface DepositProjection {
   daysLeft: number;
   /** Весь срок в днях. */
   daysTotal: number;
-  /** Сколько раз в год начисляются проценты. `null` — периодичность не задана. */
+  /** Выплат в год. `null` — разовая выплата в конце срока или неизвестный график. */
   payoutsPerYear: number | null;
   /** Проценты за ВЕСЬ срок от текущего остатка. */
   interestTotal: number;
-  /** Сколько ещё набежит с сегодняшнего дня до конца срока. */
+  /** Оценка уже начисленных процентов по графику, от суммы при открытии. */
+  interestAccrued: number | null;
+  /** Проценты, которые ещё ожидаются к выплате до конца срока. */
   interestLeft: number;
-  /** Остаток на конец срока: текущий плюс то, что ещё набежит. */
-  atMaturity: number;
+  /** Сумма вклада и всех процентов к концу срока. */
+  atMaturity: number | null;
   /** Капитализация учтена в расчёте. */
   compounded: boolean;
 }
@@ -76,23 +77,22 @@ function termYears(offset: number, unit: ZenTermUnit): number {
   return (offset * DAYS[unit]) / 365.25;
 }
 
-/** Дата плюс столько-то дней, ISO. Локальная арифметика, как везде в проекте. */
-function addDays(iso: string, days: number): string {
-  const [y, m, d] = iso.split("-").map(Number);
-  const dt = new Date(y, m - 1, d);
-  dt.setDate(dt.getDate() + Math.round(days));
-  const mm = String(dt.getMonth() + 1).padStart(2, "0");
-  const dd = String(dt.getDate()).padStart(2, "0");
-  return `${dt.getFullYear()}-${mm}-${dd}`;
+/** Месячные и годовые выплаты привязаны к дню открытия вклада. */
+function addTerm(from: Date, length: number, unit: ZenTermUnit): Date {
+  if (unit === "month" || unit === "year") {
+    return addMonths(from, length * (unit === "year" ? 12 : 1));
+  }
+  return addDays(from, length * DAYS[unit]);
 }
 
-/** Разница в днях между двумя ISO-датами. */
-function daysBetween(from: string, to: string): number {
-  const [fy, fm, fd] = from.split("-").map(Number);
-  const [ty, tm, td] = to.split("-").map(Number);
-  const a = new Date(fy, fm - 1, fd).getTime();
-  const b = new Date(ty, tm - 1, td).getTime();
-  return Math.round((b - a) / 86400000);
+function completedPayouts(from: Date, today: Date, step: number, unit: ZenTermUnit): number {
+  if (unit === "day" || unit === "week") {
+    return Math.max(0, Math.floor(differenceInCalendarDays(today, from) / (step * DAYS[unit])));
+  }
+  const stepMonths = step * (unit === "year" ? 12 : 1);
+  const count = Math.floor(differenceInCalendarMonths(today, from) / stepMonths);
+  if (count <= 0) return 0;
+  return addMonths(from, count * stepMonths) > today ? count - 1 : count;
 }
 
 /**
@@ -103,48 +103,72 @@ function daysBetween(from: string, to: string): number {
 export function projectDeposit(
   balance: number,
   terms: DepositTerms,
-  todayIso: string
+  todayIso: string,
+  openingBalance = 0
 ): DepositProjection | null {
-  const { percent, startDate, endDateOffset, endDateOffsetInterval } = terms;
+  const { percent, startDate, endDateOffset, endDateOffsetInterval, payoffStep, payoffInterval } = terms;
   if (!percent || percent <= 0) return null;
   if (!startDate || !endDateOffset || !endDateOffsetInterval) return null;
   if (!(balance > 0)) return null;
 
-  const daysTotal = Math.round(endDateOffset * DAYS[endDateOffsetInterval]);
-  if (daysTotal <= 0) return null;
-  const endDate = addDays(startDate, daysTotal);
-  const daysLeft = Math.max(0, daysBetween(todayIso, endDate));
+  const opened = parseISO(startDate);
+  const today = parseISO(todayIso);
+  const maturity = addTerm(opened, endDateOffset, endDateOffsetInterval);
+  const daysTotal = differenceInCalendarDays(maturity, opened);
+  if (!(daysTotal > 0) || Number.isNaN(today.getTime())) return null;
+  const daysLeft = Math.max(0, differenceInCalendarDays(maturity, today));
 
   const rate = percent / 100;
   const yearsTotal = termYears(endDateOffset, endDateOffsetInterval);
-  // Остаток срока — величина календарная, её честно мерить днями.
-  const yearsLeft = daysLeft / 365.25;
+  const payoffYears = payoffStep && payoffStep > 0 && payoffInterval
+    ? termYears(payoffStep, payoffInterval)
+    : null;
+  // Дзен-мани передаёт разовую выплату парой 0/null. Редактор DzenAnalytics
+  // также сохранял её как интервал длиной во весь срок вклада.
+  const payoutAtMaturity = (payoffStep === 0 && payoffInterval === null) ||
+    (payoffYears !== null && payoffYears >= yearsTotal);
+  const payoutsPerYear = payoffYears !== null && !payoutAtMaturity ? 1 / payoffYears : null;
+  const compoundPeriod = terms.capitalization === true && !payoutAtMaturity ? payoffYears : null;
+  const compounded = compoundPeriod !== null;
 
-  // Периодичность начисления: сколько раз в год проценты падают на вклад.
-  const payoutsPerYear =
-    terms.payoffStep && terms.payoffStep > 0 && terms.payoffInterval
-      ? 365.25 / (terms.payoffStep * DAYS[terms.payoffInterval])
-      : null;
-  // Капитализация имеет смысл только когда известно, КАК ЧАСТО начисляют:
-  // без периодичности сложный процент не от чего считать, и берём простой.
-  const compounded = terms.capitalization === true && payoutsPerYear !== null;
-
-  const grow = (years: number) =>
-    compounded && payoutsPerYear
-      ? Math.pow(1 + rate / payoutsPerYear, payoutsPerYear * years) - 1
-      : rate * years;
+  const grow = (years: number) => {
+    if (compoundPeriod === null) return rate * years;
+    // Учитываем погрешность деления на границе целого периода. В неполном
+    // периоде до закрытия вклада промежуточного начисления уже нет.
+    const fullPeriods = Math.floor(years / compoundPeriod + 1e-9);
+    const tailYears = Math.max(0, years - fullPeriods * compoundPeriod);
+    return (1 + rate * compoundPeriod) ** fullPeriods * (1 + rate * tailYears) - 1;
+  };
 
   const interestTotal = balance * grow(yearsTotal);
-  const interestLeft = balance * grow(yearsLeft);
+  let paidYears: number | null = null;
+  if (payoutAtMaturity) {
+    paidYears = daysLeft === 0 ? yearsTotal : 0;
+  } else if (payoffYears !== null && payoffStep && payoffInterval) {
+    paidYears = daysLeft === 0
+      ? yearsTotal
+      : Math.min(yearsTotal, completedPayouts(opened, today, payoffStep, payoffInterval) * payoffYears);
+  }
+  const interestAccrued = paidYears === 0 ? 0
+    : paidYears !== null && openingBalance > 0 ? openingBalance * grow(paidYears)
+    : null;
+  const pendingYears = daysLeft === 0 ? 0
+    : paidYears === null ? daysLeft / 365.25
+    : yearsTotal - paidYears;
+  const interestLeft = balance * grow(pendingYears);
+  // При капитализации начисленные проценты уже входят в текущий остаток.
+  const accruedOutsideBalance = terms.capitalization === false ? interestAccrued : 0;
+  const atMaturity = accruedOutsideBalance === null ? null : balance + accruedOutsideBalance + interestLeft;
   return {
     percent,
-    endDate,
+    endDate: toIsoDate(maturity),
     daysLeft,
     daysTotal,
     payoutsPerYear,
     interestTotal,
+    interestAccrued,
     interestLeft,
-    atMaturity: balance + interestLeft,
+    atMaturity,
     compounded,
   };
 }
@@ -159,8 +183,9 @@ export interface DepositRow<T> {
 /** Итог по всем вкладам — то, ради чего свод и собирают. */
 export interface DepositTotals {
   balance: number;
+  interestAccrued: number | null;
   interestLeft: number;
-  atMaturity: number;
+  atMaturity: number | null;
   /** Средняя ставка, взвешенная по остатку: у вклада на миллион под 20 % и
    *  вклада на тысячу под 5 % средняя «12,5 %» была бы бессмыслицей. */
   avgPercent: number;
@@ -168,20 +193,24 @@ export interface DepositTotals {
 
 export function depositTotals<T>(rows: DepositRow<T>[]): DepositTotals {
   let balance = 0;
+  let interestAccrued: number | null = 0;
   let interestLeft = 0;
+  let atMaturity: number | null = 0;
   let weighted = 0;
   for (const r of rows) {
+    const projection = r.projection;
     balance += r.balance;
-    interestLeft += r.projection.interestLeft;
+    const accrued = projection.interestAccrued;
+    interestAccrued = interestAccrued !== null && accrued !== null ? interestAccrued + accrued : null;
+    interestLeft += projection.interestLeft;
+    atMaturity = atMaturity !== null && projection.atMaturity !== null ? atMaturity + projection.atMaturity : null;
+    weighted += r.balance * projection.percent;
   }
-  // Взвешиваем СТАВКОЙ, а не набежавшими процентами: у вкладов разный срок, и
-  // сравнивать сумму процентов вместо годовой ставки значило бы называть более
-  // длинный вклад более выгодным.
-  for (const r of rows) weighted += r.balance * r.projection.percent;
   return {
     balance,
+    interestAccrued,
     interestLeft,
-    atMaturity: balance + interestLeft,
+    atMaturity,
     avgPercent: balance > 0 ? weighted / balance : 0,
   };
 }

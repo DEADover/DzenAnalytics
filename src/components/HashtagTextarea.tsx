@@ -5,7 +5,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { HashtagMenu } from "./HashtagMenu";
+import { InputSuggestionList } from "./InputSuggestionList";
 import { hashFragment, insertHashtag, matchHashtags } from "../lib/hashtagInput";
 import { acceptSuggestion, type SuggestContext } from "../lib/commentSuggest";
 import { useCommentSuggest } from "../hooks/useCommentSuggest";
@@ -207,7 +207,7 @@ export function HashtagTextarea({
         </div>
       )}
       {open && suggestions.length > 0 && (
-        <HashtagMenu
+        <InputSuggestionList
           anchorRef={ref}
           items={suggestions}
           index={index}

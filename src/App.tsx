@@ -497,7 +497,7 @@ function App() {
   // suspended tab doesn't burn battery.
   //
   // Pause when the tab is hidden: `runAutoSyncIfDue` is a no-op
-  // anyway when status === "syncing", but skipping the call avoids
+  // anyway during an active or queued sync, but skipping the call avoids
   // racing with throttled timers in background tabs.
   useEffect(() => {
     let cancelled = false;

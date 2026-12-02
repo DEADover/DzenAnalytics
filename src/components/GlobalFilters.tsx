@@ -57,6 +57,7 @@ import {
 } from "../lib/zenUsers";
 import { useMembersStore } from "../store/useMembersStore";
 import { useDebouncedField } from "../hooks/useDebouncedField";
+import { useCounterpartyTitles } from "../hooks/useDictionaries";
 import { FilterResetButton } from "./FilterResetButton";
 import { SyntaxInput } from "./SyntaxInput";
 import { SearchSyntaxHint } from "./SearchSyntaxHint";
@@ -246,6 +247,7 @@ export function GlobalFilters({
   const base = useDataStore((s) => s.rates.base);
   const f = useFiltersStore();
   const [search, setSearchSoon] = useDebouncedField(f.search, f.setSearch);
+  const counterpartyTitles = useCounterpartyTitles();
   const controlledPeriod = period !== undefined;
   // Period slice source: the local controller when controlled, else the store.
   // Both expose the same fields/handlers (preset/monthYM/from/to + setters).
@@ -976,6 +978,7 @@ export function GlobalFilters({
           <SyntaxInput
             value={search}
             onChange={(next) => setSearchSoon(next)}
+            counterpartyTitles={counterpartyTitles}
             placeholder="Фильтр: получатель, комментарий"
             aria-label="Фильтр: получатель, комментарий"
             /* Высота ступени 34, как у соседних кнопок и дорожек: с py-1.5
@@ -992,7 +995,7 @@ export function GlobalFilters({
                 <X className="w-3.5 h-3.5" />
               </button>
             )}
-            <SearchSyntaxHint />
+            <SearchSyntaxHint counterparties />
           </div>
         </div>
         </div>
