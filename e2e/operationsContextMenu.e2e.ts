@@ -30,9 +30,12 @@ test("при прокрутке шапка сервиса перекрывает
   const menu = page.getByRole("menu", { name: "Действия с операцией" });
   await expect(menu).toBeVisible();
 
-  await row.evaluate((element) => {
+  await menu.evaluate(async (element) => {
+    await Promise.all(element.parentElement!.getAnimations().map((animation) => animation.finished));
     const header = document.querySelector(".app-header")!.getBoundingClientRect();
-    window.scrollBy({ top: element.getBoundingClientRect().top - header.bottom + 21, behavior: "instant" });
+    // Проверяем перекрытие в одной точке при любой высоте строки и отступах меню.
+    const menuTop = element.getBoundingClientRect().top;
+    window.scrollBy({ top: menuTop - header.bottom + 12, behavior: "instant" });
   });
   await expect.poll(() => menu.evaluate((element) => {
     const boundary = document.querySelector(".app-header")!.getBoundingClientRect().bottom;
