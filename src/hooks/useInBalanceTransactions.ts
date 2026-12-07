@@ -2,6 +2,7 @@ import { useDataStore } from "../store/useDataStore";
 import { useOffBalanceStore } from "../store/useOffBalanceStore";
 import { useLiveAccounts } from "./useLiveAccounts";
 import { accountKeyOf } from "../lib/accountKey";
+import { isLoanOrCreditCard } from "../lib/accountType";
 import { useAccountDirectory } from "./useAccountDirectory";
 import { stripFromAnalytics } from "../lib/aggregations";
 import { memoLast } from "../lib/memoLast";
@@ -22,7 +23,7 @@ const offBalanceKeysOf = memoLast(
 const loanKeysOf = memoLast((liveAccounts: LiveAccount[] | null | undefined): Set<string> | undefined => {
   if (!liveAccounts) return undefined;
   const keys = liveAccounts
-    .filter((a) => a.type === "loan" || (a.type === "ccard" && Math.abs(a.creditLimit || 0) >= 0.01))
+    .filter(isLoanOrCreditCard)
     .map(accountKeyOf);
   return keys.length ? new Set(keys) : undefined;
 });

@@ -1,8 +1,10 @@
 import { useZenmoneyStore, type SyncResult } from "../store/useZenmoneyStore";
+import { useCloudSettingsStore } from "../store/useCloudSettingsStore";
 import { pluralRu } from "../lib/plural";
 import { toast } from "../store/useToastStore";
 import { confirm } from "../store/useConfirmStore";
 import { formatNum } from "../lib/format";
+import { snapshotPromiseText } from "../lib/cloudSnapshots";
 import { isSyncBusy } from "../lib/syncDecisions";
 
 /** Итог синхронизации одной фразой — для плашки внизу по центру. */
@@ -20,26 +22,24 @@ export function formatSyncResult(r: SyncResult): string {
   return `${parts.join(", ")}.`;
 }
 
-/**
- * Синхронизация с Дзен-мани из шапки: обычная и полная.
- *
- * Одна на кнопки шапки и на пункт «Полная синхронизация» в меню телефона —
- * с тем же подтверждением и той же плашкой итога, откуда бы ни запустили.
- */
+/** Один результат запроса для настроек и кнопки в шапке. */
+export async function syncWithNotification(force = false) {
+  const zen = useZenmoneyStore.getState();
+  if (isSyncBusy(zen.status)) return;
+  const previousNotice = useCloudSettingsStore.getState().notice;
+  try {
+    const result = await zen.sync({ force });
+    const cloud = useCloudSettingsStore.getState();
+    if (!(cloud.enabled && cloud.error) && cloud.notice === previousNotice) {
+      toast(formatSyncResult(result), { tone: "ok" });
+    }
+  } catch {
+    toast(useZenmoneyStore.getState().error || "Синхронизация не прошла. Попробуйте ещё раз", { tone: "err" });
+  }
+}
+
 export function useSyncCommands() {
   const status = useZenmoneyStore((s) => s.status);
-  const sync = useZenmoneyStore((s) => s.sync);
-  const busy = isSyncBusy(status);
-  const queued = status === "queued";
-
-  async function runIncremental() {
-    if (isSyncBusy(useZenmoneyStore.getState().status)) return;
-    try {
-      toast(formatSyncResult(await sync()), { tone: "ok" });
-    } catch {
-      toast(useZenmoneyStore.getState().error || "Синхронизация не прошла. Попробуйте ещё раз", { tone: "err" });
-    }
-  }
 
   async function runFull() {
     if (isSyncBusy(useZenmoneyStore.getState().status)) return;
@@ -50,13 +50,39 @@ export function useSyncCommands() {
       confirmLabel: "Синхронизировать всё",
       tone: "warning",
     });
-    if (!ok || isSyncBusy(useZenmoneyStore.getState().status)) return;
-    try {
-      toast(formatSyncResult(await sync({ force: true })), { tone: "ok" });
-    } catch {
-      toast(useZenmoneyStore.getState().error || "Синхронизация не прошла. Попробуйте ещё раз", { tone: "err" });
-    }
+    if (ok) await syncWithNotification(true);
   }
 
-  return { busy, queued, runIncremental, runFull };
+  return { busy: isSyncBusy(status), queued: status === "queued", runIncremental: () => syncWithNotification(), runFull };
+}
+
+export async function sendPendingWithNotification(count: number, aboveModal = false) {
+  if (!count) return;
+  // Фразу про копию облака берём из реальной политики снимков: обещать её
+  // при политике «никогда» — врать пользователю.
+  const snapshotText = await snapshotPromiseText(
+    useZenmoneyStore.getState().snapshotPolicy
+  );
+  const ok = await confirm({
+    title: `Отправить ${formatNum(count)} ${pluralRu(count, ["изменение", "изменения", "изменений"])} в Дзен-мани?`,
+    message:
+      snapshotText +
+        "Проверим конфликты. Неподдерживаемые правки будут пропущены — увидите их список в журнале.",
+    confirmLabel: "Отправить",
+  });
+  if (!ok) return;
+  try {
+    const res = await useZenmoneyStore.getState().pushPendingEdits();
+    const parts: string[] = [];
+    if (res.pushed > 0) parts.push(`отправлено ${formatNum(res.pushed)}`);
+    if (res.created > 0) parts.push(`создано ${formatNum(res.created)}`);
+    if (res.skipped.length > 0) parts.push(`пропущено ${formatNum(res.skipped.length)}`);
+    toast(parts.length ? `Отправка: ${parts.join(", ")}` : "Отправка завершена", {
+      tone: res.skipped.length > 0 ? "err" : "ok", aboveModal,
+    });
+  } catch {
+    toast(useZenmoneyStore.getState().pushError || "Правки не отправились. Попробуйте ещё раз", {
+      tone: "err", aboveModal,
+    });
+  }
 }

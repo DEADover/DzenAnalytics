@@ -2,7 +2,7 @@
  * Отправка правок в Дзен-мани — что и когда уходит в облако.
  */
 import type { Page } from "@playwright/test";
-import { test, expect, connectZen, setPushMode } from "./harness";
+import { test, expect, connectZen, FAKE_TOKEN, setPushMode } from "./harness";
 
 /** Поправить план «Продуктов» на октябрь в «Бюджет → Год» — как человек. */
 async function editFoodPlan(page: Page, amount: string) {
@@ -86,30 +86,151 @@ test.describe("правка одних только планов", () => {
   });
 });
 
-/** Переключатель режима отправки — одной строкой рядом с подписью и кнопкой,
- *  самая длинная подпись («При синхронизации») не обрезается и не переносится. */
+test("отправка правок доступна рядом с загрузкой после подключения Дзен-мани", async ({ page, zen }) => {
+  await page.setViewportSize({ width: 1512, height: 900 });
+  const screenshotDir = process.env.E2E_SHOTS;
+  await page.goto("/settings?tab=source&source=api");
+  const source = page.getByRole("region", { name: "Источник данных", exact: true });
+  const pushMode = source.getByRole("button", { name: "Отправка правок в Дзен-мани", exact: true });
+  const send = source.getByRole("button", { name: "Отправить в облако", exact: true });
+  const debug = page.getByRole("region", { name: "Отладка" });
+  const journal = debug.getByRole("button", { name: /^Журнал синхронизаций/ });
+  const diagnostics = debug.locator("summary").filter({ hasText: "Диагностика синхронизации" });
+  const csv = source.getByRole("tab", { name: /CSV/ });
+  const api = source.getByRole("tab", { name: /^Дзен-мани/ });
+  await expect(source.getByText(/Подключите аккаунт/)).toBeVisible();
+  await expect(pushMode).toHaveCount(0);
+  await expect(journal).toBeHidden();
+  await expect(debug).toBeHidden();
+  if (screenshotDir) await page.screenshot({ fullPage: true, animations: "disabled", path: `${screenshotDir}/source-disconnected.png` });
+
+  await csv.click();
+  await expect(source.getByText("Импорт из CSV", { exact: true })).toBeVisible();
+  if (screenshotDir) await page.screenshot({ fullPage: true, animations: "disabled", path: `${screenshotDir}/source-csv.png` });
+  await api.click();
+  const tokenAccess = source.getByText("Войти по токену", { exact: true });
+  if (await tokenAccess.isVisible()) await tokenAccess.click();
+  await source.getByPlaceholder("Вставьте токен").fill(FAKE_TOKEN);
+  await source.getByRole("button", { name: "Подключить", exact: true }).click();
+  const sync = source.getByRole("button", { name: "Синхронизировать", exact: true });
+  await expect(sync).toBeEnabled();
+  await expect(pushMode).toHaveText("Выключена");
+  await expect(send).toBeHidden();
+  await expect(journal).toBeVisible();
+  await expect(diagnostics).toBeVisible();
+  await expect(source.getByRole("button", { name: "Копия облака перед отправкой" })).toBeHidden();
+  const pulls = zen.pulls;
+  await sync.click();
+  await expect.poll(() => zen.pulls).toBeGreaterThan(pulls);
+  await expect(sync).toBeEnabled();
+  expect(zen.pushes).toHaveLength(0);
+  await page.reload();
+  await expect(pushMode).toHaveText("Выключена");
+  const schedule = source.getByRole("switch", { name: "Частота синхронизации" });
+  const interval = source.locator('[data-tour="autosync"]').getByRole("spinbutton");
+  await expect(schedule).not.toBeChecked();
+  await expect(interval).toBeHidden();
+  if (screenshotDir) await page.screenshot({ fullPage: true, animations: "disabled", path: `${screenshotDir}/source-connected.png` });
+  await schedule.click();
+  await interval.fill("5");
+  await pushMode.click();
+  await page.getByRole("option", { name: "Авто", exact: true }).click();
+  await expect(pushMode).toHaveText("Авто");
+  await page.reload();
+  await expect(schedule).toBeChecked();
+  await expect(interval).toHaveValue("5");
+  await expect(source.getByText("Интервал", { exact: true })).toHaveCount(0);
+  await expect(source.getByRole("link", { name: "Облачные снимки" })).toHaveCount(0);
+  await expect(pushMode).toHaveText("Авто");
+  const frequency = source.locator('[data-tour="autosync"]');
+  const snapshot = source.getByRole("button", { name: "Копия облака перед отправкой" });
+  const position = await snapshot.boundingBox();
+  await sync.click();
+  const toast = page.locator("[data-toast]");
+  await expect(toast).toContainText("Без изменений.");
+  await expect(source.getByText("Без изменений.")).toHaveCount(0);
+  expect(await snapshot.boundingBox()).toEqual(position);
+  for (const label of ["Частота синхронизации", "Отправка правок в Дзен-мани", "Копия облака перед отправкой"]) {
+    const rowLabel = source.getByText(label, { exact: true });
+    await expect(rowLabel.locator('svg[aria-hidden="true"]')).toBeVisible();
+    expect(await rowLabel.evaluate((el) => getComputedStyle(el).fontWeight)).toBe(
+      await frequency.getByText("Частота синхронизации").evaluate((el) => getComputedStyle(el).fontWeight)
+    );
+  }
+  if (screenshotDir) {
+    await page.screenshot({ fullPage: true, animations: "disabled", path: `${screenshotDir}/source-scheduled.png` });
+    await source.screenshot({ animations: "disabled", path: `${screenshotDir}/sync-settings.png` });
+    await page.screenshot({ animations: "disabled", path: `${screenshotDir}/settings-notification.png` });
+    const theme = page.locator("button[data-theme-mode]");
+    await theme.click();
+    await expect(theme).toHaveAttribute("data-theme-mode", "dark");
+    await page.screenshot({ fullPage: true, animations: "disabled", path: `${screenshotDir}/source-dark.png` });
+    await theme.click();
+    await theme.click();
+  }
+
+  await pushMode.click();
+  await page.getByRole("option", { name: "Вручную", exact: true }).click();
+  await expect(pushMode).toHaveText("Вручную");
+  await setEdit(page, "tx-0003", { comment: "Правка для проверки ручной отправки" });
+  await expect(send).toBeEnabled();
+  const queue = source.locator('[data-tour="push-mode"]').getByRole("button", { name: /посмотреть и откатить/i });
+  await expect(queue).toBeVisible();
+  if (screenshotDir) await page.screenshot({ fullPage: true, animations: "disabled", path: `${screenshotDir}/source-manual.png` });
+  const syncMenu = source.getByRole("button", { name: "Другие действия синхронизации" });
+  const fullSync = page.getByRole("menuitem", { name: "Полная синхронизация", exact: true });
+  const token = source.getByLabel("Текущий токен Дзен-мани");
+  await expect(token).toHaveAttribute("type", "password");
+  expect((await token.boundingBox())!.width).toBeCloseTo(328, 0);
+  await source.getByRole("button", { name: "Показать токен", exact: true }).click();
+  await expect(token).toHaveAttribute("type", "text");
+  await syncMenu.press("ArrowDown");
+  await expect(fullSync).toBeFocused();
+  const group = source.getByRole("group", { name: "Синхронизация с Дзен-мани" });
+  const top = (await group.boundingBox())!;
+  const lower = (await fullSync.boundingBox())!;
+  expect(lower.x).toBeCloseTo(top.x, 0);
+  expect(lower.y).toBeCloseTo(top.y + top.height, 0);
+  expect(lower.width).toBeCloseTo(top.width, 0);
+  expect(lower.height).toBeCloseTo(top.height, 0);
+  await fullSync.press("Escape");
+  await expect(syncMenu).toBeFocused();
+  await syncMenu.click();
+  if (screenshotDir) {
+    const panel = source.getByRole("heading", { name: "Синхронизация", exact: true }).locator("../..");
+    await panel.screenshot({ animations: "disabled", path: `${screenshotDir}/sync-actions-open.png` });
+  }
+  await fullSync.click();
+  const confirmFull = page.getByRole("dialog");
+  await expect(confirmFull.getByText("Полная синхронизация?")).toBeVisible();
+  await confirmFull.getByRole("button", { name: "Отмена" }).click();
+  await syncMenu.click();
+  await fullSync.click();
+  await confirmFull.getByRole("button", { name: "Синхронизировать всё" }).click();
+  await expect(toast).toContainText("Полная синхронизация");
+  await expect(journal).toBeVisible();
+  await expect(diagnostics).toBeVisible();
+  await expect(source.getByRole("button", { name: "Копия облака перед отправкой" })).toBeVisible();
+  await csv.click();
+  await expect(pushMode).toBeHidden();
+  await expect(journal).toBeVisible();
+  await expect(page.getByText("Настройки на всех устройствах", { exact: true })).toBeVisible();
+  await api.click();
+  await expect(token).toHaveAttribute("type", "password");
+  await expect(pushMode).toHaveText("Вручную");
+});
+
 for (const width of [1440, 1280]) {
-  test(`переключатель режима отправки помещается в строку (${width})`, async ({ page }) => {
+  test(`поле режима отправки показывает выбранный режим целиком (${width})`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await connectZen(page, "/settings?tab=source&source=api");
-    const box = page.locator('[data-tour="push-mode"]');
-    const seg = box.getByRole("group", { name: "Отправка правок в облако" });
-    await expect(seg.getByRole("button", { name: "При синхронизации" })).toBeVisible();
-    const m = await seg.evaluate((el) => {
-      const bs = [...el.querySelectorAll("button")];
-      const row = el.parentElement!;
-      const label = row.querySelector("span")!;
-      const send = row.querySelector(":scope > button")!;
-      return {
-        tops: bs.map((b) => Math.round(b.getBoundingClientRect().top)),
-        clipped: bs.filter((b) => b.scrollWidth > b.clientWidth + 1 || b.getBoundingClientRect().height > 40).map((b) => b.textContent),
-        rowTops: [label, el, send].map((n) => Math.round(n.getBoundingClientRect().top + n.getBoundingClientRect().height / 2)),
-      };
-    });
-    expect(new Set(m.tops).size, `кнопки режима в разных строках: ${m.tops.join(", ")}`).toBe(1);
-    expect(m.clipped, "подписи режима обрезаны или перенесены").toEqual([]);
-    expect(new Set(m.rowTops).size, `ряд переносится: ${m.rowTops.join(", ")}`).toBe(1);
-    if (process.env.E2E_SHOTS) await box.screenshot({ path: `${process.env.E2E_SHOTS}/push-mode-${width}.png` });
+    const mode = page.getByRole("button", { name: "Отправка правок в Дзен-мани", exact: true });
+    await mode.click();
+    await page.getByRole("option", { name: "При синхронизации", exact: true }).click();
+    const value = mode.getByText("При синхронизации", { exact: true });
+    await expect(value).toBeVisible();
+    expect(await value.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   });
 }
 

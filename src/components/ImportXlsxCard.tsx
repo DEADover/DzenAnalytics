@@ -1,5 +1,6 @@
 import { localToday } from "../lib/period";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { Download, FileSpreadsheet, Undo2, Upload } from "lucide-react";
 import { useDataStore } from "../store/useDataStore";
 import { useDraftsStore } from "../store/useDraftsStore";
@@ -35,6 +36,7 @@ import { ImportXlsxModal } from "./ImportXlsxModal";
 import { formatDate, formatNum } from "../lib/format";
 import { toast } from "../store/useToastStore";
 import { snapshotStores } from "../lib/storeSnapshot";
+import { DataSettingsDisclosure } from "./DataSettingsDisclosure";
 import { Tooltip } from "./Tooltip";
 
 const NO_DICTS = "Справочники Дзен-мани ещё не загружены — синхронизируйтесь и попробуйте ещё раз.";
@@ -65,9 +67,8 @@ export function ImportXlsxCard() {
   const addBatch = useImportBatchesStore((s) => s.add);
   const removeBatch = useImportBatchesStore((s) => s.remove);
 
+  const fileInput = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState<string | null>(null);
   const [pending, setPending] = useState<{
     fileName: string;
     fingerprint: string;
@@ -124,7 +125,6 @@ export function ImportXlsxCard() {
   }
 
   async function downloadTemplate() {
-    setError(null);
     setBusy("template");
     try {
       const d = await dictsFromCache();
@@ -133,12 +133,13 @@ export function ImportXlsxCard() {
         localToday()
       );
     } catch (e) {
-      setError(
+      toast(
         e instanceof Error && e.message === NO_DICTS
           ? NO_DICTS
           : `Шаблон не собрался. Обновите страницу и попробуйте ещё раз${
               e instanceof Error && e.message ? ` (${e.message})` : ""
-            }`
+            }`,
+        { tone: "err" }
       );
     } finally {
       setBusy(null);
@@ -146,8 +147,6 @@ export function ImportXlsxCard() {
   }
 
   async function handleFile(file: File) {
-    setError(null);
-    setDone(null);
     setBusy("read");
     try {
       const buf = await file.arrayBuffer();
@@ -209,10 +208,11 @@ export function ImportXlsxCard() {
       // Свои проверки бросают готовую фразу по-русски; чужое (сбой чтения
       // файла, базы) — общей фразой с подробностью в скобках.
       const raw = e instanceof Error ? e.message.trim() : "";
-      setError(
+      toast(
         /[А-Яа-яЁё]/.test(raw)
           ? raw
-          : `Файл не прочитался. Проверьте, что это заполненный шаблон .xlsx, и попробуйте ещё раз${raw ? ` (${raw})` : ""}`
+          : `Файл не прочитался. Проверьте, что это заполненный шаблон .xlsx, и попробуйте ещё раз${raw ? ` (${raw})` : ""}`,
+        { tone: "err" }
       );
     } finally {
       setBusy(null);
@@ -259,11 +259,12 @@ export function ImportXlsxCard() {
     });
     await refresh();
     setPending(null);
-    setDone(
+    toast(
       `Создано ${formatNum(txs.length)} — операции ждут отправки в Дзен-мани` +
         (toCreate.length > 0
           ? `. Заведено контрагентов: ${formatNum(toCreate.length)}`
-          : "")
+          : ""),
+      { tone: "ok" }
     );
   }
 
@@ -282,16 +283,12 @@ export function ImportXlsxCard() {
     if (cps.length > 0) await removeCounterparties(cps);
     await removeBatch(lastBatch.id);
     await refresh();
-    setDone(
-      cps.length > 0
-        ? "Импорт отменён — операции и заведённые контрагенты удалены"
-        : "Импорт отменён — созданные операции удалены"
-    );
-    toast("Импорт отменён", {
+    toast(cps.length > 0
+      ? "Импорт отменён — операции и заведённые контрагенты удалены"
+      : "Импорт отменён — созданные операции удалены", {
       undo: async () => {
         await undo();
         await refresh();
-        setDone(null);
       },
     });
   }
@@ -310,73 +307,57 @@ export function ImportXlsxCard() {
   };
 
   return (
-    <div className="rounded-lg border border-border bg-panel2/30 p-4 space-y-3">
-      {/* Заголовок с текстом слева, кнопки справа в той же строке: так они
-          встают в один столбец с кнопками соседних блоков настроек, а карточка
-          занимает две строки вместо четырёх. На узком экране ряд переносится. */}
-      <div className="flex items-center justify-between gap-4 flex-wrap">
-        <div className="min-w-0">
-          <div className="font-medium text-sm flex items-center gap-2">
-            <FileSpreadsheet className="w-4 h-4 text-accent" />
-            Импорт дополнительных операций из Excel-шаблона
-          </div>
-          <div className="text-xs text-muted mt-1">
-            Нужно загрузить операции из других источников? Скачайте шаблон,
-            заполните и загрузите в DzenAnalytics.
-          </div>
-        </div>
-
-        {/* На телефоне ряд кнопок, уехав на свою строку, сжимается до её
-            ширины и переносит кнопки — иначе оставался шире экрана. */}
-        {token && (
-          <div className="flex items-center gap-2 flex-wrap shrink-0 max-sm:shrink max-sm:min-w-0">
-            <button
-              type="button"
-              onClick={downloadTemplate}
-              disabled={busy !== null}
-              className="btn-ghost text-sm"
-            >
-              <Download className="w-4 h-4" />
-              {busy === "template" ? "Собираю…" : "Скачать шаблон"}
-            </button>
-            <label className="btn-primary text-sm cursor-pointer">
-              <Upload className="w-4 h-4" />
-              {busy === "read" ? "Читаю…" : "Загрузить заполненный"}
-              <input
-                type="file"
-                accept=".xlsx"
-                className="hidden"
-                disabled={busy !== null}
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  // Сброс значения: иначе повторный выбор ТОГО ЖЕ файла не
-                  // вызовет событие, и кнопка будет выглядеть сломанной.
-                  e.target.value = "";
-                  if (file) void handleFile(file);
-                }}
-              />
-            </label>
-            {lastBatch && (
-              <Tooltip content={`Из файла «${lastBatch.fileName}» — ${formatDate(lastBatch.importedAt)}`}>
-                <button type="button" onClick={undoLast} className="btn-ghost text-sm text-muted">
-                  <Undo2 className="w-4 h-4" />
-                  Отменить импорт ({formatNum(lastBatch.draftIds.length)})
-                </button>
-              </Tooltip>
-            )}
-          </div>
-        )}
-      </div>
-
-      {!token && (
-        <div className="text-xs text-muted">
-          Нужна подключённая синхронизация: импорт создаёт операции в Дзен-мани, а для
-          этого их надо привязать к вашим счетам и категориям.
+    <DataSettingsDisclosure icon={FileSpreadsheet} title="Импорт из Excel"
+      status={lastBatch ? lastBatch.fileName : token ? undefined : "Нужно подключение"}>
+      {token && (
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={downloadTemplate}
+            disabled={busy !== null}
+            className="btn-ghost text-sm"
+          >
+            <Download className="w-4 h-4" />
+            {busy === "template" ? "Собираю…" : "Скачать шаблон"}
+          </button>
+          <button type="button" className="btn-ghost text-sm" disabled={busy !== null}
+            onClick={() => fileInput.current?.click()}>
+            <Upload className="w-4 h-4" />
+            {busy === "read" ? "Читаю…" : "Загрузить заполненный шаблон"}
+          </button>
+          <input ref={fileInput}
+            type="file"
+            accept=".xlsx"
+            className="hidden"
+            disabled={busy !== null}
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              // Сброс значения: иначе повторный выбор ТОГО ЖЕ файла не
+              // вызовет событие, и кнопка будет выглядеть сломанной.
+              e.target.value = "";
+              if (file) void handleFile(file);
+            }}
+          />
+          {lastBatch && (
+            <Tooltip content={`Из файла «${lastBatch.fileName}» — ${formatDate(lastBatch.importedAt)}`}>
+              <button type="button" onClick={undoLast} className="btn text-sm text-muted hover:bg-panel hover:text-text">
+                <Undo2 className="w-4 h-4" />
+                Отменить импорт ({formatNum(lastBatch.draftIds.length)})
+              </button>
+            </Tooltip>
+          )}
         </div>
       )}
 
-      {error && <div className="text-xs text-expense">{error}</div>}
-      {done && <div className="text-xs text-income">{done}</div>}
+      {!token && (
+        <div className="text-xs text-muted">
+          Для импорта нужны счета и категории из Дзен-мани.{" "}
+          <Link to="/settings?tab=source&source=api#data-source" className="text-accent hover:underline">
+            Подключить Дзен-мани
+          </Link>
+        </div>
+      )}
+
 
       {pending && (
         <ImportXlsxModal
@@ -398,7 +379,7 @@ export function ImportXlsxCard() {
           onClose={() => setPending(null)}
         />
       )}
-    </div>
+    </DataSettingsDisclosure>
   );
 }
 

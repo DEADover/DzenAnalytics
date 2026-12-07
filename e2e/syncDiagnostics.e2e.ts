@@ -25,14 +25,17 @@ test("токен перестал приниматься: «Войти зано�
 
   await relogin.click();
   await expect(page).toHaveURL(/\/settings\?tab=source&source=api/);
-  await expect(page.getByText("Дзен-мани больше не принимает этот токен")).toBeVisible();
+  await expect(page.getByText("Нужно войти заново")).toBeVisible();
+  if (process.env.E2E_SHOTS) {
+    await page.screenshot({ fullPage: true, animations: "disabled", path: `${process.env.E2E_SHOTS}/source-reconnect.png` });
+  }
 
   // Токен другого аккаунта не принимаем: кэш и правки этого уехали бы туда.
   zen.owners.set("other-account-token", 777);
   const input = page.getByLabel("Новый токен Дзен-мани");
   await input.fill("other-account-token");
   await page.getByRole("button", { name: "Заменить токен" }).click();
-  await expect(page.getByText(/Это токен другого аккаунта/)).toBeVisible();
+  await expect(page.locator("[data-toast]")).toContainText("Это токен другого аккаунта");
 
   // Токен того же аккаунта — принят, синхронизация прошла, данные на месте.
   const pullsBefore = zen.pulls;
@@ -60,12 +63,28 @@ test("сбой повторяется — одна строка журнала �
     .toBe(2);
 
   await page.goto("/settings?tab=source&source=api");
+  const debug = page.getByRole("region", { name: "Отладка" });
+  const journal = debug.getByRole("button", { name: /^Журнал синхронизаций/ });
+  if (await journal.getAttribute("aria-expanded") === "false") await journal.click();
   // Две одинаковые ошибки подряд — одна строка «×2», а не две.
   await expect(page.getByText("· ×2")).toBeVisible();
 
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-  await page.getByRole("button", { name: "Скопировать отчёт" }).click();
-  await expect(page.getByRole("button", { name: "Скопировано" })).toBeVisible();
+  const copy = page.getByRole("button", { name: "Скопировать отчёт" });
+  const diagnostics = debug.locator("summary").filter({ hasText: "Диагностика синхронизации" });
+  await expect(diagnostics).toContainText("Есть ошибка");
+  await expect(copy).toBeHidden();
+  await page.getByRole("link", { name: "Открыть диагностику" }).click();
+  await expect(diagnostics).toBeInViewport();
+  await expect(copy).toBeVisible();
+  await diagnostics.press("Space");
+  await expect(copy).toBeHidden();
+  await diagnostics.press("Enter");
+  if (process.env.E2E_SHOTS) {
+    await debug.screenshot({ animations: "disabled", path: `${process.env.E2E_SHOTS}/debug-expanded.png` });
+  }
+  await copy.click();
+  await expect(page.locator("[data-toast]")).toHaveText(/Отчёт скопирован/);
   const report = await page.evaluate(() => navigator.clipboard.readText());
   expect(report).toContain("Шаг: Запрос изменений у Дзен-мани");
   expect(report).toContain("HTTP 401");

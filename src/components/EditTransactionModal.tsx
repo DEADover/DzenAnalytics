@@ -2,7 +2,7 @@ import { localToday } from "../lib/period";
 import { buildEditPatch, dateTimeToDate, isoToLocalTime } from "../lib/buildEditPatch";
 import { FormField } from "./FormField";
 import { useCategoryNodes } from "../hooks/useCategoryNodes";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Select } from "./Select";
 import { ChevronsRight, Pencil, Plus, Save, X, TrendingUp, TrendingDown, ArrowLeftRight, Undo2, Trash2, Copy, Scissors, Repeat, HandCoins, BadgeCheck, BadgePlus, BadgeX, Check, ListPlus, ArrowUpToLine, Wand2 } from "lucide-react";
 import { extractHashtags } from "../lib/aggregations";
@@ -92,10 +92,8 @@ interface Props {
   onSplit?: () => void;
   /** «Сделать регулярной» — завести план по образцу этой операции. */
   onMakeRecurring?: () => void;
-  /** Edit mode only. Step to the previous (-1) / next (+1) operation in the
-   *  caller's current order. Wired to ←/→ keys; the caller swaps which `tx`
-   *  is being edited. Omit to disable arrow navigation. */
-  onNavigate?: (dir: -1 | 1) => void;
+  /** Перейти к более старой (−1) или более свежей (+1) операции. Возвращает, был ли переход. */
+  onNavigate?: (direction: -1 | 1) => boolean;
   /**
    * Edit mode only. Есть — в подвале кнопка «Сохранить и к следующей»: после
    * сохранения окно не закрывается, а вызывающий открывает следующую операцию
@@ -691,31 +689,16 @@ export function EditTransactionModal({
     }
   }
 
-  // Escape и клик мимо обрабатывает `Modal`; здесь — только перелистывание.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      // ←/→ step to the previous/next operation — but only when not typing in
-      // a field (there the arrows must move the text cursor), no modifiers,
-      // and only while editing an existing op (create mode has no neighbours).
-      if (isCreate || !onNavigate) return;
-      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-      if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-      const ae = document.activeElement as HTMLElement | null;
-      if (
-        ae &&
-        (ae.tagName === "INPUT" ||
-          ae.tagName === "TEXTAREA" ||
-          ae.tagName === "SELECT" ||
-          ae.isContentEditable)
-      ) {
-        return;
-      }
-      e.preventDefault();
-      onNavigate(e.key === "ArrowLeft" ? -1 : 1);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onNavigate, isCreate]);
+  function navigateByKey(e: ReactKeyboardEvent<HTMLDivElement>) {
+    if (isCreate || !onNavigate || e.defaultPrevented) return;
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    const target = e.target;
+    // У полей и открытых в порталах списков своё клавиатурное управление.
+    if (!(target instanceof HTMLElement) || !e.currentTarget.contains(target) ||
+        target.matches("input, textarea, select") || target.isContentEditable) return;
+    if (onNavigate(e.key === "ArrowLeft" ? -1 : 1)) e.preventDefault();
+  }
 
   // ⌘Enter / Ctrl+Enter — сохранить из любого поля, как в почте и
   // мессенджерах; с Shift — «Сохранить и к следующей», если она есть.
@@ -1037,7 +1020,7 @@ export function EditTransactionModal({
   return (
     // С расписанием окно растёт вниз, а не ужимает комментарий; выше экрана
     // не станет — дальше прокручивается тело.
-    <Modal onClose={onClose} width="xl" className={repeat ? "h-auto" : "h-[860px]"}>
+    <Modal onClose={onClose} onKeyDown={navigateByKey} width="xl" className={repeat ? "h-auto" : "h-[860px]"}>
       <ModalHeader
         icon={isCreate ? Plus : Pencil}
                 title={planMarker ? "Сохранить как факт" : isCopy ? "Копия операции" : isCreate ? "Новая операция" : "Редактирование операции"}
@@ -1045,7 +1028,7 @@ export function EditTransactionModal({
           !isCreate && onNavigate ? (
             <span
               className="hidden sm:flex items-center gap-1 text-[11px] text-muted"
-              title="Листать операции стрелками ← / →"
+              title="← к более старым операциям, → к более свежим"
             >
               <kbd className="kbd">←</kbd>
               <kbd className="kbd">→</kbd>

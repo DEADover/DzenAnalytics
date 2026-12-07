@@ -31,16 +31,14 @@ interface State {
    * уборка справочников, кнопка снимка бодро сообщала «Делаю снимок…».
    */
   busyOp: "snapshot" | "import" | "check" | "restore" | "cleanup" | null;
-  /** Last error message from `takeSnapshot` for inline display. Cleared on next call. */
-  error: string | null;
   hydrate: () => Promise<void>;
-  takeSnapshot: () => Promise<void>;
-  deleteSnapshot: (id: string) => Promise<void>;
+  takeSnapshot: () => Promise<string | null>;
+  deleteSnapshot: (id: string) => Promise<string | null>;
   clearAll: () => Promise<void>;
   download: (id: string) => Promise<void>;
   /** Import a previously-downloaded snapshot file into the local
-   *  IndexedDB. Validated; throws via `error` state on bad input. */
-  importFromFile: (file: File) => Promise<void>;
+   *  IndexedDB. Returns a readable error on bad input. */
+  importFromFile: (file: File) => Promise<string | null>;
   /**
    * Выбросить снимки чужого аккаунта. Зовётся, когда становится известен
    * пользователь текущего токена: слотов пять, и занимать их копиями от
@@ -66,7 +64,6 @@ export const useCloudSnapshotStore = create<State>((set) => ({
   loaded: false,
   busy: false,
   busyOp: null,
-  error: null,
   hydrate: async () => {
     const list = await loadSnapshotIndex();
     set({ snapshots: list, loaded: true });
@@ -78,19 +75,17 @@ export const useCloudSnapshotStore = create<State>((set) => ({
     // too — e.g. the future "auto-snapshot before push" hook.
     const token = useZenmoneyStore.getState().token;
     if (!token) {
-      set({ error: "Сначала подключите Дзен-мани на вкладке «Данные»" });
-      return;
+      return "Сначала подключите Дзен-мани на вкладке «Данные»";
     }
-    set({ busy: true, busyOp: "snapshot", error: null });
+    set({ busy: true, busyOp: "snapshot" });
     try {
       await takeSnapshotImpl(token);
       const list = await loadSnapshotIndex();
       set({ snapshots: list, busy: false, busyOp: null });
+      return null;
     } catch (e) {
-      set({
-        busy: false, busyOp: null,
-        error: errText(e, "Не удалось сделать снимок. Попробуйте ещё раз"),
-      });
+      set({ busy: false, busyOp: null });
+      return errText(e, "Не удалось сделать снимок. Попробуйте ещё раз");
     }
   },
 
@@ -100,8 +95,10 @@ export const useCloudSnapshotStore = create<State>((set) => ({
       await deleteSnapshotImpl(id);
       const list = await loadSnapshotIndex();
       set({ snapshots: list, busy: false, busyOp: null });
-    } catch {
+      return null;
+    } catch (e) {
       set({ busy: false, busyOp: null });
+      return errText(e, "Не удалось удалить снимок. Попробуйте ещё раз");
     }
   },
 
@@ -120,7 +117,7 @@ export const useCloudSnapshotStore = create<State>((set) => ({
   },
 
   importFromFile: async (file) => {
-    set({ busy: true, busyOp: "import", error: null });
+    set({ busy: true, busyOp: "import" });
     try {
       // Не `file.text()`: бэкап ZenTable приходит пожатым (.json.gz), и
       // читать его как текст значит скормить импорту двоичный мусор.
@@ -128,11 +125,10 @@ export const useCloudSnapshotStore = create<State>((set) => ({
       await importSnapshotImpl(text);
       const list = await loadSnapshotIndex();
       set({ snapshots: list, busy: false, busyOp: null });
+      return null;
     } catch (e) {
-      set({
-        busy: false, busyOp: null,
-        error: errText(e, "Не удалось загрузить снимок. Проверьте файл и попробуйте ещё раз"),
-      });
+      set({ busy: false, busyOp: null });
+      return errText(e, "Не удалось загрузить снимок. Проверьте файл и попробуйте ещё раз");
     }
   },
 

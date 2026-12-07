@@ -1,5 +1,6 @@
 import { ArrowDownRight, ArrowUpRight, MousePointer2, X } from "lucide-react";
 import clsx from "clsx";
+import { DefaultZIndexes, ZIndexLayer } from "recharts";
 import { formatDate, formatMoney, formatNum, formatPct } from "../lib/format";
 import { pluralRu } from "../lib/plural";
 import type { RangeChange } from "../lib/rangeCompare";
@@ -127,26 +128,28 @@ export function RangeDatePill({
   const width = text.length * 6.4 + 14;
   const left = side === "left" ? x - width - 4 : x + 4;
   return (
-    <g pointerEvents="none">
-      <rect
-        x={left}
-        y={y + 4}
-        width={width}
-        height={18}
-        rx={9}
-        fill="rgb(var(--c-panel))"
-        stroke="rgb(var(--c-border))"
-      />
-      <text
-        x={left + width / 2}
-        y={y + 17}
-        textAnchor="middle"
-        fontSize={11}
-        fill="rgb(var(--c-text))"
-        className="tabular-nums"
-      >
-        {text}
-      </text>
-    </g>
+    <ZIndexLayer zIndex={DefaultZIndexes.label}>
+      <g pointerEvents="none">
+        <rect
+          x={left}
+          y={y + 4}
+          width={width}
+          height={18}
+          rx={9}
+          fill="rgb(var(--c-panel))"
+          stroke="rgb(var(--c-border))"
+        />
+        <text
+          x={left + width / 2}
+          y={y + 17}
+          textAnchor="middle"
+          fontSize={11}
+          fill="rgb(var(--c-text))"
+          className="tabular-nums"
+        >
+          {text}
+        </text>
+      </g>
+    </ZIndexLayer>
   );
 }

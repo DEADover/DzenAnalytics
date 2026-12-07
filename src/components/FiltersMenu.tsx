@@ -17,8 +17,10 @@ import {
   useSavedViewsStore,
   matchesView,
   hasWhatFilters,
+  type PeriodCriteria,
   type SavedView,
 } from "../store/useSavedViewsStore";
+import { snapshotFilters } from "../store/filterSnapshot";
 import { toast } from "../store/useToastStore";
 import { reinsert } from "../lib/storeSnapshot";
 
@@ -30,7 +32,7 @@ import { reinsert } from "../lib/storeSnapshot";
  * (new name, or overwrite an existing one). A filter may or may not capture the
  * PERIOD — period-bearing filters are tagged with a clock/calendar icon.
  */
-export function FiltersMenu() {
+export function FiltersMenu({ period }: { period: PeriodCriteria }) {
   const f = useFiltersStore();
   const views = useSavedViewsStore((s) => s.views);
   const activeId = useSavedViewsStore((s) => s.activeId);
@@ -41,6 +43,7 @@ export function FiltersMenu() {
   const remove = useSavedViewsStore((s) => s.remove);
   const rename = useSavedViewsStore((s) => s.rename);
   const setActiveId = useSavedViewsStore((s) => s.setActiveId);
+  const apply = useSavedViewsStore((s) => s.apply);
 
   const anchorRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
@@ -56,15 +59,12 @@ export function FiltersMenu() {
 
   // Live snapshot for matching against saved filters.
   const live = {
-    accounts: [...f.accounts],
-    categories: [...f.categories],
-    currencies: [...f.currencies],
-    search: f.search,
-    excludeTransfers: f.excludeTransfers,
-    preset: f.preset,
-    from: f.from,
-    to: f.to,
-    monthYM: f.monthYM,
+    ...snapshotFilters(f),
+    preset: period.preset,
+    from: period.from,
+    to: period.to,
+    monthYM: period.monthYM,
+    windowShift: period.windowShift,
   };
 
   const activeView = views.find((v) => v.id === activeId) ?? null;
@@ -73,18 +73,7 @@ export function FiltersMenu() {
 
   /** Capture the current filter state (period included only when asked). */
   function capture(includePeriod: boolean) {
-    return {
-      preset: f.preset,
-      from: f.from,
-      to: f.to,
-      monthYM: f.monthYM,
-      accounts: [...f.accounts],
-      categories: [...f.categories],
-      currencies: [...f.currencies],
-      search: f.search,
-      excludeTransfers: f.excludeTransfers,
-      includePeriod,
-    };
+    return { ...live, includePeriod };
   }
 
   function closeAll() {
@@ -93,37 +82,8 @@ export function FiltersMenu() {
     setRenamingId(null);
   }
 
-  function applyView(v: SavedView) {
-    f.setSet("accounts", new Set(v.accounts));
-    f.setSet("categories", new Set(v.categories));
-    f.setSet("currencies", new Set(v.currencies));
-    f.setSearch(v.search);
-    f.setExcludeTransfers(v.excludeTransfers);
-    if (v.includePeriod ?? true) {
-      // Период воспроизводим ЦЕЛИКОМ. Поштучные сеттеры оставляли хвосты от
-      // прошлого фильтра: `setPreset` не сбрасывал произвольный диапазон, и
-      // поля дат продолжали показывать старый период, а сам вид сразу же
-      // считался «изменённым», потому что его снимок с живым состоянием
-      // не совпадал.
-      f.setPeriod({
-        preset: v.preset,
-        from: v.from,
-        to: v.to,
-        monthYM: v.monthYM ?? null,
-      });
-    }
-    setActiveId(v.id);
-    closeAll();
-  }
-
-  /** «Без фильтрации» — clear every «what» filter; leave the period as-is. */
-  function applyDefault() {
-    f.resetSet("accounts");
-    f.resetSet("categories");
-    f.resetSet("currencies");
-    f.setSearch("");
-    f.setExcludeTransfers(false);
-    setActiveId(null);
+  function applyView(v: SavedView | null) {
+    apply(v);
     closeAll();
   }
 
@@ -218,7 +178,7 @@ export function FiltersMenu() {
           <>
             {/* Без фильтрации */}
             <button
-              onClick={applyDefault}
+              onClick={() => applyView(null)}
               className="w-full flex items-center gap-2 text-left text-xs px-2 py-1.5 rounded hover:bg-panel2"
             >
               {!activeView ? (

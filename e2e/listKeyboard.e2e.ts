@@ -127,3 +127,81 @@ test("окно операции: счёт, категория с подкате�
   const merchant = (push.merchant ?? []).find((m) => m.id === sent[0].merchant);
   expect(merchant?.title).toBe("Пятёрочка");
 });
+
+for (const fromDrawer of [false, true]) {
+  test(`карточки листаются по времени операции ${fromDrawer ? "в Drawer" : "в ленте"}`, async ({ page, zen }) => {
+    zen.patchFull = (diff) => {
+      const sample = diff.transaction.find((t) => t.outcome > 0 && t.income === 0)!;
+      const operation = (id: string, time: string, outcome: number, comment: string) => ({
+        ...sample, id, date: time.slice(0, 10), created: Date.parse(time) / 1000, outcome, comment,
+      });
+      return {
+        ...diff,
+        transaction: [
+          operation("op-coffee", "2026-10-12T08:30:00Z", 350, "Кофе с собой"),
+          operation("op-groceries", "2026-10-12T15:15:00Z", 200, "Продукты на неделю"),
+          operation("op-books", "2026-10-11T12:00:00Z", 900, "Книги для дома"),
+        ],
+      };
+    };
+    await connectZen(page, fromDrawer ? "/" : "/transactions");
+    let rows = page.locator("main .op-row");
+    if (fromDrawer) {
+      await page.evaluate(async () => {
+        type StoreModules = {
+          useDataStore: { getState(): { transactions: unknown[] } };
+          useDrillStore: { getState(): { show(title: string, transactions: unknown[]): void } };
+        };
+        const store = (window as unknown as { __store<K extends keyof StoreModules>(name: K): Promise<Pick<StoreModules, K>> }).__store;
+        const { useDataStore } = await store("useDataStore");
+        const { useDrillStore } = await store("useDrillStore");
+        useDrillStore.getState().show("Все операции", useDataStore.getState().transactions);
+      });
+      rows = page.getByRole("complementary").locator("tbody tr");
+    } else {
+      await page.getByTitle("Сортировка: Дата ↓", { exact: true }).click();
+      await page.getByRole("button", { name: "Сумма ↑", exact: true }).click();
+    }
+    const row = rows.filter({ hasText: "Кофе с собой" });
+    await row.getByRole("button", { name: "Изменить операцию", exact: true }).click();
+    const card = page.getByRole("dialog", { name: "Редактирование операции" });
+    const comment = card.locator("textarea");
+    await expect(comment).toHaveValue("Кофе с собой");
+    await expect(card).toBeFocused();
+
+    await page.keyboard.press("ArrowRight");
+    await expect(comment).toHaveValue("Продукты на неделю");
+    await expect(card).toBeFocused();
+    await page.keyboard.press("ArrowRight");
+    await expect(comment).toHaveValue("Продукты на неделю");
+    if (!fromDrawer && process.env.E2E_SHOTS) {
+      const description = "← к более старым операциям, → к более свежим";
+      await card.getByTitle(description, { exact: true }).hover();
+      const tooltip = page.getByRole("tooltip");
+      await expect(tooltip).toHaveText(description);
+      const box = (await card.boundingBox())!;
+      const hint = (await tooltip.boundingBox())!;
+      const left = Math.min(box.x, hint.x) - 12;
+      const right = Math.max(box.x + box.width, hint.x + hint.width) + 12;
+      await page.screenshot({
+        path: `${process.env.E2E_SHOTS}/operation-arrows.png`,
+        clip: { x: left, y: 0, width: right - left, height: box.y + box.height + 8 },
+        animations: "disabled",
+      });
+    }
+    await page.keyboard.press("ArrowLeft");
+    await expect(comment).toHaveValue("Кофе с собой");
+    await expect(card).toBeFocused();
+    await page.keyboard.press("ArrowLeft");
+    await expect(comment).toHaveValue("Книги для дома");
+    await expect(card).toBeFocused();
+    await page.keyboard.press("ArrowLeft");
+    await expect(comment).toHaveValue("Книги для дома");
+
+    await comment.focus();
+    await comment.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(0, 0));
+    await page.keyboard.press("ArrowRight");
+    await expect(comment).toHaveValue("Книги для дома");
+    expect(await comment.evaluate((el: HTMLTextAreaElement) => el.selectionStart)).toBe(1);
+  });
+}

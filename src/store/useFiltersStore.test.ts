@@ -4,6 +4,7 @@ import { MEMBER_SHARED } from "../lib/zenUsers";
 import { currentPeriod, periodRange } from "../lib/period";
 import { NO_CATEGORY } from "../lib/zenmoneyMap";
 import { useDisplayStore } from "./useDisplayStore";
+import { emptyFilterValues } from "./filterSnapshot";
 import { tx } from "../test/fixtures";
 
 // applyFilters wants a full FiltersState (with action methods). We only
@@ -14,21 +15,43 @@ type FiltersState = Parameters<typeof applyFilters>[1];
 function filt(p: Partial<FiltersState> = {}): FiltersState {
   return {
     ...useFiltersStore.getState(),
+    ...emptyFilterValues(),
     preset: "all",
     from: null,
     to: null,
     monthYM: null,
-    accounts: new Set<string>(),
-    categories: new Set<string>(),
-    currencies: new Set<string>(),
-    users: new Set<string>(),
-    search: "",
-    excludeTransfers: false,
     ...p,
   };
 }
 
 const ids = (txs: { id: string }[]) => txs.map((t) => t.id).sort();
+
+describe("applyFilters — теги операций (#157)", () => {
+  const txs = [
+    tx({ id: "hash", comment: "Обед #Отпуск", currency: "RUB" }),
+    tx({ id: "second", categoryFull: "Еда", extraCategories: ["Отпуск", "Ремонт"] }),
+    tx({ id: "first", categoryFull: "Отпуск" }),
+    tx({ id: "other-hash", comment: "#ремонт", currency: "USD", account: "Валютный счёт" }),
+    tx({ id: "untagged" }),
+  ];
+
+  it("достаточно одного хэштега, остальные фильтры продолжают действовать", () => {
+    const picked = filt({ tags: new Set(["Отпуск", "ремонт"]), tagFilterMode: "hashtags" });
+    expect(ids(applyFilters(txs, picked))).toEqual(["hash", "other-hash"]);
+    expect(ids(applyFilters(txs, { ...picked, currencies: new Set(["RUB"]) }))).toEqual(["hash"]);
+    expect(ids(applyFilters(txs, { ...picked, accounts: new Set(["Валютный счёт"]) }))).toEqual(["other-hash"]);
+    expect(applyFilters(txs, filt())).toEqual(txs);
+  });
+
+  it("в режиме категорий ищет в дополнительных категориях, включая третью", () => {
+    for (const tag of ["Отпуск", "Ремонт"]) {
+      expect(ids(applyFilters(txs, filt({
+        tags: new Set([tag]),
+        tagFilterMode: "categories",
+      })))).toEqual(["second"]);
+    }
+  });
+});
 
 describe("квартал в фильтре периода (#109)", () => {
   it("presetToRange даёт календарный квартал якорного месяца", () => {

@@ -1,19 +1,11 @@
 import { create } from "zustand";
 import * as db from "../lib/db";
-import type { DatePreset } from "./useFiltersStore";
+import { emptyFilterValues, isEmptySnapshot, restoreFilters, snapshotFilters, type FilterSnapshot } from "./filterSnapshot";
+import { normalizeWindowShift, useFiltersStore, type DatePreset } from "./useFiltersStore";
 
-export interface SavedView {
+export interface SavedView extends PeriodCriteria, FilterCriteria {
   id: string;
   name: string;
-  preset: DatePreset;
-  from: string | null;
-  to: string | null;
-  monthYM?: string | null;
-  accounts: string[];
-  categories: string[];
-  currencies: string[];
-  search: string;
-  excludeTransfers: boolean;
   /** Whether this filter also captures the PERIOD (month / range). When false,
    *  applying it leaves the current period untouched and changing the period
    *  never marks the filter «изменён». Optional for back-compat: filters saved
@@ -26,43 +18,26 @@ export interface SavedView {
 export type SavedViewInput = Omit<SavedView, "id" | "createdAt">;
 
 /** «What» dimensions of a filter — everything EXCEPT the period. */
-export interface FilterCriteria {
-  accounts: string[];
-  categories: string[];
-  currencies: string[];
-  search: string;
-  excludeTransfers: boolean;
-}
+export type FilterCriteria = Partial<FilterSnapshot>;
 /** Period dimensions of a filter. */
 export interface PeriodCriteria {
   preset: DatePreset;
   from: string | null;
   to: string | null;
-  monthYM: string | null;
+  monthYM?: string | null;
+  windowShift?: number;
 }
-
-const sortedJoin = (a: string[]) => [...a].sort().join("\u0000");
 
 /** Canonical signature of the «what» dimensions — order-independent for the
  *  multi-selects, trimmed search. Two states with the same signature filter
  *  identically. */
 export function whatSignature(c: FilterCriteria): string {
-  return [
-    sortedJoin(c.accounts),
-    sortedJoin(c.categories),
-    sortedJoin(c.currencies),
-    c.search.trim(),
-    c.excludeTransfers ? "1" : "0",
-  ].join("¦");
+  const snapshot = snapshotFilters(restoreFilters(c)!);
+  return JSON.stringify({ ...snapshot, search: snapshot.search.trim() });
 }
 
-export function periodSignature(p: {
-  preset: DatePreset;
-  from: string | null;
-  to: string | null;
-  monthYM?: string | null;
-}): string {
-  return [p.preset, p.from ?? "", p.to ?? "", p.monthYM ?? ""].join("¦");
+export function periodSignature(p: PeriodCriteria): string {
+  return JSON.stringify([p.preset, p.from, p.to, p.monthYM ?? null, normalizeWindowShift(p.preset, p.windowShift)]);
 }
 
 /** True when the live state still MATCHES the saved view (i.e. NOT «изменён»).
@@ -79,13 +54,7 @@ export function matchesView(
 
 /** True when the live state has ANY «what» filter set (≠ «Без фильтрации»). */
 export function hasWhatFilters(c: FilterCriteria): boolean {
-  return (
-    c.accounts.length > 0 ||
-    c.categories.length > 0 ||
-    c.currencies.length > 0 ||
-    c.search.trim().length > 0 ||
-    c.excludeTransfers
-  );
+  return !isEmptySnapshot(snapshotFilters(restoreFilters(c)!));
 }
 
 interface SavedViewsState {
@@ -102,6 +71,9 @@ interface SavedViewsState {
   remove: (id: string) => Promise<void>;
   rename: (id: string, name: string) => Promise<void>;
   setActiveId: (id: string | null) => void;
+  /** null — «Без фильтрации», отборы сбрасываются, период сохраняется. */
+  apply: (view: SavedView | null) => void;
+  resetAll: () => void;
   /** Заменить список целиком — перенос настроек между устройствами. */
   replaceAll: (items: readonly SavedView[]) => Promise<void>;
 }
@@ -144,6 +116,25 @@ export const useSavedViewsStore = create<SavedViewsState>((set, get) => ({
   },
 
   setActiveId: (activeId) => set({ activeId }),
+
+  apply: (view) => {
+    useFiltersStore.setState(restoreFilters(view) ?? emptyFilterValues());
+    if (view && (view.includePeriod ?? true)) {
+      useFiltersStore.getState().setPeriod({
+        preset: view.preset,
+        from: view.from,
+        to: view.to,
+        monthYM: view.monthYM ?? null,
+        windowShift: view.windowShift,
+      });
+    }
+    set({ activeId: view?.id ?? null });
+  },
+
+  resetAll: () => {
+    useFiltersStore.getState().reset();
+    set({ activeId: null });
+  },
 
   replaceAll: async (items) => {
     const list = items.filter((v) => v && typeof v.id === "string").map((v) => ({ ...v }));

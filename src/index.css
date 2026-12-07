@@ -663,6 +663,47 @@ h2,
            focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-offset-2 focus-visible:ring-offset-bg
            disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100;
   }
+  /* Единые колонки сведений и действий во всех разделах вкладки «Данные». */
+  .data-settings-grid {
+    --data-settings-row-height: 3rem;
+    --data-settings-row-gap: 0.5rem;
+    @apply grid min-w-0 items-start gap-y-3 md:grid-cols-[minmax(0,17rem)_minmax(0,1fr)] md:gap-x-6 xl:grid-cols-[23.125rem_minmax(0,1fr)] xl:gap-x-8;
+  }
+  .data-source-info {
+    @apply min-w-0 space-y-4 rounded-xl border border-border bg-panel2/45 p-5;
+  }
+  .data-source-icon {
+    @apply grid h-11 w-11 shrink-0 place-items-center rounded-control bg-accent/10 text-accent;
+  }
+  .data-settings-rows {
+    display: grid;
+    row-gap: var(--data-settings-row-gap);
+  }
+  .data-settings-rows > details:not([open]) + details:not([open]) > summary,
+  .data-settings-diagnostics {
+    position: relative;
+  }
+  .data-settings-rows > details:not([open]) + details:not([open]) > summary::before,
+  [aria-expanded="false"] + .data-settings-diagnostics:has(> details:not([open]))::before {
+    content: "";
+    top: calc(-1 * var(--data-settings-row-gap) / 2);
+    @apply pointer-events-none absolute inset-x-0 h-px bg-border/60;
+  }
+  @screen md {
+    /* Высоту слева задаёт число заголовков, в том числе во время анимации справа. */
+    .data-section-summary {
+      --data-summary-row-count: 1;
+      min-height: calc(var(--data-summary-row-count) * var(--data-settings-row-height)
+        + (var(--data-summary-row-count) - 1) * var(--data-settings-row-gap));
+    }
+    .data-settings-grid:has(> .data-settings-rows > :nth-child(2)) > .data-section-summary,
+    .data-settings-grid:has(.data-settings-diagnostics) > .data-section-summary {
+      --data-summary-row-count: 2;
+    }
+    .data-settings-grid:has(> .data-settings-rows > :nth-child(3)) > .data-section-summary {
+      --data-summary-row-count: 3;
+    }
+  }
   .btn-primary {
     @apply btn bg-accent text-accent-fg hover:opacity-90;
   }
@@ -1554,6 +1595,25 @@ h2,
 }
 @media (prefers-reduced-motion: reduce) {
   .collapse-box { transition: none; }
+}
+
+/* Та же анимация для нативных details: скрываем содержимое после сворачивания. */
+.settings-disclosure::details-content {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  content-visibility: hidden;
+  transition: grid-template-rows var(--motion-slow) var(--ease-soft),
+    opacity var(--motion-slow) var(--ease-soft),
+    content-visibility var(--motion-slow) allow-discrete;
+}
+.settings-disclosure[open]::details-content {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  content-visibility: visible;
+}
+@media (prefers-reduced-motion: reduce) {
+  .settings-disclosure::details-content { transition: none; }
 }
 
 /* Подстроки таблицы, появившиеся при раскрытии ветки (useRevealRows):

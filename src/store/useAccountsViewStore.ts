@@ -60,6 +60,7 @@ export interface AccountsViewPrefs {
   bankFilter: string[];
   balanceScope: AccountsBalanceScope;
   onlySavings: boolean;
+  showZeroBalances: boolean;
   /** Показывать архивные счета. По умолчанию нет: архив — то, что закрыто,
    *  и в списке рабочих счетов он только мешает. Прежнее «Скрыть архивные»
    *  (`hideArchived`) не переносим: оно почти у всех стояло выключенным по
@@ -80,6 +81,7 @@ export const ACCOUNTS_VIEW_DEFAULTS: AccountsViewPrefs = {
   bankFilter: [],
   balanceScope: "all",
   onlySavings: false,
+  showZeroBalances: false,
   showArchived: false,
   sortBy: "balance",
   sortDir: "desc",
@@ -141,6 +143,7 @@ export function normalizeAccountsView(raw: Partial<AccountsViewPrefs> | null): A
     bankFilter: strings(raw.bankFilter),
     balanceScope: oneOf(raw.balanceScope, ["all", "in", "out"] as const, d.balanceScope),
     onlySavings: raw.onlySavings === true,
+    showZeroBalances: raw.showZeroBalances === true,
     showArchived: raw.showArchived === true,
     sortBy,
     sortDir: oneOf(raw.sortDir, ["asc", "desc"] as const, d.sortDir),
@@ -160,6 +163,7 @@ export function pickAccountsView(s: AccountsViewPrefs): AccountsViewPrefs {
     bankFilter: s.bankFilter,
     balanceScope: s.balanceScope,
     onlySavings: s.onlySavings,
+    showZeroBalances: s.showZeroBalances,
     showArchived: s.showArchived,
     sortBy: s.sortBy,
     sortDir: s.sortDir,

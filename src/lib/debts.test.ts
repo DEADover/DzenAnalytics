@@ -37,6 +37,21 @@ function debt(p: {
 }
 
 describe("debtsByCounterparty", () => {
+  it("в капитале учитывает валюту выбранного счёта и пропускает его тёзку", () => {
+    const loan = debt({ amount: 800, payee: "Анна", dir: "lend" });
+    const repayment = debt({ amount: 600, payee: "Анна", dir: "back" });
+    const result = debtsByCounterparty(
+      [
+        { ...loan, incomeAccountId: "usd-debt", incomeAmount: 10, incomeCurrency: "USD" },
+        { ...repayment, outcomeAccountId: "usd-debt", outcomeAmount: 5, outcomeCurrency: "USD" },
+        { ...loan, id: "ignored", incomeAccountId: "unpicked-debt", incomeAmount: 200, incomeCurrency: "RUB" },
+      ],
+      DEBT,
+      { accountIds: new Set(["usd-debt"]), rates: { base: "RUB", rates: { USD: 90 } } }
+    );
+    expect(result).toMatchObject({ owedToYou: 450, owedByYou: 0, total: 450 });
+  });
+
   it("дал в долг — контрагент должен вам", () => {
     const r = debtsByCounterparty([debt({ amount: 5000, payee: "Ренат", dir: "lend" })], DEBT);
     expect(r.rows).toHaveLength(1);

@@ -121,6 +121,15 @@ export async function saveJSON<T>(key: string, value: T): Promise<void> {
   announceWrite(key);
 }
 
+/** Прочитать и обновить один ключ в одной транзакции. */
+export async function updateJSON<T>(key: string, update: (current: T | undefined) => T): Promise<void> {
+  const db = await getDB();
+  const tx = db.transaction("meta", "readwrite");
+  const write = tx.store.get(key).then((current: T | undefined) => tx.store.put(update(current), key));
+  await Promise.all([write, tx.done]);
+  announceWrite(key);
+}
+
 export async function loadJSON<T>(key: string): Promise<T | null> {
   const db = await getDB();
   return ((await db.get("meta", key)) as T) || null;

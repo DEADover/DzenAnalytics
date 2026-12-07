@@ -36,12 +36,30 @@ test("знакомство: само при первых данных, шаги 
   await expect(page.getByRole("dialog", { name: /Обучение/ })).toHaveCount(0);
 });
 
-test("знакомство из справки сразу уводит на главную", async ({ page }) => {
+test("знакомство из справки уводит на главную и проходит все шаги", async ({ page }) => {
   await connectZen(page, "/help");
   await page.getByRole("button", { name: "Обучение" }).click();
   await page.getByRole("dialog").filter({ hasText: "Центр обучения" }).getByRole("button", { name: /Знакомство с сервисом/ }).click();
-  await expect(page.getByRole("heading", { name: "Добро пожаловать в DzenAnalytics" })).toBeVisible();
+  const tour = page.getByRole("dialog", { name: /Обучение: Знакомство с сервисом/ });
+  await expect(tour.getByRole("heading", { name: "Добро пожаловать в DzenAnalytics" })).toBeVisible();
   await expect(page).toHaveURL(/\/$/);
+  await tour.getByRole("button", { name: "Начать" }).click();
+  await expect(tour.getByRole("heading", { name: "Основные разделы" })).toBeVisible();
+  for (const [heading, target] of [
+    ["Всё остальное — в «Ещё»", "more"],
+    ["Меню настраивается", "more-edit"],
+    ["Основное меню", "nav-editor"],
+    ["Синхронизация и аккаунты", "sync"],
+    ["Команды и поиск", "palette"],
+    ["Справка", "help"],
+  ]) {
+    await tour.getByRole("button", { name: "Далее" }).click();
+    await expect(tour.getByRole("heading", { name: heading })).toBeVisible();
+    await expect(page.locator(`[data-tour="${target}"]`)).toBeInViewport();
+  }
+  await tour.getByRole("button", { name: "Далее" }).click();
+  await tour.getByRole("button", { name: "Готово" }).click();
+  await expect(tour).toHaveCount(0);
 });
 
 test("центр обучения: глава «Главная, операции и фильтр» проходит до конца и отмечается", async ({ page }) => {
@@ -54,14 +72,18 @@ test("центр обучения: глава «Главная, операции
   const tour = page.getByRole("dialog", { name: /Обучение: Главная, операции и фильтр/ });
   await expect(tour.getByRole("heading", { name: "Главная" })).toBeVisible();
   await expect(page).toHaveURL(/\/$/);
-  // Сначала главная, потом «Операции» сверху вниз: фильтр, лента, её части.
-  for (let i = 0; i < 3; i++) await page.keyboard.press("ArrowRight");
+  for (const heading of ["Графики кликабельны", "Соберите главную под себя", "Общий фильтр"]) {
+    await tour.getByRole("button", { name: "Далее" }).click();
+    await expect(tour.getByRole("heading", { name: heading })).toBeVisible();
+  }
   await expect(tour.getByRole("heading", { name: "Общий фильтр" })).toBeVisible();
   await expect(page).toHaveURL(/\/transactions/);
   await page.keyboard.press("ArrowRight");
   await expect(tour.getByRole("heading", { name: "Лента операций" })).toBeVisible();
-  // Последний шаг — где фильтр спрятать: строка «Панель фильтров» в оформлении.
-  for (let i = 0; i < 4; i++) await page.keyboard.press("ArrowRight");
+  for (const heading of ["Новая операция", "Запланировано", "Карточка операции", "Фильтр можно спрятать"]) {
+    await tour.getByRole("button", { name: "Далее" }).click();
+    await expect(tour.getByRole("heading", { name: heading })).toBeVisible();
+  }
   await expect(tour.getByRole("heading", { name: "Фильтр можно спрятать" })).toBeVisible();
   await expect(page).toHaveURL(/tab=interface/);
   await expect(page.locator('[data-tour="filters-mode"]')).toBeVisible();

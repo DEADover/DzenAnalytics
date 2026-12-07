@@ -233,6 +233,9 @@ export const SYNCED_FIELDS: readonly SyncedField[] = [
   field(useDisplayStore, "display.filtersMode", (s) => s.filtersMode, (v, s) =>
     v === "button" || v === "page" ? s.setFiltersMode(v) : undefined
   ),
+  field(useDisplayStore, "display.showTagFilter", (s) => s.showTagFilter, (v, s) =>
+    isBool(v) ? s.setShowTagFilter(v) : undefined
+  ),
   field(useDisplayStore, "display.monthKind", (s) => s.monthKind, (v, s) =>
     v === "period" || v === "month" ? s.setMonthKind(v) : undefined
   ),

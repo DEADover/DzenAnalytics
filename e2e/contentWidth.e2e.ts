@@ -44,6 +44,27 @@ async function measure(page: Page) {
   });
 }
 
+test("карточки вкладки «Данные» выровнены по общим полям настроек", async ({ page }) => {
+  await connectZen(page, "/settings?tab=source");
+  const section = (name: string) => page.getByRole("region", { name, exact: true });
+  for (const [viewport, limit] of [[1440, 0], [1920, 0], [1920, LIMIT]]) {
+    await page.setViewportSize({ width: viewport, height: 900 });
+    await setContentWidth(page, limit);
+    const { mainLeft, mainRight } = await measure(page);
+    const source = await section("Источник данных").boundingBox();
+    const files = await section("Файлы и хранение").boundingBox();
+    const accounts = await section("Аккаунты и устройства").boundingBox();
+    const toolsCard = await section("Файлы и хранение").locator("..").boundingBox();
+    expect(source!.x).toBe(mainLeft);
+    expect(source!.x + source!.width).toBe(mainRight);
+    expect(toolsCard!.x).toBe(mainLeft);
+    expect(toolsCard!.x + toolsCard!.width).toBe(mainRight);
+    expect(files!.x).toBe(accounts!.x);
+    expect(files!.width).toBe(accounts!.width);
+    expect(accounts!.y).toBeGreaterThanOrEqual(files!.y + files!.height);
+  }
+});
+
 test("ширина сервиса: колонка по центру широкого экрана, подложка шапки во всю ширину", async ({ page }) => {
   await page.setViewportSize({ width: 2560, height: 1200 });
   await connectZen(page, "/transactions");

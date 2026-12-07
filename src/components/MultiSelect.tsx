@@ -12,7 +12,6 @@ import { useEscapeLayer } from "../lib/escapeStack";
 import { Checkbox } from "./Checkbox";
 import {
   Fragment,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -45,16 +44,20 @@ export function MultiSelect({
   nestedUnitForms,
   unitForms,
   searchPlaceholder,
+  menuDescription,
   archivedSet,
   groupOf,
   className,
   menuMinWidth,
   compactSummary,
+  allLabel,
   summaryMinWidth,
   noneSummary,
+  explicitSelection = false,
   namesInSummary,
   variant = "filter",
   id,
+  describedBy,
 }: {
   label: string;
   options: string[];
@@ -95,6 +98,7 @@ export function MultiSelect({
   unitForms?: [string, string, string];
   /** Override the search placeholder. */
   searchPlaceholder?: string;
+  menuDescription?: string;
   /** Options in this set are «archived» — rendered below an «Архивные»
    *  divider (the caller must place them last in `options`). */
   archivedSet?: Set<string>;
@@ -111,6 +115,8 @@ export function MultiSelect({
    *  total only matters once you're choosing from it — before that it's a
    *  number the eye has to skip over on every control in the row. */
   compactSummary?: boolean;
+  /** Как назвать все доступные варианты при отборе по области данных. */
+  allLabel?: string;
   /** Ширина, зарезервированная под текст состояния (CSS-длина, напр. "4.5rem").
    *  Нужна в плотных панелях, где кнопка не должна менять размер при выборе. */
   summaryMinWidth?: string;
@@ -121,6 +127,9 @@ export function MultiSelect({
    * обычное состояние со своим смыслом: у цели это «Сумма вручную».
    */
   noneSummary?: string;
+  /** Пустой выбор пропускает все операции, но галочки изначально сняты.
+   *  Выбор всех известных тегов всё равно исключает операции без тегов. */
+  explicitSelection?: boolean;
   /**
    * Показывать выбранное по именам, а не «2 из 12».
    *
@@ -136,12 +145,16 @@ export function MultiSelect({
   variant?: "filter" | "field";
   /** id кнопки — чтобы `<label htmlFor>` над полем формы указывал на неё. */
   id?: string;
+  describedBy?: string;
 }) {
   const btnRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   // Escape закрывает список — раньше с клавиатуры его было не убрать.
-  useEscapeLayer(open, () => setOpen(false));
+  useEscapeLayer(open, () => {
+    setOpen(false);
+    btnRef.current?.focus();
+  });
   const [query, setQuery] = useState("");
   /**
    * Раскрытые ветки — по умолчанию ни одной.
@@ -153,7 +166,7 @@ export function MultiSelect({
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const branches = useMemo(() => nestedBranches(options, nestedOf), [options, nestedOf]);
   // Search appears only for longer lists (currency etc. don't need it).
-  const showSearch = options.length > 8;
+  const showSearch = explicitSelection ? options.length > 0 : options.length > 8;
   const q = query.trim().toLowerCase();
   const text = (o: string) => labelOf?.(o) ?? o;
   // Ищем по ПОДПИСИ: у составного ключа в значении лежит ещё и имя счёта, и
@@ -169,9 +182,10 @@ export function MultiSelect({
     : visibleOptions(filteredOptions, branches, expanded);
 
   // Set semantics: empty = ALL, {FILTER_NONE} = NONE, else a subset.
-  const isAll = selected.size === 0;
+  const isAll = !explicitSelection && selected.size === 0;
   const isNone = selected.has(FILTER_NONE);
   const isChecked = (opt: string) => isAll || (!isNone && selected.has(opt));
+  const allChecked = isAll || ((explicitSelection || allLabel !== undefined) && options.length > 0 && options.every(isChecked));
 
   /** Текущий выбор как обычное множество — без соглашений «пусто = все». */
   const effective = () =>
@@ -181,7 +195,8 @@ export function MultiSelect({
    *  {FILTER_NONE} = ничего. */
   const commit = (eff: Set<string>) => {
     eff.delete(FILTER_NONE);
-    if (eff.size >= options.length) onChange(new Set()); // all → empty
+    if (explicitSelection) onChange(eff);
+    else if (eff.size >= options.length && options.every((key) => eff.has(key))) onChange(new Set()); // all → empty
     else if (eff.size === 0) onChange(new Set([FILTER_NONE])); // none
     else onChange(eff);
   };
@@ -333,10 +348,10 @@ export function MultiSelect({
 
   const summary = isNone
     ? noneSummary ?? "Ничего"
-    : isAll
+    : selected.size === 0 || (allLabel !== undefined && allChecked)
       ? compactSummary
-        ? "Все"
-        : `Все (${totalCount})`
+        ? allLabel ?? "Все"
+        : `${allLabel ?? "Все"} (${totalCount})`
       : namesInSummary
         ? [...selected].map(text).join(", ")
         : `${selectedCount} из ${totalCount}`;
@@ -358,7 +373,7 @@ export function MultiSelect({
       if (g !== null && (prev === null || (groupOf?.(prev) ?? null) !== g)) headers++;
     });
     const rows = Math.max(visible.length, 1) * 32 + headers * 32;
-    return Math.min(rows + 52 + (showSearch ? 40 : 0), MENU_MAX_H);
+    return Math.min(rows + 52 + (showSearch ? 40 : 0) + (menuDescription ? 24 : 0), MENU_MAX_H);
   };
 
   // The menu renders in a portal (position: fixed) so it floats above the
@@ -373,6 +388,7 @@ export function MultiSelect({
     maxHeight: number;
   };
   const [pos, setPos] = useState<MenuPos | null>(null);
+  const anchorPosition = useRef<{ left: number; top: number; scrollX: number; scrollY: number } | null>(null);
   const { mounted, closing, openKey } = usePresence(open);
   const MENU_W = menuMinWidth ?? 288;
 
@@ -381,6 +397,7 @@ export function MultiSelect({
     let next: MenuPos | null = null;
     if (open && el) {
       const r = el.getBoundingClientRect();
+      anchorPosition.current = { left: r.left, top: r.top, scrollX: window.scrollX, scrollY: window.scrollY };
       const width = Math.max(r.width, MENU_W);
       // Высоту прикидываем по СТРОКАМ НА ЭКРАНЕ: со свёрнутыми ветками список
       // короче, и резервировать под них место — значит открыть меню с пустым
@@ -424,7 +441,7 @@ export function MultiSelect({
     // Прикидка зависит от показанных строк, а их число — в зависимостях;
     // сам массив `visible` новый на каждой отрисовке и зациклил бы эффект.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, visible.length, showSearch, MENU_W]);
+  }, [open, visible.length, showSearch, MENU_W, selected]);
 
   /**
    * Подкрутить страницу, чтобы меню раскрылось ВНИЗ, под кнопкой.
@@ -435,7 +452,6 @@ export function MultiSelect({
    * чтобы кнопка не заехала под липкую шапку. Меню ещё закрыто, поэтому его
    * «закрыть при прокрутке» не срабатывает.
    */
-  const ownScrollUntil = useRef(0);
   const makeRoomBelow = () => {
     const el = btnRef.current;
     if (!el) return;
@@ -448,22 +464,21 @@ export function MultiSelect({
       0
     );
     const delta = Math.min(lack, r.top - headerBottom - 8);
-    if (delta > 0) {
-      ownScrollUntil.current = performance.now() + 300;
-      window.scrollBy({ top: delta, behavior: "instant" });
-    }
+    if (delta > 0) window.scrollBy({ top: delta, behavior: "instant" });
   };
 
-  useEffect(() => {
-    if (!open) return;
+  useLayoutEffect(() => {
+    const trigger = btnRef.current;
+    if (!open || !trigger) return;
     const onScroll = (e: Event) => {
-      // Событие прокрутки приходит кадром позже — это наша же подкрутка из
-      // `makeRoomBelow`, закрывать из-за неё меню нельзя.
-      if (performance.now() < ownScrollUntil.current) return;
       const t = e.target;
-      if (menuRef.current && t instanceof Node && menuRef.current.contains(t)) {
-        return;
-      }
+      if (t instanceof Node && menuRef.current?.contains(t)) return;
+      const anchor = anchorPosition.current;
+      const current = trigger.getBoundingClientRect();
+      // Прокрутка может сообщить о себе после открытия или обновления списка,
+      // когда меню уже привязано к новой позиции кнопки.
+      if (anchor && window.scrollX === anchor.scrollX && window.scrollY === anchor.scrollY &&
+        current.left === anchor.left && current.top === anchor.top) return;
       setOpen(false);
     };
     const onResize = () => setOpen(false);
@@ -481,6 +496,8 @@ export function MultiSelect({
         ref={btnRef}
         id={id}
         type="button"
+        aria-expanded={open}
+        aria-describedby={describedBy}
         onClick={() => {
           // Открываем — раскрываем ветки, в которых что-то уже отмечено:
           // спрятанный выбор ни увидеть, ни снять.
@@ -510,20 +527,19 @@ export function MultiSelect({
             {summary}
           </span>
         ) : (
-        <span className="truncate max-w-[180px] flex-1 text-left font-normal text-muted">
-          {label && <>{label}:{" "}</>}
-          {/* Ширина под самое длинное состояние: иначе кнопка прыгает, когда
-              «Все» сменяется на «2 из 12», и вся строка фильтров едет вбок. */}
-          <span
-            className={clsx(
-              "inline-block text-left font-medium",
-              highlighted ? "text-accent" : "text-text"
-            )}
-            style={summaryMinWidth ? { minWidth: summaryMinWidth } : undefined}
-          >
-            {summary}
+          <span className="truncate max-w-[180px] flex-1 text-left font-normal text-muted">
+            {label && <>{label}:{" "}</>}
+            <span
+              className={clsx(
+                "font-medium",
+                summaryMinWidth && "inline-block",
+                highlighted ? "text-accent" : "text-text"
+              )}
+              style={summaryMinWidth ? { minWidth: summaryMinWidth } : undefined}
+            >
+              {summary}
+            </span>
           </span>
-        </span>
         )}
         <ChevronDown
           className={clsx(
@@ -558,12 +574,18 @@ export function MultiSelect({
                   {pluralRu(totalCount, unitForms ?? ["вариант", "варианта", "вариантов"])}
                 </span>
                 <button
-                  onClick={() => onChange(isAll ? new Set([FILTER_NONE]) : new Set())}
+                  type="button"
+                  onClick={() => {
+                    if (explicitSelection) onChange(new Set(allChecked ? [] : options));
+                    else onChange(allChecked ? new Set([FILTER_NONE]) : new Set());
+                  }}
+                  disabled={explicitSelection && options.length === 0}
                   className="text-xs text-accent hover:underline"
                 >
-                  {isAll ? "Снять все" : "Выбрать все"}
+                  {allChecked ? "Снять все" : "Выбрать все"}
                 </button>
               </div>
+              {menuDescription && <p className="px-2 py-1 text-xs text-muted">{menuDescription}</p>}
               {showSearch && (
                 <SearchInput
                   variant="menu"
@@ -628,7 +650,7 @@ export function MultiSelect({
                           checked={isChecked(opt)}
                           onChange={() => toggle(opt)}
                           indeterminate={isPartial(opt)}
-                          label="Выбрать вариант"
+                          label={text(opt)}
                           className="shrink-0"
                         />
                         {renderIcon && (

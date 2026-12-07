@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { Camera, Check, LogIn, Pencil, Plus, Trash2, Users, X } from "lucide-react";
 import clsx from "clsx";
 import { profileLabel, renameProfile } from "../lib/profiles";
 import { createProfile, deleteProfile, switchProfile, useProfiles } from "../hooks/useProfiles";
 import { confirm } from "../store/useConfirmStore";
-import { SettingsSectionHeader } from "./SettingsSectionHeader";
+import { DataSettingsDisclosure } from "./DataSettingsDisclosure";
+import { pluralRu } from "../lib/plural";
 import { Tooltip } from "./Tooltip";
 import { ProfileAvatar } from "./ProfileAvatar";
 import { AvatarModal } from "./AvatarModal";
@@ -18,16 +19,9 @@ export function AccountsSettings() {
   const { profiles, activeId } = useProfiles();
   const [adding, setAdding] = useState("");
   const [editing, setEditing] = useState<{ id: string; name: string } | null>(null);
-  const boxRef = useRef<HTMLElement>(null);
   // Фото аккаунта — своим окном: загрузить, выбрать кадр, удалить.
   const [avatarFor, setAvatarFor] = useState<string | null>(null);
   const avatarProfile = profiles.find((p) => p.id === avatarFor) ?? null;
-
-  useEffect(() => {
-    if (window.location.hash === "#accounts") {
-      boxRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
-    }
-  }, []);
 
   async function remove(id: string) {
     const p = profiles.find((x) => x.id === id);
@@ -50,26 +44,21 @@ export function AccountsSettings() {
   }
 
   return (
-    <section id="accounts" data-tour="accounts" ref={boxRef} className="card-tray card-pad space-y-4 scroll-mt-24">
-      <SettingsSectionHeader icon={Users} title="Аккаунты" />
-      <p className="text-sm text-muted">
-        Несколько аккаунтов Дзен-мани на одном устройстве — например, личный и
-        рабочий. У каждого свои данные: операции, токен, правки, правила и
-        настройки хранятся отдельно и не смешиваются. Переключаться удобнее из
-        шапки — переключатель появляется, когда аккаунтов больше одного. Нажмите
-        на кружок слева, чтобы поставить, сменить или удалить фото: в шапке
-        аккаунт показан им.
-      </p>
+    <DataSettingsDisclosure
+      id="accounts"
+      tourId="accounts"
+      icon={Users}
+      title="Аккаунты"
+      status={`${profiles.length} ${pluralRu(profiles.length, ["аккаунт", "аккаунта", "аккаунтов"])}`}
+    >
+      <p className="text-xs text-muted">У каждого аккаунта свои операции и настройки на этом устройстве.</p>
 
-      <div className="divide-y divide-border/60 border border-border rounded-xl overflow-hidden">
+      <ul className="divide-y divide-border/70">
         {profiles.map((p) => {
           const current = p.id === activeId;
           const isEditing = editing?.id === p.id;
           return (
-            <div
-              key={p.id}
-              className={clsx("flex items-center gap-3 px-3 py-2.5", current && "bg-accent/5")}
-            >
+            <li key={p.id} className="flex items-center gap-3 py-2">
               <Tooltip content={p.avatar ? "Сменить фото" : "Поставить фото"}>
                 <button
                   type="button"
@@ -102,11 +91,12 @@ export function AccountsSettings() {
                 ) : (
                   <>
                     <div className="flex items-center gap-2 min-w-0">
-                      <span className="truncate font-medium">{profileLabel(p)}</span>
+                      <span className="truncate text-sm font-medium">{profileLabel(p)}</span>
                       {current && (
-                        // На телефоне текущий видно по подсветке строки и по тому, что
-                        // у него нет «Перейти», — пометка съедала имя.
-                        <span className="chip chip-sm shrink-0 text-accent max-sm:hidden">Текущий</span>
+                        <span className="inline-flex shrink-0 items-center gap-1 text-xs text-accent">
+                          <Check className="h-3.5 w-3.5" aria-hidden />
+                          <span className="max-sm:sr-only">Текущий</span>
+                        </span>
                       )}
                     </div>
                     <div className="text-xs text-muted truncate">
@@ -116,7 +106,7 @@ export function AccountsSettings() {
                           : "Дзен-мани подключён"
                         : current
                           ? "Дзен-мани не подключён"
-                          : "Логин появится после синхронизации в этом аккаунте"}
+                          : "Логин пока неизвестен"}
                     </div>
                   </>
                 )}
@@ -169,15 +159,15 @@ export function AccountsSettings() {
                   </>
                 )}
               </div>
-            </div>
+            </li>
           );
         })}
-      </div>
+      </ul>
 
       {avatarProfile && <AvatarModal profile={avatarProfile} onClose={() => setAvatarFor(null)} />}
 
       <form
-        className="flex items-center gap-2 max-sm:flex-wrap"
+        className="flex flex-wrap items-center gap-2 border-t border-border/70 pt-3"
         onSubmit={(e) => {
           e.preventDefault();
           createProfile(adding);
@@ -186,15 +176,15 @@ export function AccountsSettings() {
         <input
           value={adding}
           onChange={(e) => setAdding(e.target.value)}
-          placeholder="Название нового аккаунта, например «Работа»"
+          placeholder="Название нового аккаунта"
           className="input text-sm flex-1 min-w-0 max-w-sm max-sm:max-w-none max-sm:basis-full"
           aria-label="Название нового аккаунта"
         />
-        <button type="submit" className="btn-primary text-sm">
+        <button type="submit" className="btn-ghost text-sm">
           <Plus className="w-4 h-4" />
           Добавить и перейти
         </button>
       </form>
-    </section>
+    </DataSettingsDisclosure>
   );
 }

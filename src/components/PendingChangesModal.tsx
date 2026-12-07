@@ -42,10 +42,10 @@ import {
   type Counterparty,
   type LiveAccount,
 } from "../store/useZenmoneyStore";
-import { confirm } from "../store/useConfirmStore";
 import { toast } from "../store/useToastStore";
 import { snapshotPending } from "../lib/undoable";
-import { snapshotPromiseText } from "../lib/cloudSnapshots";
+import { sendPendingWithNotification } from "../hooks/useSyncCommands";
+import { editUndo } from "../lib/undoable";
 import { EditTransactionModal } from "./EditTransactionModal";
 import { CategoryDot } from "./CategoryDot";
 import { formatMoney, formatDate, displayPayee, monthTitle } from "../lib/format";
@@ -350,18 +350,14 @@ export function PendingChangesModal({ onClose }: { onClose: () => void }) {
       const diff: FieldDiff[] = [];
       if (patch.title !== undefined)
         diff.push({ label: "Название", from: was?.title ?? "—", to: patch.title });
-      // Вид счёта — это пара (type, savings), поэтому и в разборе правок он
-      // одной строкой: «Банковский счёт → Накопительный счёт» понятнее, чем
-      // два отдельных изменения, из которых по одному ничего не ясно.
-      if (patch.type !== undefined || patch.savings !== undefined)
+      if (patch.type !== undefined)
         diff.push({
           label: "Вид счёта",
-          from: was ? accountKindLabel(was.type, was.savings) : "—",
-          to: accountKindLabel(
-            patch.type ?? was?.type ?? "",
-            patch.savings ?? was?.savings
-          ),
+          from: was ? accountKindLabel(was.type) : "—",
+          to: accountKindLabel(patch.type),
         });
+      if (patch.savings !== undefined)
+        diff.push({ label: "Накопительный счёт", from: yesNo(was?.savings), to: yesNo(patch.savings) });
       if (patch.inBalance !== undefined)
         diff.push({ label: "В балансе", from: yesNo(was?.inBalance), to: yesNo(patch.inBalance) });
       if (patch.private !== undefined)
@@ -547,28 +543,14 @@ export function PendingChangesModal({ onClose }: { onClose: () => void }) {
     counterpartyItems.length +
     plannedItems.length;
 
-  /** Отправка прямо отсюда: пользователь уже просмотрел список и решил — гонять
-   *  его обратно в настройки за кнопкой незачем. */
-  async function pushAll() {
-    // Фразу про копию облака берём из реальной политики снимков: обещать её
-    // при политике «никогда» — врать пользователю.
-    const snapshotText = await snapshotPromiseText(
-      useZenmoneyStore.getState().snapshotPolicy
-    );
-    const ok = await confirm({
-      title: `Отправить ${total} ${pluralRu(total, ["изменение", "изменения", "изменений"])} в Дзен-мани?`,
-      message:
-        snapshotText +
-          "Проверим конфликты. Неподдерживаемые правки будут пропущены — их список появится в журнале синхронизаций.",
-      confirmLabel: "Отправить",
-    });
-    if (!ok) return;
-    await useZenmoneyStore
-      .getState()
-      .pushPendingEdits()
-      .catch(() => {
-        /* ошибка видна в журнале и в статусе синхронизации */
-      });
+  const orphanIds = byId.size ? Object.keys(edits).filter((id) => !byId.has(id)) : [];
+
+  async function clearOrphans() {
+    const undo = editUndo(orphanIds);
+    await useEditsStore.getState().clearMany(orphanIds);
+    await refresh();
+    onClose();
+    toast(`Убрано зависших правок: ${orphanIds.length}`, { undo });
   }
 
   // Без вопроса: все неотправленные изменения — правки, черновики, удаления,
@@ -610,7 +592,7 @@ export function PendingChangesModal({ onClose }: { onClose: () => void }) {
         <ModalHeader
           icon={CloudOff}
           title="Изменения ждут отправки в Дзен-мани"
-          subtitle={total > 0 ? `Всего изменений: ${total}` : "Всё отправлено"}
+          subtitle={total + orphanIds.length > 0 ? `Всего изменений: ${total + orphanIds.length}` : "Всё отправлено"}
           actions={
             total > 0 ? (
               <>
@@ -623,7 +605,7 @@ export function PendingChangesModal({ onClose }: { onClose: () => void }) {
                 </button>
                 {token && (
                   <button
-                    onClick={pushAll}
+                    onClick={() => void sendPendingWithNotification(total, true)}
                     disabled={pushing}
                     className="btn-primary text-xs whitespace-nowrap"
                   >
@@ -637,7 +619,13 @@ export function PendingChangesModal({ onClose }: { onClose: () => void }) {
         />
 
         <ModalBody scroll>
-          {total === 0 ? (
+          {orphanIds.length > 0 && (
+            <div className="flex items-center justify-between gap-3 py-2 text-sm">
+              <span>Зависшие правки ({orphanIds.length}). Исходные операции отсутствуют в данных.</span>
+              <button type="button" className="btn-ghost text-expense" onClick={clearOrphans}>Убрать зависшие правки</button>
+            </div>
+          )}
+          {total === 0 && !orphanIds.length ? (
             <SectionEmpty variant="inline">
               Нет неотправленных изменений — всё отправлено в Дзен-мани.
             </SectionEmpty>

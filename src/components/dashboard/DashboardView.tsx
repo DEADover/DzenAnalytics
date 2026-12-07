@@ -528,7 +528,17 @@ export function DashboardView() {
             </>
           );
         }
-        return <CapitalBlock series={m.netWorthSeries} base={m.base} today={todayIso} accounts={m.accounts} current={m.netWorth} />;
+        return (
+          <CapitalBlock
+            series={m.netWorthSeries}
+            base={m.base}
+            today={todayIso}
+            accounts={m.accounts}
+            current={m.netWorth}
+            debts={m.capitalDebts}
+            accountScope={m.capitalAccountScope}
+          />
+        );
 
       case "monthOverMonth":
         return (
@@ -858,6 +868,12 @@ export function DashboardView() {
     return [...packed, { type: "gap" as const, span: 3, before: null }];
   }, [visible, editing]);
 
+  // По выбранному счёту может быть известен остаток даже без операций.
+  const showSelectedCapital = m.capitalAccountScope === "selected" && m.accounts.length > 0;
+  const shownCells = scope.filteredOut
+    ? cells.filter((cell) => showSelectedCapital && cell.type !== "gap" && cell.placement.kind === "capital")
+    : cells;
+
   /**
    * Номер ряда для каждой ячейки раскладки.
    *
@@ -947,13 +963,13 @@ export function DashboardView() {
       )}
       <LayoutToolbar layout={layout} />
 
-      {scope.filteredOut ? (
+      {scope.filteredOut && (
         <SectionEmpty icon={Filter} title="Под фильтры не попала ни одна операция" />
-      ) : visible.length === 0 ? (
-        <EmptyDashboard />
-      ) : (
+      )}
+      {!scope.filteredOut && visible.length === 0 && <EmptyDashboard />}
+      {shownCells.length > 0 && (scope.filteredOut || visible.length > 0) && (
         <section data-tour="widgets" className="grid grid-cols-1 lg:grid-cols-3 gap-5 3xl:gap-6">
-          {cells.map((cell, ci) => {
+          {shownCells.map((cell, ci) => {
             if (cell.type === "gap") {
               // В ряду дырок бывает две: перенос на новый ряд и отступ слева от
               // виджета. Ключ по одному лишь соседу их бы склеил — подсвечивались

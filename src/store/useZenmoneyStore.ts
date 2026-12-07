@@ -6,6 +6,7 @@
 
 import { localToday } from "../lib/period";
 import { create } from "zustand";
+import { toast } from "./useToastStore";
 import { pluralRu } from "../lib/plural";
 import { changedFields, sameEntry, unchangedSince } from "../lib/pushQueue";
 import { zenExclusive } from "../lib/zenLock";
@@ -257,6 +258,8 @@ export interface LiveAccount {
   title: string;
   /** Current balance in the account's native currency. */
   balance: number;
+  /** Остаток не пришёл из API: числовой ноль служит запасным значением. */
+  balanceUnknown?: boolean;
   /** ISO short code of the account's native currency. */
   currency: string;
   /** Account type from Zenmoney (ccard / debit / cash / loan / deposit / …). */
@@ -423,6 +426,7 @@ async function readLiveAccounts(): Promise<LiveAccount[] | null> {
     id: a.id,
     title: a.title,
     balance: a.balance || 0,
+    ...(!Number.isFinite(a.balance) ? { balanceUnknown: true } : {}),
     currency: instrumentsById.get(a.instrument)?.shortTitle || "RUB",
     type: a.type,
     archive: a.archive,
@@ -939,9 +943,7 @@ async function finishSync(a: {
         return;
       }
       if (gate.action === "drop") return;
-      void get().pushPendingEdits().catch(() => {
-        /* logged + surfaced inside pushPendingEdits */
-      });
+      void pushInBackground();
     };
     queueMicrotask(firePush);
   }
@@ -1358,9 +1360,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
     if (mode === "auto") {
       const s = get();
       if (s.token && s.pushStatus !== "syncing" && hasPendingPush()) {
-        void get().pushPendingEdits().catch(() => {
-          /* surfaced via pushError + sync log */
-        });
+        void pushInBackground();
       }
     }
   },
@@ -2185,9 +2185,25 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       await get().sync();
       return true;
     } catch {
-      // sync() already wrote the failure to the log + set error state;
-      // we just need to swallow here so the poller doesn't crash.
+      notifyBackgroundFailure(s.pullFailure, get().pullFailure);
       return false;
     }
   },
 }));
+
+
+/** Повтор той же фоновой ошибки остаётся в журнале. */
+function notifyBackgroundFailure(previous: SyncFailure | null, current: SyncFailure | null) {
+  if (!current) return;
+  if (previous?.streak && previous.stage === current.stage && previous.status === current.status && previous.message === current.message) return;
+  toast(friendlyFailure(current), { tone: "err" });
+}
+
+export async function pushInBackground() {
+  const zen = useZenmoneyStore.getState();
+  try {
+    await zen.pushPendingEdits();
+  } catch {
+    notifyBackgroundFailure(zen.pushFailure, useZenmoneyStore.getState().pushFailure);
+  }
+}

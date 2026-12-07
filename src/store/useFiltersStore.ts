@@ -4,12 +4,13 @@ import { useDisplayStore } from "./useDisplayStore";
 import type { Transaction } from "../types";
 import { currentPeriod, periodRange, quarterRange, shiftPeriod, toIsoDate } from "../lib/period";
 import { payeeSearchText } from "../lib/format";
-import { categoryFilter, categoryKeysOf } from "../lib/operationTags";
+import { categoryFilter, categoryKeysOf, DEFAULT_TAG_MODE, tagsOf, type TagMode } from "../lib/operationTags";
 import { NO_CATEGORY } from "../lib/zenmoneyMap";
 import { debtSelection, matchesDebtSelection } from "../lib/debtFilter";
 import { MEMBER_SHARED } from "../lib/zenUsers";
 import { useReportPeriodStore } from "./useReportPeriodStore";
 import { parseTextQuery, txQueryFields } from "../lib/textQuery";
+import { emptyFilterValues, type FilterValues } from "./filterSnapshot";
 
 /** Текущий отчётный месяц по действующему первому дню — не календарный. */
 const currentYM = () => currentPeriod(useReportPeriodStore.getState().monthStartDay);
@@ -72,10 +73,14 @@ export function isWindowPreset(p: DatePreset): boolean {
   return WINDOW_DAYS[p] !== undefined;
 }
 
+export function normalizeWindowShift(preset: DatePreset, shift = 0): number {
+  return isWindowPreset(preset) && Number.isInteger(shift) ? Math.min(0, shift) : 0;
+}
+
 /** Множественные фильтры — те, что живут набором значений. */
 export type SetFilter = "accounts" | "categories" | "currencies" | "users";
 
-interface FiltersState {
+interface FiltersState extends FilterValues {
   preset: DatePreset;
   /**
    * Сдвиг скользящего окна стрелками, в окнах: 0 — последние N дней, −1 —
@@ -86,43 +91,8 @@ interface FiltersState {
   from: string | null;
   to: string | null;
   monthYM: string | null;
-  accounts: Set<string>;
-  categories: Set<string>;
-  currencies: Set<string>;
-  /**
-   * Чьи операции показывать на общем аккаунте (#92).
-   *
-   * Значения — номера участников строками плюс `MEMBER_SHARED` для операций на
-   * общих счетах. Привязка идёт по `role` СЧЁТА, а не по «кто завёл»: в
-   * Дзен-мани такого поля нет вовсе (см. `lib/zenUsers`).
-   *
-   * Пусто = все, как у остальных множественных фильтров. На личном аккаунте
-   * человек этого фильтра не увидит: выбирать не из кого.
-   */
-  users: Set<string>;
-  search: string;
-  excludeTransfers: boolean;
-  // «Дополнительно» filters — all default to a no-op (null / empty / false).
-  minAmount: number | null;
-  maxAmount: number | null;
-  /**
-   * Какие типы операций оставить: `income` | `expense` | `transfer` | `refund`.
-   * Пусто — все.
-   *
-   * `expense` включает И возвраты: возврат гасит трату, и во всём сервисе это
-   * одна величина. `refund` — отдельный, более узкий выбор: показать одни
-   * возвраты. Выбранные вместе, они дают то же, что «Расходы» сами по себе.
-   */
-  types: Set<string>;
-  onlyUncategorized: boolean;
-  hideZero: boolean;
-  onlyWithComment: boolean;
-  /** Только операции без комментария. Взаимоисключается с `onlyWithComment`:
-   *  включение одного выключает другое. */
-  onlyWithoutComment: boolean;
-  /** Только «новые» — то, что приехало из банка и чего пользователь ещё не
-   *  открывал (`viewed: false` в Дзен-мани). У операций из CSV признака нет. */
-  onlyNew: boolean;
+  /** Позволяет локальному периоду применить повторно выбранный сохранённый диапазон. */
+  periodRevision: number;
 
   setPreset: (p: DatePreset) => void;
   /**
@@ -138,6 +108,7 @@ interface FiltersState {
     from: string | null;
     to: string | null;
     monthYM: string | null;
+    windowShift?: number;
   }) => void;
   setRange: (from: string | null, to: string | null) => void;
   /**
@@ -157,6 +128,7 @@ interface FiltersState {
   /** Replace a multi-select set outright (used by «Выбрать все» / «Снять все»
    *  and the smart toggle that knows the full option list). */
   setSet: (kind: SetFilter, values: Set<string>) => void;
+  setTagFilter: (tags: Set<string>, mode: TagMode) => void;
   resetSet: (kind: SetFilter) => void;
   setSearch: (s: string) => void;
   setExcludeTransfers: (v: boolean) => void;
@@ -190,21 +162,8 @@ const initial = {
   from: null,
   to: null,
   monthYM: currentPeriod(1) as string | null,
-  accounts: new Set<string>(),
-  categories: new Set<string>(),
-  currencies: new Set<string>(),
-  users: new Set<string>(),
-  search: "",
-  // Off by default — transfers are shown unless the user opts to hide them.
-  excludeTransfers: false,
-  minAmount: null as number | null,
-  maxAmount: null as number | null,
-  types: new Set<string>(),
-  onlyUncategorized: false,
-  hideZero: false,
-  onlyWithComment: false,
-  onlyWithoutComment: false,
-  onlyNew: false,
+  ...emptyFilterValues(),
+  periodRevision: 0,
 };
 
 export const useFiltersStore = create<FiltersState>((set, get) => ({
@@ -214,7 +173,12 @@ export const useFiltersStore = create<FiltersState>((set, get) => ({
   // прошлого фильтра, хотя данные считались уже по пресету.
   setPreset: (preset) =>
     set(preset === "custom" ? { preset, windowShift: 0 } : { preset, from: null, to: null, windowShift: 0 }),
-  setPeriod: ({ preset, from, to, monthYM }) => set({ preset, from, to, monthYM, windowShift: 0 }),
+  setPeriod: ({ preset, from, to, monthYM, windowShift = 0 }) =>
+    set((s) => ({
+      preset, from, to, monthYM,
+      windowShift: normalizeWindowShift(preset, windowShift),
+      periodRevision: s.periodRevision + 1,
+    })),
   setRange: (from, to) => set({ from, to, preset: "custom", windowShift: 0 }),
   // Выбранный вид месяца запоминается в настройках: это привычка человека, а
   // не часть периода. Запись на диск фильтру не важна — если она не удалась
@@ -279,6 +243,8 @@ export const useFiltersStore = create<FiltersState>((set, get) => ({
     }),
   setSet: (kind, values) =>
     set(() => ({ [kind]: new Set(values) }) as Pick<FiltersState, typeof kind>),
+  setTagFilter: (tags, mode) =>
+    set({ tags: new Set(tags), tagFilterMode: tags.size ? mode : null }),
   resetSet: (kind) =>
     set(() => ({ [kind]: new Set<string>() }) as Pick<FiltersState, typeof kind>),
   setSearch: (search) => set({ search }),
@@ -319,9 +285,11 @@ export const useFiltersStore = create<FiltersState>((set, get) => ({
     set({ monthYM: currentPeriod(nextDay) });
   },
   reset: () =>
-    set(() => ({
+    set((s) => ({
       ...initial,
+      ...emptyFilterValues(),
       monthYM: currentYM(),
+      periodRevision: s.periodRevision + 1,
     })),
 }));
 
@@ -408,6 +376,7 @@ export function isNarrowed(
     | "accounts"
     | "categories"
     | "currencies"
+    | "tags"
     | "users"
     | "types"
     | "search"
@@ -423,6 +392,7 @@ export function isNarrowed(
     f.accounts.size > 0 ||
     f.categories.size > 0 ||
     f.currencies.size > 0 ||
+    f.tags.size > 0 ||
     f.users.size > 0 ||
     f.types.size > 0 ||
     f.search.trim().length > 0 ||
@@ -477,6 +447,7 @@ export function applyFilters(
           txs.flatMap((t) => (t.category ? categoryKeysOf(t) : []))
         )
       : null;
+  const tagMode = state.tagFilterMode ?? DEFAULT_TAG_MODE;
   return txs.filter((t) => {
     // «Без переводов» прячет только настоящие переводы между своими счетами.
     // Долговые операции тоже kind=transfer, но это не перевод — оставляем их.
@@ -510,6 +481,7 @@ export function applyFilters(
     }
     if (state.currencies.size && (state.currencies.has(FILTER_NONE) || !state.currencies.has(t.currency)))
       return false;
+    if (state.tags.size && !tagsOf(t, tagMode).some((tag) => state.tags.has(tag))) return false;
     // Чьи операции. Операция на общем счёте не принадлежит никому — у неё
     // свой пункт «Общие»; операции из CSV пометки не имеют вовсе и попадают
     // туда же, других сведений о них нет.

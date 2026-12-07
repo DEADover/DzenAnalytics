@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { useZenUsers } from "../hooks/useZenUsers";
 import { CounterpartyNoteButton, CounterpartyNoteEditor } from "../components/CounterpartyNote";
 import { useDisplayStore } from "../store/useDisplayStore";
@@ -31,6 +31,7 @@ import {
   Eye,
   EyeOff,
   PiggyBank,
+  CirclePlus,
   Layers,
   SlidersHorizontal,
   ArrowUpDown,
@@ -61,11 +62,11 @@ import {
 } from "../lib/debts";
 import { useDataStore } from "../store/useDataStore";
 import {
-  useFiltersStore,
   applyFilters,
   presetToRange,
   FILTER_NONE,
 } from "../store/useFiltersStore";
+import { useFiltersWithAvailableAccounts } from "../hooks/useFiltersWithAvailableAccounts";
 import { useReportPeriodStore } from "../store/useReportPeriodStore";
 import { useDrillStore } from "../store/useDrillStore";
 import { useCalibrationStore } from "../store/useCalibrationStore";
@@ -334,6 +335,33 @@ function AccountMarks({
   );
 }
 
+function AccountChartButton({
+  onGo,
+  chartId,
+  iconOnly = false,
+}: {
+  onGo: () => void;
+  chartId: string;
+  iconOnly?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      className={iconOnly ? "btn-icon shrink-0" : "btn-ghost text-xs"}
+      aria-controls={chartId}
+      aria-label="К графику"
+      title={iconOnly ? "К графику" : undefined}
+      onClick={(event) => {
+        event.stopPropagation();
+        onGo();
+      }}
+    >
+      <LineChartIcon className={iconOnly ? "w-4 h-4" : "w-3.5 h-3.5"} aria-hidden />
+      {!iconOnly && "К графику"}
+    </button>
+  );
+}
+
 /** Пункт меню с галочкой — независимый признак, меню остаётся открытым. */
 function CheckItem({
   checked,
@@ -351,7 +379,7 @@ function CheckItem({
       <Checkbox
         checked={checked}
         onChange={onChange}
-        label="Включить признак"
+        label={label}
         className="shrink-0"
       />
       <Icon className="w-3.5 h-3.5 text-muted shrink-0" />
@@ -468,38 +496,18 @@ export function AccountsPage() {
   const transactions = useDataStore((s) => s.transactions);
   const base = useDataStore((s) => s.rates.base);
   const rates = useDataStore((s) => s.rates);
-  const filters = useFiltersStore();
+  const filters = useFiltersWithAvailableAccounts();
   const monthStartDay = useReportPeriodStore((s) => s.monthStartDay);
 
   /** Справочник счетов: подписи тёзок и старые ссылки по названию. */
   const dir = useAccountDirectory();
   /** Выбранный счёт — его ключ (`lib/accountKey`). */
   const [selectedAccount, setSelectedAccount] = useState<string | null>(null);
-  /**
-   * Выбор счёта в списке перестраивает график вкладки — «Изменение по счёту»
-   * на «Движении», остаток этого счёта на «Капитале», — а графики стоят НИЖЕ
-   * списка: без прокрутки клик ничего видимого не делал. Поэтому после выбора
-   * подъезжаем к графику, если он не виден целиком.
-   */
   const flowChartRef = useRef<HTMLDivElement>(null);
   const capitalChartRef = useRef<HTMLDivElement>(null);
-  const scrollTarget = useRef<HTMLDivElement | null>(null);
-  const selectAccount = (next: string | null) => {
-    setSelectedAccount(next);
-    scrollTarget.current =
-      next === null ? null : tab === "flow" ? flowChartRef.current : capitalChartRef.current;
+  const toggleAccountSelection = (account: string) => {
+    setSelectedAccount((current) => current === account ? null : account);
   };
-  useEffect(() => {
-    const el = scrollTarget.current;
-    scrollTarget.current = null;
-    if (!el) return;
-    const headerH =
-      parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--app-header-h")) || 0;
-    const r = el.getBoundingClientRect();
-    if (r.top >= headerH && r.bottom <= window.innerHeight) return;
-    const smooth = !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    el.scrollIntoView({ block: "start", behavior: smooth ? "smooth" : "auto" });
-  }, [selectedAccount]);
   // Настройки показа живут в сторе и переживают уход на другую страницу —
   // раньше они были `useState` и обнулялись при каждом возврате сюда.
   const prefs = useAccountsViewStore();
@@ -511,6 +519,13 @@ export function AccountsPage() {
   }, [prefsLoaded, hydratePrefs]);
 
   const tab = prefs.tab;
+  const chartId = tab === "flow" ? "accounts-flow-chart" : "accounts-capital-chart";
+  const goToAccountChart = (account: string) => {
+    setSelectedAccount(account);
+    const chart = (tab === "flow" ? flowChartRef : capitalChartRef).current;
+    chart?.focus({ preventScroll: true });
+    chart?.scrollIntoView({ block: "start" });
+  };
   const setTab = (next: typeof tab) => void patchPrefs({ tab: next });
   const view = prefs.chartView;
   const setView = (next: typeof view) => void patchPrefs({ chartView: next });
@@ -569,6 +584,11 @@ export function AccountsPage() {
     if (!id) return;
     const live = (liveAccounts || []).find((a) => a.id === id);
     if (live) setEditingAccount(live);
+  };
+  const editSelectedAccount = (account: AccountRow) => {
+    if (!account.id) return;
+    setSelectedAccount(account.account);
+    openAccountEditor(account.id);
   };
 
   useEffect(() => {
@@ -760,6 +780,7 @@ export function AccountsPage() {
     // Тёзки (два «Т-Банка» в разных банках) — разные строки: сводятся
     // только счета с одним ключом, то есть долги по валютам.
     const merged = mergeLiveByKey(liveList, accountKeyOf, toBase);
+    const unknownBalanceKeys = new Set(liveList.filter((a) => a.balanceUnknown).map(accountKeyOf));
     // На «Капитале» список строится по ВСЕЙ истории: остаток на счёте не
     // зависит от того, какие операции сейчас отобраны, и счёт не должен
     // пропадать из перечня только потому, что в выбранном периоде по нему не
@@ -812,6 +833,9 @@ export function AccountsPage() {
         expense: tx?.expense ?? 0,
         count: tx?.count ?? 0,
         balanceBase: m ? m.base : null,
+        // Родной остаток может быть ненулевым, даже если его пересчёт дал 0.
+        // У счёта из CSV нет ни родного, ни пересчитанного остатка.
+        knownZeroBalance: !unknownBalanceKeys.has(key) && (m?.native?.balance ?? m?.base) === 0,
         // Родная сумма только у строки из одной валюты: у сведённых из разных
         // «родной» суммы не существует, и скобка с ней была бы враньём.
         nativeBalance: m?.native ? m.native.balance : null,
@@ -948,7 +972,7 @@ export function AccountsPage() {
             // тексте таблиц.
             { key: "count", label: "Операции", type: "count", width: "7.75rem" },
           ]),
-      { key: hideActions ? "analytics" : "actions", label: hideActions ? "В аналитике" : "Действия", type: "actions", width: "7.5rem", resizable: false },
+      { key: hideActions ? "analytics" : "actions", label: hideActions ? "В аналитике" : "Действия", type: "actions", width: hideActions ? "7.5rem" : "9rem", resizable: false },
     ],
     [capitalView, hasForeignCurrency, showOwner, showStatus, hideActions]
   );
@@ -961,10 +985,12 @@ export function AccountsPage() {
   // иначе непонятно, почему список короче ожидаемого.
   const effectiveScope = balanceScope;
   const effectiveSavings = onlySavings;
+  const showZeroBalances = capitalView && prefs.showZeroBalances;
   const effectiveHideArchived = !showArchived;
   const flagsActive =
     (effectiveScope === "all" ? 0 : 1) +
     (effectiveSavings ? 1 : 0) +
+    (showZeroBalances ? 1 : 0) +
     (showArchived ? 1 : 0);
   /** Заданы ли фильтры списка: тип, банк, признаки (группировка — вид, не фильтр). */
   const listFiltersActive = typeFilter.size > 0 || bankFilter.size > 0 || flagsActive > 0;
@@ -980,6 +1006,7 @@ export function AccountsPage() {
       bankFilter: [],
       balanceScope: "all",
       onlySavings: false,
+      showZeroBalances: false,
       showArchived: !accountRows.some((r) => !r.archive),
     });
 
@@ -999,7 +1026,6 @@ export function AccountsPage() {
           <div>
             «Доля» — процент от суммы положительных остатков. У долгов доли нет.
           </div>
-          <div>Клик по строке выбирает счёт для графика на вкладке «Движение».</div>
         </>
       ) : (
         <>
@@ -1012,17 +1038,16 @@ export function AccountsPage() {
             Счета без операций за период в списке не показаны — их остатки
             смотрите на «Капитале».
           </div>
-          <div>Клик по строке оставляет на графике только этот счёт.</div>
         </>
       )}
+      <div>Один клик выбирает счёт для графика. Кнопка «К графику» прокручивает к нему.</div>
       <div>Кнопка со списком показывает операции счёта.</div>
       {/* Ни карандаша, ни пометок «Вне баланса» в CSV нет: править нечего и
           признак взять неоткуда — обещать их там нельзя. */}
       {hasRealBalances && (
         <>
           <div>
-            Карандаш открывает редактор счёта — в таблице ещё и двойной клик по
-            строке.
+            Карандаш и двойной клик открывают редактор счёта.
           </div>
           <div>
             Счета вне баланса всегда есть в списке, с пометкой. В совокупный
@@ -1034,8 +1059,8 @@ export function AccountsPage() {
     </div>
   );
 
-  const visibleRows = useMemo(() => {
-    const rows = accountRows.filter((r) => {
+  const { visibleRows, hasHiddenZeroBalances } = useMemo(() => {
+    const matchingRows = accountRows.filter((r) => {
       if (effectiveHideArchived && r.archive) return false;
       if (effectiveScope === "in" && r.offBalance) return false;
       if (effectiveScope === "out" && !r.offBalance) return false;
@@ -1044,13 +1069,17 @@ export function AccountsPage() {
       if (!passesFilter(bankFilter, r.bank ?? NO_BANK)) return false;
       return true;
     });
+    const rows = capitalView && !showZeroBalances
+      ? matchingRows.filter((r) => !r.knownZeroBalance)
+      : matchingRows;
+    const hasHiddenZeroBalances = rows.length < matchingRows.length;
     // Архивные всегда внизу — при любой сортировке. Закрытый счёт не должен
     // всплывать над рабочим только потому, что его название начинается на «А».
     const byArchive = (x: AccountRow, y: AccountRow) =>
       x.archive === y.archive ? 0 : x.archive ? 1 : -1;
     const headline = (r: AccountRow) => r.balanceBase ?? r.delta;
     const sign = sortDir === "asc" ? 1 : -1;
-    return [...rows].sort((x, y) => {
+    rows.sort((x, y) => {
       const arch = byArchive(x, y);
       if (arch !== 0) return arch;
       let cmp: number;
@@ -1105,11 +1134,13 @@ export function AccountsPage() {
       if (cmp === 0) return x.displayTitle.localeCompare(y.displayTitle, "ru");
       return cmp * sign;
     });
+    return { visibleRows: rows, hasHiddenZeroBalances };
   }, [
     accountRows,
     effectiveHideArchived,
     effectiveScope,
     effectiveSavings,
+    showZeroBalances,
     typeFilter,
     bankFilter,
     sortBy,
@@ -1324,8 +1355,14 @@ export function AccountsPage() {
     return !!universe && [...allChartKeys].some((k) => !universe.has(k));
   }, [allChartKeys, valuation]);
   const chartWithOff = prefs.chartOffBalance && hasOffBalanceExtra;
-  /** Какие счета видят график и его меню: «Все» или все вместе с внебалансовыми. */
-  const chartUniverse = chartWithOff ? allChartKeys : valuation?.universe;
+  const chartBalanceScope = chartWithOff ? allChartKeys : valuation?.universe;
+  const chartUniverse = useMemo(() => {
+    if (sliceExcludedAccounts.size === 0) return chartBalanceScope;
+    const accounts = chartBalanceScope ?? new Set(accountsAll.map((a) => a.account));
+    const included = new Set([...accounts].filter((key) => !sliceExcludedAccounts.has(key)));
+    return included.size === accounts.size ? chartBalanceScope : included;
+  }, [accountsAll, chartBalanceScope, sliceExcludedAccounts]);
+  const chartRestrictedBySlice = chartUniverse !== chartBalanceScope;
   /**
    * Выбор счетов графика без счетов вне баланса. Раньше меню их предлагало,
    * и снятая галочка у одного счёта сохраняла «все пункты, кроме него» —
@@ -1334,13 +1371,16 @@ export function AccountsPage() {
    * «Учитывать внебалансовые» — все счета.
    */
   const chartPicked = useMemo(() => {
-    const universe = chartUniverse;
-    if (!universe || chartAccounts.has(FILTER_NONE)) return chartAccounts;
-    const out = new Set(
-      [...chartAccounts].filter((k) => universe.has(parseDebtKey(k)?.account ?? k))
+    if (chartAccounts.has(FILTER_NONE) || chartAccounts.size === 0) return chartAccounts;
+    const picked = [...chartAccounts].filter(
+      (key) => !chartBalanceScope || chartBalanceScope.has(parseDebtKey(key)?.account ?? key)
     );
-    return out.size === chartAccounts.size ? chartAccounts : out;
-  }, [chartAccounts, chartUniverse]);
+    const included = picked.filter((key) => !sliceExcludedAccounts.has(parseDebtKey(key)?.account ?? key));
+    // У разреза свой временный отбор. Пустое пересечение — «ничего»,
+    // а сохранённый выбор вернётся, когда счёт снова войдёт в аналитику.
+    if (picked.length && included.length === 0) return new Set([FILTER_NONE]);
+    return included.length === chartAccounts.size ? chartAccounts : new Set(included);
+  }, [chartAccounts, chartBalanceScope, sliceExcludedAccounts]);
   const chartAccountOptions = useMemo(() => {
     // Порядок — как в глобальном фильтре: по виду счёта, архивные внизу. Иначе
     // `MultiSelect` рисует заголовок группы столько раз, сколько раз она
@@ -1390,18 +1430,29 @@ export function AccountsPage() {
    */
   const capitalPick = capitalView && selectedAccount ? selectedAccount : null;
   const chartView = capitalPick ? "stacked" : view;
+  const chartPickExcluded = capitalPick !== null && sliceExcludedAccounts.has(capitalPick);
+  const chartAllExcluded = !capitalPick && chartRestrictedBySlice && chartUniverse?.size === 0;
   const chartOnly = useMemo<string[] | null>(() => {
-    if (capitalPick) return [capitalPick];
-    // С внебалансовыми и без выбора — все счета явным списком: без списка
-    // график берёт только счета «в балансе».
-    if (chartPicked.size === 0) return chartWithOff ? [...allChartKeys] : null;
+    if (capitalPick) return chartPickExcluded ? [] : [capitalPick];
     if (chartPicked.has(FILTER_NONE)) return [];
-    return [...chartPicked];
-  }, [chartPicked, capitalPick, chartWithOff, allChartKeys]);
-  /** Все счета вместе с внебалансовыми — это не выбор, а «все», подпись как у «Все». */
-  const chartAllWithOff = chartWithOff && !capitalPick && chartPicked.size === 0;
-  const chartFiltered = chartOnly !== null && chartOnly.length > 0 && !chartAllWithOff;
+    if (chartPicked.size > 0) return [...chartPicked];
+    // Если состав изменился, ограничиваем обе кривые счётами из графика.
+    return (chartWithOff || chartRestrictedBySlice) && chartUniverse ? [...chartUniverse] : null;
+  }, [capitalPick, chartPickExcluded, chartPicked, chartWithOff, chartRestrictedBySlice, chartUniverse]);
+  const chartFiltered = chartOnly !== null && chartOnly.length > 0 && chartPicked.size > 0;
   const chartNothingPicked = chartOnly !== null && chartOnly.length === 0;
+  const chartScopeDescription = !capitalPick && chartRestrictedBySlice;
+  const chartDescriptionId = chartNothingPicked || chartScopeDescription
+    ? "accounts-capital-chart-description"
+    : undefined;
+  const chartSelectionExcluded = chartPicked.has(FILTER_NONE) && !chartAccounts.has(FILTER_NONE);
+  const chartEmptyMessage = chartPickExcluded
+    ? "Счёт исключён из аналитики. Верните его в таблице счетов."
+    : chartAllExcluded
+      ? "Все счета для графика исключены из аналитики. Верните хотя бы один в таблице."
+      : chartSelectionExcluded
+        ? "Выбранные счета исключены из аналитики."
+        : "Не выбрано ни одного счёта.";
 
   /**
    * Выбранные контрагенты долговых счетов: счёт → имена.
@@ -1422,8 +1473,9 @@ export function AccountsPage() {
   }, [chartOnly]);
 
   const stackedAll = useMemo(
-    () =>
-      stackedBalanceByAccount(
+    () => chartNothingPicked
+      ? { series: [], accounts: [] }
+      : stackedBalanceByAccount(
         transactions,
         // Девять слоёв плюс «Прочие» — ровно столько цветов в палитре, так что
         // повторов не будет. Счетов меньше — слоёв меньше.
@@ -1434,7 +1486,7 @@ export function AccountsPage() {
         chartDebtSplit,
         hasRealBalances ? valuation : null
       ),
-    [transactions, hasRealBalances, valuation, unsyncedIds, chartOnly, chartDebtSplit]
+    [transactions, hasRealBalances, valuation, unsyncedIds, chartOnly, chartDebtSplit, chartNothingPicked]
   );
   const stacked = useMemo(
     // Прореживание — см. `thinBalances`: за годы ежедневных точек тысячи.
@@ -1450,7 +1502,7 @@ export function AccountsPage() {
    * балансе». Карточки над графиком считают все счета — это капитал.
    */
   const netChartAccounts = useMemo<string[] | undefined>(() => {
-    if (!chartOnly || chartOnly.length === 0) return undefined;
+    if (!chartOnly) return undefined;
     const set = new Set<string>();
     for (const key of chartOnly) set.add(parseDebtKey(key)?.account ?? key);
     return [...set];
@@ -1479,10 +1531,15 @@ export function AccountsPage() {
     return "custom";
   }, [chartPicked, savingsPresets]);
   const netChartAll = useNetWorthSeries(transactions, netChartAccounts);
-  const netChart = useMemo(
-    () => (chartNothingPicked ? [] : thinBalances(clip(netChartAll), CHART_MAX_POINTS)),
-    [netChartAll, clip, chartNothingPicked]
-  );
+  const netChart = useMemo(() => {
+    if (chartNothingPicked) return [];
+    // В CSV нет известных остатков. Для разреза складываем те же потоки
+    // счетов, что и в стопке, включая их стороны внутренних переводов.
+    const points = !valuation && chartRestrictedBySlice
+      ? stackedAll.series.map(({ date, total }) => ({ date, net: total }))
+      : netChartAll;
+    return thinBalances(clip(points), CHART_MAX_POINTS);
+  }, [netChartAll, clip, chartNothingPicked, valuation, chartRestrictedBySlice, stackedAll.series]);
 
   /**
    * Сравнение двух точек «Совокупного баланса»: протянули мышью по графику —
@@ -2160,150 +2217,170 @@ export function AccountsPage() {
           Стоит сразу под итогами, выше графиков (решение 17.09.2026): за
           остатками на счета и приходят, а графики — уже разбор истории. */}
       <div className="card-tray card-pad">
-        <div className="flex items-center gap-2 flex-wrap mb-3">
-          {/* Два показателя строки набраны одинаково: жирная подпись — значение
-              обычным. Так строка читается парами «что : сколько», а не гонкой
-              за самым заметным числом. Ширина не резервируется: при мелком
-              кегле запас под трёхзначный счётчик читался бы дырой. */}
-          <div className="text-sm flex items-center gap-1.5 mr-1">
-            <Wallet className="w-4 h-4 shrink-0" />
-            <span className="font-semibold">Счета:</span>
-            {/* «11 из 29» — части одного числа, поэтому одним стилем.
-                «из N» появляется, только когда фильтр часть счетов прячет. */}
-            <span className="tabular-nums">
-              {visibleRows.length}
-              {visibleRows.length !== totalAccounts && <> из {totalAccounts}</>}
-            </span>
-          </div>
-          {/* Итог по видимому списку. Показываем всегда, когда есть что
-              складывать: при включённых фильтрах это ответ на «сколько всего
-              на накопительных», а без них — просто сумма всех счетов. */}
-          {visibleRows.length > 0 && (
-            <span
-              className="text-sm tabular-nums shrink-0 mr-1"
-              title={
-                (capitalView
-                  ? hasRealBalances
-                    ? "Сумма остатков по счетам из списка"
-                    : "Сумма накопленного по счетам из списка"
-                  : "Сумма изменений за период по счетам из списка") +
-                (hiddenCount > 0
-                  ? hiddenCount === dormantCount
-                    ? `. Не показано ещё ${hiddenCount} — ${dormantReason}`
-                    : dormantCount > 0
-                      ? `. Не показано ещё ${hiddenCount}: ${dormantCount} ${dormantReason}, остальные скрыты фильтрами`
-                      : `. Не показано ещё ${hiddenCount} — скрыты фильтрами`
-                  : "")
-              }
-            >
-              <span className="font-semibold">
-                {capitalView
-                  ? hasRealBalances
-                    ? "Общий остаток"
-                    : "Всего накоплено"
-                  : "Общее изменение"}
-                :
-              </span>{" "}
-              {formatMoney(visibleTotal, base)}
-            </span>
-          )}
-          <MultiSelect
-            label="Тип"
-            options={typeOptions}
-            selected={typeFilter}
-            onChange={setTypeFilter}
-            unitForms={["тип", "типа", "типов"]}
-            menuMinWidth={220}
-            compactSummary
-            summaryMinWidth="3.6rem"
-          />
-          {hasBanks && (
-            <MultiSelect
-              label="Банк"
-              options={bankOptions}
-              selected={bankFilter}
-              onChange={setBankFilter}
-              unitForms={["банк", "банка", "банков"]}
-              menuMinWidth={240}
-              compactSummary
-              summaryMinWidth="4.6rem"
-            />
-          )}
-          <DropdownMenu
-              label="Признаки"
-              icon={SlidersHorizontal}
-              active={flagsActive > 0}
-              badge={flagsActive || undefined}
-              reserveBadge
-              title="Фильтр по признакам счёта"
-            >
-              {() => (
-                <>
-                  <CheckItem
-                    checked={effectiveScope === "in"}
-                    onChange={() => toggleBalanceScope("in")}
-                    icon={Scale}
-                    label="Только в балансе"
-                  />
-                  <CheckItem
-                    checked={effectiveScope === "out"}
-                    onChange={() => toggleBalanceScope("out")}
-                    icon={EyeOff}
-                    label="Только вне баланса"
-                  />
-                  <CheckItem
-                    checked={effectiveSavings}
-                    onChange={() => void patchPrefs({ onlySavings: !onlySavings })}
-                    icon={PiggyBank}
-                    label="Только накопительные"
-                  />
-                  <CheckItem
-                    checked={showArchived}
-                    onChange={() => void patchPrefs({ showArchived: !showArchived })}
-                    icon={Archive}
-                    label="Показать архивные"
-                  />
-                </>
+        <div role="group" aria-label="Управление списком счетов" className="mb-3 space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex min-w-0 flex-[1_1_15rem] flex-wrap items-center gap-x-3 gap-y-1">
+              <div className="flex items-center gap-1.5 whitespace-nowrap text-sm">
+                <Wallet className="w-4 h-4 shrink-0" />
+                <span className="font-semibold">Счета:</span>
+                {/* «11 из 29» — части одного числа, поэтому одним стилем.
+                    «из N» появляется, только когда фильтр часть счетов прячет. */}
+                <span className="tabular-nums">
+                  {visibleRows.length}
+                  {visibleRows.length !== totalAccounts && <> из {totalAccounts}</>}
+                </span>
+              </div>
+              {/* Итог по видимому списку. Показываем всегда, когда есть что
+                  складывать: при включённых фильтрах это ответ на «сколько всего
+                  на накопительных», а без них — просто сумма всех счетов. */}
+              {visibleRows.length > 0 && (
+                <span
+                  className="whitespace-nowrap text-sm tabular-nums"
+                  title={
+                    (capitalView
+                      ? hasRealBalances
+                        ? "Сумма остатков по счетам из списка"
+                        : "Сумма накопленного по счетам из списка"
+                      : "Сумма изменений за период по счетам из списка") +
+                    (hiddenCount > 0
+                      ? hiddenCount === dormantCount
+                        ? `. Не показано ещё ${hiddenCount} — ${dormantReason}`
+                        : dormantCount > 0
+                          ? `. Не показано ещё ${hiddenCount}: ${dormantCount} ${dormantReason}, остальные скрыты фильтрами`
+                          : `. Не показано ещё ${hiddenCount} — скрыты фильтрами`
+                      : "")
+                  }
+                >
+                  <span className="font-semibold">
+                    {capitalView
+                      ? hasRealBalances
+                        ? "Общий остаток"
+                        : "Всего накоплено"
+                      : "Общее изменение"}
+                    :
+                  </span>{" "}
+                  {formatMoney(visibleTotal, base)}
+                </span>
               )}
-            </DropdownMenu>
-          <DropdownMenu
-            label={groupBy === "none" ? "Группировка" : GROUP_LABEL[groupBy]}
-            icon={Layers}
-            active={groupBy !== "none"}
-            minWidth="10.5rem"
-            title="Группировка списка счетов"
-          >
-            {(close) =>
-              GROUP_OPTIONS.filter((o) => o.value !== "bank" || hasBanks).map((o) => (
-                <RadioItem
-                  key={o.value}
-                  checked={groupBy === o.value}
-                  onSelect={() => {
-                    void patchPrefs({ groupBy: o.value });
-                    close();
-                  }}
-                  label={o.label}
-                />
-              ))
-            }
-          </DropdownMenu>
-          {/* Сортировка живёт в шапке таблицы. У карточек шапки нет — там и
-              только там нужно отдельное меню. */}
-          {accountsView === "cards" && (
+            </div>
+            <div className="ms-auto flex shrink-0 items-center gap-2">
+              <Segmented
+                size="sm"
+                label="Вид списка счетов"
+                value={accountsView}
+                onChange={(next) =>
+                  void patchPrefs(
+                    next === "table"
+                      ? {
+                          listView: "table",
+                          // В таблице колонки «Банк» нет: заголовки не подсветятся, и
+                          // порядок будет выглядеть случайным. Возвращаемся к сумме.
+                          ...(sortBy === "bank"
+                            ? { sortBy: "balance" as const, sortDir: DEFAULT_DIR.balance }
+                            : {}),
+                        }
+                      : {
+                          listView: "cards",
+                          // «Поступления», «Опер.» и прочие колонки в карточках выбрать
+                          // нечем, поэтому меню сортировки показывало бы порядок,
+                          // которого в нём нет. Возвращаемся к сумме — она есть на
+                          // каждой карточке.
+                          ...(CARD_SORT_OPTIONS.some((o) => o.value === sortBy)
+                            ? {}
+                            : { sortBy: "balance" as const, sortDir: DEFAULT_DIR.balance }),
+                        }
+                  )
+                }
+                options={[
+                  { value: "table", label: "Таблица", icon: TableIcon },
+                  { value: "cards", label: "Карточки", icon: LayoutGrid },
+                ]}
+              />
+              <InfoPopover label="Как читать список счетов">{listHint}</InfoPopover>
+            </div>
+          </div>
+          <div role="group" aria-label="Фильтры и сортировка счетов" className="flex min-h-10 flex-wrap items-center gap-3">
+            <MultiSelect
+              label="Тип"
+              options={typeOptions}
+              selected={typeFilter}
+              onChange={setTypeFilter}
+              unitForms={["тип", "типа", "типов"]}
+              menuMinWidth={220}
+              compactSummary
+              summaryMinWidth="3.6rem"
+            />
+            {hasBanks && (
+              <MultiSelect
+                label="Банк"
+                options={bankOptions}
+                selected={bankFilter}
+                onChange={setBankFilter}
+                unitForms={["банк", "банка", "банков"]}
+                menuMinWidth={240}
+                compactSummary
+                summaryMinWidth="4.6rem"
+              />
+            )}
             <DropdownMenu
-              label={CARD_SORT_LABEL[sortBy] ?? "Сортировка"}
-              icon={ArrowUpDown}
-              active={sortBy !== "balance"}
-              minWidth="9.5rem"
-              title="Порядок счетов"
+                label="Признаки"
+                icon={SlidersHorizontal}
+                active={flagsActive > 0}
+                badge={flagsActive || undefined}
+                reserveBadge
+                title="Фильтр по признакам счёта"
+              >
+                {() => (
+                  <>
+                    <CheckItem
+                      checked={effectiveScope === "in"}
+                      onChange={() => toggleBalanceScope("in")}
+                      icon={Scale}
+                      label="Только в балансе"
+                    />
+                    <CheckItem
+                      checked={effectiveScope === "out"}
+                      onChange={() => toggleBalanceScope("out")}
+                      icon={EyeOff}
+                      label="Только вне баланса"
+                    />
+                    <CheckItem
+                      checked={effectiveSavings}
+                      onChange={() => void patchPrefs({ onlySavings: !onlySavings })}
+                      icon={PiggyBank}
+                      label="Только накопительные"
+                    />
+                    {capitalView && (
+                      <CheckItem
+                        checked={showZeroBalances}
+                        onChange={() => void patchPrefs({ showZeroBalances: !showZeroBalances })}
+                        icon={CirclePlus}
+                        label="Показать с нулевым остатком"
+                      />
+                    )}
+                    <CheckItem
+                      checked={showArchived}
+                      onChange={() => void patchPrefs({ showArchived: !showArchived })}
+                      icon={Archive}
+                      label="Показать архивные"
+                    />
+                  </>
+                )}
+              </DropdownMenu>
+            <DropdownMenu
+              label={groupBy === "none" ? "Группировка" : GROUP_LABEL[groupBy]}
+              icon={Layers}
+              active={groupBy !== "none"}
+              minWidth="10.5rem"
+              title="Группировка списка счетов"
             >
               {(close) =>
-                CARD_SORT_OPTIONS.filter((o) => o.value !== "bank" || hasBanks).map((o) => (
+                GROUP_OPTIONS.filter((o) => o.value !== "bank" || hasBanks).map((o) => (
                   <RadioItem
                     key={o.value}
-                    checked={sortBy === o.value}
+                    checked={groupBy === o.value}
                     onSelect={() => {
-                      pickSort(o.value);
+                      void patchPrefs({ groupBy: o.value });
                       close();
                     }}
                     label={o.label}
@@ -2311,60 +2388,57 @@ export function AccountsPage() {
                 ))
               }
             </DropdownMenu>
-          )}
-          {/* Сброс фильтров списка — тот же значок, что у общего фильтра. */}
-          <FilterResetButton
-            onReset={resetListFilters}
-            disabled={!listFiltersActive}
-            label="Сбросить фильтры списка счетов"
-            hint={listFiltersActive ? "Сбросить тип, банк и признаки" : "Фильтры списка не заданы"}
-          />
-          <Segmented
-            size="sm"
-            label="Вид списка счетов"
-            value={accountsView}
-            onChange={(next) =>
-              void patchPrefs(
-                next === "table"
-                  ? {
-                      listView: "table",
-                      // В таблице колонки «Банк» нет: заголовки не подсветятся, и
-                      // порядок будет выглядеть случайным. Возвращаемся к сумме.
-                      ...(sortBy === "bank"
-                        ? { sortBy: "balance" as const, sortDir: DEFAULT_DIR.balance }
-                        : {}),
-                    }
-                  : {
-                      listView: "cards",
-                      // «Поступления», «Опер.» и прочие колонки в карточках выбрать
-                      // нечем, поэтому меню сортировки показывало бы порядок,
-                      // которого в нём нет. Возвращаемся к сумме — она есть на
-                      // каждой карточке.
-                      ...(CARD_SORT_OPTIONS.some((o) => o.value === sortBy)
-                        ? {}
-                        : { sortBy: "balance" as const, sortDir: DEFAULT_DIR.balance }),
-                    }
-              )
-            }
-            className="ml-auto"
-            options={[
-              { value: "table", label: "Таблица", icon: TableIcon },
-              { value: "cards", label: "Карточки", icon: LayoutGrid },
-            ]}
-          />
-          <InfoPopover label="Как читать список счетов">{listHint}</InfoPopover>
+            {/* Сортировка живёт в шапке таблицы. У карточек шапки нет — там и
+                только там нужно отдельное меню. */}
+            {accountsView === "cards" && (
+              <DropdownMenu
+                label={CARD_SORT_LABEL[sortBy] ?? "Сортировка"}
+                icon={ArrowUpDown}
+                active={sortBy !== "balance"}
+                minWidth="9.5rem"
+                title="Порядок счетов"
+              >
+                {(close) =>
+                  CARD_SORT_OPTIONS.filter((o) => o.value !== "bank" || hasBanks).map((o) => (
+                    <RadioItem
+                      key={o.value}
+                      checked={sortBy === o.value}
+                      onSelect={() => {
+                        pickSort(o.value);
+                        close();
+                      }}
+                      label={o.label}
+                    />
+                  ))
+                }
+              </DropdownMenu>
+            )}
+            {/* Сброс фильтров списка — тот же значок, что у общего фильтра. */}
+            <FilterResetButton
+              onReset={resetListFilters}
+              disabled={!listFiltersActive}
+              label="Сбросить фильтры списка счетов"
+              hint={listFiltersActive ? "Сбросить тип, банк и признаки" : "Фильтры списка не заданы"}
+            />
+          </div>
         </div>
 
         {visibleRows.length === 0 ? (
           <SectionEmpty
             variant="inline"
             action={
-              <button onClick={resetListFilters} className="btn-ghost text-sm">
-                Сбросить фильтры
-              </button>
+              hasHiddenZeroBalances ? (
+                <button onClick={() => void patchPrefs({ showZeroBalances: true })} className="btn-ghost text-sm">
+                  Показать с нулевым остатком
+                </button>
+              ) : (
+                <button onClick={resetListFilters} className="btn-ghost text-sm">
+                  Сбросить фильтры
+                </button>
+              )
             }
           >
-            Ни один счёт не подошёл под фильтр.
+            {hasHiddenZeroBalances ? "У счетов в списке нулевой остаток." : "Ни один счёт не подошёл под фильтр."}
           </SectionEmpty>
         ) : accountsView === "cards" ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -2410,6 +2484,13 @@ export function AccountsPage() {
               const a = item.row;
               const isSel = selectedAccount === a.account;
               const hasReal = a.balanceBase !== null;
+              const selection = {
+                "aria-pressed": isSel,
+                onClick: (event: MouseEvent<HTMLButtonElement>) => {
+                  if (event.detail <= 1) toggleAccountSelection(a.account);
+                },
+                onDoubleClick: () => editSelectedAccount(a),
+              };
               // На «Движении» крупное число карточки — изменение за период, а
               // не остаток: иначе оно отвечало бы на вопрос соседней вкладки.
               const headline = capitalView ? (hasReal ? a.balanceBase! : a.delta) : a.delta;
@@ -2429,6 +2510,7 @@ export function AccountsPage() {
                   key={a.account}
                   {...tableRowMenu<HTMLDivElement>([
                     { label: "Список операций", icon: List, run: () => openAccount(a.account) },
+                    { label: "К графику", icon: LineChartIcon, run: () => goToAccountChart(a.account) },
                     ...(hasReal ? [{ label: "Изменить счёт", icon: Pencil, run: () => openAccountEditor(a.id) }] : []),
                   ])}
                   className={`p-4 rounded-lg border transition-colors ${
@@ -2439,7 +2521,7 @@ export function AccountsPage() {
                 >
                   <div className="flex items-start justify-between mb-2 gap-2">
                     <button
-                      onClick={() => selectAccount(isSel ? null : a.account)}
+                      {...selection}
                       className="flex items-center gap-2 min-w-0 text-left flex-1"
                       title={a.displayTitle}
                     >
@@ -2492,7 +2574,7 @@ export function AccountsPage() {
                     </div>
                   </div>
                   <button
-                    onClick={() => selectAccount(isSel ? null : a.account)}
+                    {...selection}
                     className="block text-left w-full"
                   >
                     <div className="caps-label">
@@ -2556,13 +2638,16 @@ export function AccountsPage() {
                       )}
                     </div>
                   </button>
-                  <button
-                    onClick={() => openAccount(a.account)}
-                    className="btn-ghost text-xs w-full"
-                  >
-                    <List className="w-3.5 h-3.5" />
-                    Операции
-                  </button>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      onClick={() => openAccount(a.account)}
+                      className="btn-ghost text-xs"
+                    >
+                      <List className="w-3.5 h-3.5" />
+                      Операции
+                    </button>
+                    <AccountChartButton chartId={chartId} onGo={() => goToAccountChart(a.account)} />
+                  </div>
                 </div>
               );
             })}
@@ -2581,7 +2666,7 @@ export function AccountsPage() {
                 // На узком экране — колонки вкладки без «Типа» плюс 9rem под
                 // название: иначе названию оставалось 16 пикселей.
                 ["--acc-narrow-min" as string]: `calc(${
-                  (capitalView ? (hasForeignCurrency ? 29 : 23.25) : 40.75) + 9
+                  (capitalView ? (hasForeignCurrency ? 29 : 23.25) : 40.75) + 9 + (hideActions ? 0 : 1.5)
                 }rem * var(--tbl-scale, 1))`,
                 // Минимум под НАБОР столбцов этой вкладки: на «Капитале» их
                 // пять, и ширина от восьми растянула бы таблицу пустотой.
@@ -2595,7 +2680,7 @@ export function AccountsPage() {
                       : 670
                     : hasForeignCurrency
                       ? 1212
-                      : 1122) + (showOwner ? 152 : 0) + (showStatus ? 168 : 0),
+                      : 1122) + (showOwner ? 152 : 0) + (showStatus ? 168 : 0) + (hideActions ? 0 : 24),
               }}
             >
               <colgroup>
@@ -2742,13 +2827,19 @@ export function AccountsPage() {
                     <tr
                       {...tableRowMenu<HTMLTableRowElement>([
                         { label: "Список операций", icon: List, run: () => openAccount(a.account) },
+                        { label: "К графику", icon: LineChartIcon, run: () => goToAccountChart(a.account) },
                         { label: sliceExcludedAccounts.has(a.account) ? "Вернуть счёт в аналитику" : "Исключить счёт из аналитики",
                           icon: sliceExcludedAccounts.has(a.account) ? Eye : EyeOff, run: () => void toggleSliceAccount(a.account) },
                         ...(hasReal ? [{ label: "Изменить счёт", icon: Pencil, run: () => openAccountEditor(a.id) }] : []),
                         ...(debt ? [{ label: debtsOpen ? "Свернуть контрагентов" : "Показать контрагентов", icon: debtsOpen ? ChevronUp : ChevronDown, run: () => toggleDebts(a.account) }] : []),
                       ])}
-                      onClick={() => selectAccount(isSel ? null : a.account)}
-                      onDoubleClick={() => openAccountEditor(a.id)}
+                      onClick={(event) => {
+                        if (event.detail <= 1) toggleAccountSelection(a.account);
+                      }}
+                      onDoubleClick={(event) => {
+                        if (event.target instanceof Element && event.target.closest("button, a")) return;
+                        editSelectedAccount(a);
+                      }}
                       className={`align-middle cursor-pointer group ${
                         isSel ? "bg-accent/10" : "hover:bg-panel2/50"
                       } ${a.archive ? "opacity-60" : ""}`}
@@ -2877,6 +2968,9 @@ export function AccountsPage() {
                           >
                             <List className="w-4 h-4" />
                           </button>}
+                          {!hideActions && (
+                            <AccountChartButton iconOnly chartId={chartId} onGo={() => goToAccountChart(a.account)} />
+                          )}
                           {/* Исключение счёта из сводной аналитики — та же
                               галочка «В аналитике», что у категорий, и правит
                               она активный разрез (#14). */}
@@ -2886,6 +2980,7 @@ export function AccountsPage() {
                               void toggleSliceAccount(a.account);
                             }}
                             aria-pressed={sliceExcludedAccounts.has(a.account)}
+                            aria-controls={capitalView ? chartId : undefined}
                             className={clsx(
                               "btn-icon",
                               sliceExcludedAccounts.has(a.account) &&
@@ -3114,7 +3209,7 @@ export function AccountsPage() {
                       key={r.account.id}
                       actionLabel={isSel ? "Снять выделение счёта" : "Выбрать счёт"}
                       actionIcon={isSel ? X : Check}
-                      onActivate={() => selectAccount(isSel ? null : key)}
+                      onActivate={() => toggleAccountSelection(key)}
                       className={`cursor-pointer group ${
                         isSel ? "bg-accent/10" : "hover:bg-panel2/50"
                       }`}
@@ -3131,6 +3226,7 @@ export function AccountsPage() {
                           <span className="truncate group-hover:text-accent">
                             {dir.label(key)}
                           </span>
+                          <AccountChartButton iconOnly chartId={chartId} onGo={() => goToAccountChart(key)} />
                         </div>
                       </td>
                       <td className={cellClass("number")}>
@@ -3194,6 +3290,11 @@ export function AccountsPage() {
 
       <div
         ref={capitalChartRef}
+        id="accounts-capital-chart"
+        role="region"
+        aria-label="График остатков по счетам"
+        aria-describedby={chartDescriptionId}
+        tabIndex={-1}
         className={tab === "capital" ? "card-tray card-pad" : "hidden"}
         style={{ scrollMarginTop: "calc(var(--app-header-h, 64px) + 12px)" }}
       >
@@ -3211,48 +3312,35 @@ export function AccountsPage() {
                   : "Накоплено по счетам"
                 : "Совокупный баланс"
           }
-          subtitle={
+          subtitle={chartNothingPicked ? undefined : (
             <>
-              {chartNothingPicked ? (
-                // Ни одного счёта не отмечено — рисовать нечего, и рассказывать
-                // про слои и период тут значило бы описывать пустое место.
-                "Счета для показа не выбраны"
-              ) : (
-                <>
-                  {chartView === "stacked"
-                    ? capitalPick
-                      ? "Выбран в списке счетов"
-                      : chartFiltered
-                        ? // При фильтре «Итого» — сумма выбранных счетов, а не
-                          // совокупный баланс. Промолчать об этом нельзя: рядом
-                          // стоит показатель «Совокупный баланс» с другим числом.
-                          "Только выбранные счета · «Итого» — их сумма"
-                        : hasRealBalances
-                          ? "Каждый счёт своим слоем"
-                          : "Накопление с нуля, без начальных остатков"
-                    : "Активы минус долги на каждый день"}
-                  {/* Про ОТРЕЗОК, а не про способ счёта: остатки всегда из всей
-                      истории, период лишь выбирает показанный кусок. */}
-                  {viewWindow ? " · Выбранный период" : " · Вся история"}
-                  {/* Без «Прочих» подпись молчит: слои строятся по операциям, и
-                      счёт вообще без движения в стопку не попадает — сказать
-                      тут «все счета» значило бы соврать. */}
-                  {chartView === "stacked" &&
-                    !capitalPick &&
-                    (chartFiltered
-                      ? ` · ${chartOnly!.length} из ${chartAccountOptions.length}` +
-                        (stackHasOther ? `, крупнейшие ${stackTopCount} — слоями, остальные — в «Прочие»` : "")
-                      : stackHasOther
-                        ? ` · ${stackTopCount} ${pluralRu(stackTopCount, [
-                            "крупнейший счёт",
-                            "крупнейших счёта",
-                            "крупнейших счетов",
-                          ])}, остальные — в «Прочие»`
-                        : "")}
-                </>
+              {chartView === "stacked"
+                ? capitalPick
+                  ? "Выбран в списке счетов"
+                  : chartFiltered
+                    ? "Только выбранные счета · «Итого» — их сумма"
+                    : hasRealBalances
+                      ? "Каждый счёт своим слоем"
+                      : "Накопление с нуля, без начальных остатков"
+                : "Активы минус долги на каждый день"}
+              {viewWindow ? " · Выбранный период" : " · Вся история"}
+              {chartScopeDescription && (
+                <> · <span id={chartDescriptionId}>Без счетов, исключённых из аналитики</span></>
               )}
+              {chartView === "stacked" &&
+                !capitalPick &&
+                (chartFiltered
+                  ? ` · ${chartOnly!.length} из ${chartAccountOptions.length}` +
+                    (stackHasOther ? `, крупнейшие ${stackTopCount} — слоями, остальные — в «Прочие»` : "")
+                  : stackHasOther
+                    ? ` · ${stackTopCount} ${pluralRu(stackTopCount, [
+                        "крупнейший счёт",
+                        "крупнейших счёта",
+                        "крупнейших счетов",
+                      ])}, остальные — в «Прочие»`
+                    : "")}
             </>
-          }
+          )}
           right={
             <>
               {/* Выбор счетов — у обоих видов (#111): линия «Совокупно» с 1.9.9
@@ -3260,7 +3348,7 @@ export function AccountsPage() {
                   такая же честная кривая, как сумма всех. Без Дзен-мани
                   остатков по счетам нет — тогда выбор только у стопки. */}
               {capitalPick && (
-                <button onClick={() => selectAccount(null)} className="btn-ghost text-xs shrink-0">
+                <button onClick={() => setSelectedAccount(null)} className="btn-ghost text-xs shrink-0">
                   Все счета
                 </button>
               )}
@@ -3270,7 +3358,7 @@ export function AccountsPage() {
                 value={chartView}
                 // Выбор другого вида — выход из показа одного счёта.
                 onChange={(next) => {
-                  if (capitalPick) selectAccount(null);
+                  if (capitalPick) setSelectedAccount(null);
                   setView(next);
                 }}
                 className="shrink-0"
@@ -3389,13 +3477,16 @@ export function AccountsPage() {
         <div className="h-96">
           {chartNothingPicked ? (
             <div className="h-full flex flex-col items-center justify-center gap-3 text-sm text-muted">
-              <div>Не выбрано ни одного счёта.</div>
-              <button
-                onClick={() => setChartAccounts(new Set())}
-                className="btn-ghost text-xs"
-              >
-                Показать все
-              </button>
+              <p id={chartDescriptionId}>{chartEmptyMessage}</p>
+              {!chartPickExcluded && !chartAllExcluded && (
+                <button
+                  type="button"
+                  onClick={() => setChartAccounts(new Set())}
+                  className="btn-ghost text-xs"
+                >
+                  Показать все
+                </button>
+              )}
             </div>
           ) : chartView === "stacked" ? (
             <ChartContainer>
@@ -3729,6 +3820,10 @@ export function AccountsPage() {
       {/* Отступ прокрутки — на высоту шапки: иначе график подъезжал под неё. */}
       <div
         ref={flowChartRef}
+        id="accounts-flow-chart"
+        role="region"
+        aria-label="График движения по счетам"
+        tabIndex={-1}
         className={tab === "flow" ? "card-tray card-pad" : "hidden"}
         style={{ scrollMarginTop: "calc(var(--app-header-h, 64px) + 12px)" }}
       >

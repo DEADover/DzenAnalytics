@@ -735,11 +735,13 @@ export function buildStreamData(
 
 // ============= Mirror graph: доходы вверх, расходы вниз =============
 
-/** Слой «зеркального» графика — категория дохода или расхода. */
+/** Слой «Зеркала» — операции категории либо одной подкатегории. */
 export interface MirrorLayer {
   /** Ключ ряда в точках: `i0…` — доходы, `e0…` — расходы. */
   key: string;
   name: string;
+  category: string;
+  subcategory?: string;
   side: "income" | "expense";
   total: number;
 }
@@ -753,67 +755,35 @@ export interface MirrorPoint {
   [key: string]: number | string;
 }
 
+interface MirrorSeries {
+  total: number;
+  amounts: Map<number, number>;
+}
+
 /**
- * Доходы и расходы по категориям одним графиком: доходы стопкой вверх от оси,
- * расходы — вниз (в точках отрицательными числами), месяцы подряд без дыр.
- *
- * Крупнейшая категория — первая в стопке, ближе всего к оси; мелкие
- * собираются в «Прочие». Возврат уменьшает расход своей категории, но не
- * переводит её в плюс: месяц, где вернули больше, чем потратили, — ноль, а не
- * слой над осью среди доходов. Переводы не участвуют.
+ * Доходы стопкой вверх от оси, расходы — вниз. Операции самой категории
+ * и её подкатегорий идут отдельными слоями. Возвраты учитываются по тем же
+ * правилам, что в дереве категорий, отдельно в каждом отрезке графика.
  */
 export function buildMirrorData(
   txs: Transaction[],
   opts: { topIncome?: number; topExpense?: number; monthStartDay?: number; buckets?: ChartBuckets } = {}
 ): { data: MirrorPoint[]; layers: MirrorLayer[] } {
-  const { topIncome = 5, topExpense = 7, monthStartDay = 1, buckets } = opts;
-  const sides = {
-    income: { totals: new Map<string, number>(), byMonth: new Map<string, Map<string, number>>() },
-    expense: { totals: new Map<string, number>(), byMonth: new Map<string, Map<string, number>>() },
-  };
+  const { topIncome = Infinity, topExpense = Infinity, monthStartDay = 1, buckets } = opts;
+  const byBucket = new Map<string, Transaction[]>();
   let minYm = "";
   let maxYm = "";
   for (const t of txs) {
-    const side = t.kind === "income" ? "income" : affectsExpense(t.kind) ? "expense" : null;
-    if (!side) continue;
+    if (t.kind !== "income" && !affectsExpense(t.kind)) continue;
     const ym = buckets ? buckets.keyOf(t.date) : periodKey(t.date, monthStartDay);
     if (!ym) continue;
     if (!minYm || ym < minYm) minYm = ym;
     if (ym > maxYm) maxYm = ym;
-    const delta = side === "income" ? t.amountBase : expenseDelta(t);
-    const cat = t.category || "Без категории";
-    const s2 = sides[side];
-    s2.totals.set(cat, (s2.totals.get(cat) ?? 0) + delta);
-    let m = s2.byMonth.get(ym);
-    if (!m) s2.byMonth.set(ym, (m = new Map()));
-    m.set(cat, (m.get(cat) ?? 0) + delta);
+    const transactions = byBucket.get(ym);
+    if (transactions) transactions.push(t);
+    else byBucket.set(ym, [t]);
   }
   if (!minYm && !buckets?.keys.length) return { data: [], layers: [] };
-
-  const layers: MirrorLayer[] = [];
-  const pick = (side: "income" | "expense", top: number, prefix: string) => {
-    const ranked = [...sides[side].totals.entries()].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
-    const head = ranked.slice(0, top);
-    const rest = ranked.slice(top);
-    const out: { key: string; cats: string[]; name: string; total: number }[] = head.map(([name, total], i) => ({
-      key: `${prefix}${i}`,
-      cats: [name],
-      name,
-      total,
-    }));
-    if (rest.length) {
-      out.push({
-        key: `${prefix}${head.length}`,
-        cats: rest.map(([n]) => n),
-        name: "Прочие",
-        total: rest.reduce((sum, [, v]) => sum + v, 0),
-      });
-    }
-    for (const l of out) layers.push({ key: l.key, name: l.name, side, total: l.total });
-    return out;
-  };
-  const inc = pick("income", topIncome, "i");
-  const exp = pick("expense", topExpense, "e");
 
   // Месяцы подряд от первого до последнего: пустой месяц — ноль на графике, а
   // не склейка соседних.
@@ -823,23 +793,73 @@ export function buildMirrorData(
     const [y, mo] = ym.split("-").map(Number);
     ym = mo === 12 ? `${y + 1}-01` : `${y}-${String(mo + 1).padStart(2, "0")}`;
   }
-  const data = months.map((ym) => {
-    const point: MirrorPoint = { ym, income: 0, expense: 0 };
-    const im = sides.income.byMonth.get(ym);
-    for (const l of inc) {
-      const v = Math.max(0, Math.round(l.cats.reduce((sum, c) => sum + (im?.get(c) ?? 0), 0)));
-      point[l.key] = v;
-      point.income += v;
-    }
-    const em = sides.expense.byMonth.get(ym);
-    for (const l of exp) {
-      const v = Math.max(0, Math.round(l.cats.reduce((sum, c) => sum + (em?.get(c) ?? 0), 0)));
-      point[l.key] = v === 0 ? 0 : -v;
-      point.expense += v;
-    }
-    return point;
-  });
+  const data: MirrorPoint[] = months.map((ym) => ({ ym, income: 0, expense: 0 }));
+  const layers = [
+    ...mirrorLayers(data, byBucket, "income", topIncome),
+    ...mirrorLayers(data, byBucket, "expense", topExpense),
+  ];
   return { data, layers };
+}
+
+function mirrorLayers(
+  data: MirrorPoint[],
+  byBucket: Map<string, Transaction[]>,
+  side: MirrorLayer["side"],
+  top: number
+): MirrorLayer[] {
+  const categories = new Map<string, { combined: MirrorSeries; slices: Map<string | null, MirrorSeries> }>();
+  const emptySeries = (): MirrorSeries => ({ total: 0, amounts: new Map() });
+  const add = (series: MirrorSeries, index: number, amount: number) => {
+    series.total += amount;
+    series.amounts.set(index, (series.amounts.get(index) ?? 0) + amount);
+  };
+  for (const [index, point] of data.entries()) {
+    for (const node of buildHierarchy(byBucket.get(point.ym) ?? [], side)) {
+      const category = node.name || "Без категории";
+      let group = categories.get(category);
+      if (!group) {
+        group = { combined: emptySeries(), slices: new Map() };
+        categories.set(category, group);
+      }
+      add(group.combined, index, node.total);
+
+      const slices = [
+        { path: null, amount: node.own },
+        ...node.subs.map((sub) => ({ path: sub.fullName || `${category} / ${sub.name}`, amount: sub.total })),
+      ];
+      for (const { path, amount } of slices) {
+        if (amount === 0) continue;
+        let series = group.slices.get(path);
+        if (!series) {
+          series = emptySeries();
+          group.slices.set(path, series);
+        }
+        add(series, index, amount);
+      }
+    }
+  }
+
+  const layers: MirrorLayer[] = [];
+  const append = (category: string, subcategory: string | null, series: MirrorSeries) => {
+    const key = `${side === "income" ? "i" : "e"}${layers.length}`;
+    layers.push({ key, category, subcategory: subcategory ?? undefined, name: subcategory ?? category, side, total: series.total });
+    for (const [index, point] of data.entries()) {
+      const amount = series.amounts.get(index) ?? 0;
+      point[key] = side === "expense" && amount > 0 ? -amount : amount;
+      point[side] += amount;
+    }
+  };
+  const ranked = [...categories.entries()].sort((a, b) => b[1].combined.total - a[1].combined.total);
+  for (const [category, group] of ranked.slice(0, top)) {
+    const slices = [...group.slices.entries()].sort((a, b) => b[1].total - a[1].total);
+    for (const [subcategory, series] of slices) append(category, subcategory, series);
+  }
+  const others = emptySeries();
+  for (const [, group] of ranked.slice(top)) {
+    for (const [index, amount] of group.combined.amounts) add(others, index, amount);
+  }
+  if (others.total > 0) append("Прочие", null, others);
+  return layers;
 }
 
 // ============= Seasonality =============

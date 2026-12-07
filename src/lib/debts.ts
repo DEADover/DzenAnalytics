@@ -1,4 +1,4 @@
-import type { Transaction } from "../types";
+import type { CurrencyRates, Transaction } from "../types";
 
 /**
  * Долги по людям — то, чего нет в самом Дзен-мани.
@@ -86,19 +86,33 @@ export function debtPayeeKey(payee: string): string {
  */
 export function debtsByCounterparty(
   transactions: Transaction[],
-  debtAccounts: Set<string>
+  debtAccounts: ReadonlySet<string>,
+  valuation?: { accountIds: ReadonlySet<string>; rates: CurrencyRates }
 ): DebtBreakdown {
   const acc = new Map<string, DebtCounterparty>();
   /** Написания имени внутри одного ключа и сколько раз каждое встретилось. */
   const spellings = new Map<string, Map<string, number>>();
 
   for (const t of transactions) {
-    const into = !!t.incomeAccount && debtAccounts.has(t.incomeAccount);
-    const from = !!t.outcomeAccount && debtAccounts.has(t.outcomeAccount);
+    const into = valuation && t.incomeAccountId
+      ? valuation.accountIds.has(t.incomeAccountId)
+      : !!t.incomeAccount && debtAccounts.has(t.incomeAccount);
+    const from = valuation && t.outcomeAccountId
+      ? valuation.accountIds.has(t.outcomeAccountId)
+      : !!t.outcomeAccount && debtAccounts.has(t.outcomeAccount);
     // Перевод внутри долговых счетов сам себе не долг: он ничего не меняет ни
     // для вас, ни для контрагента.
     if (into === from) continue;
-    const amount = into ? t.amountBase : -t.amountBase;
+    // В разбивке текущего капитала долг пересчитывается по курсу оценки
+    // остатка счёта. Для оборотов за период сохраняется сумма операции.
+    const debtCurrency = into ? t.incomeCurrency : t.outcomeCurrency;
+    const debtRate = valuation && debtCurrency !== valuation.rates.base
+      ? valuation.rates.rates[debtCurrency] || 1
+      : 1;
+    const value = valuation
+      ? (into ? t.incomeAmount : t.outcomeAmount) * debtRate
+      : t.amountBase;
+    const amount = into ? value : -value;
     const payee = (t.payee || "").trim() || NO_COUNTERPARTY;
     const key = debtPayeeKey(payee);
 
@@ -115,8 +129,8 @@ export function debtsByCounterparty(
     );
     spellings.set(key, seen);
     row.amount += amount;
-    if (into) row.out += t.amountBase;
-    else row.back += t.amountBase;
+    if (into) row.out += value;
+    else row.back += value;
     row.count++;
     if (t.date > row.last) row.last = t.date;
   }

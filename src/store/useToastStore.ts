@@ -18,6 +18,8 @@ export interface Toast {
   undo?: () => Promise<void> | void;
   /** Итог: «ok» — галочка, «err» — предупреждение. Нет — без значка. */
   tone?: "ok" | "err";
+  /** Результат действия в открытом диалоге. */
+  aboveModal?: boolean;
   /** Сколько висит, мс. */
   duration: number;
 }
@@ -26,6 +28,7 @@ export interface ToastOptions {
   undo?: Toast["undo"];
   tone?: Toast["tone"];
   duration?: number;
+  aboveModal?: boolean;
 }
 
 /** С «Отменить» плашка висит дольше: её надо успеть прочитать и решить. */
@@ -61,7 +64,7 @@ export const useToastStore = create<ToastState>((set, get) => ({
   queued: null,
 
   show: (text, opts) => {
-    const next: Toast = { id: ++seq, text, undo: opts?.undo, tone: opts?.tone, duration: durationOf(opts) };
+    const next: Toast = { id: ++seq, text, ...opts, duration: durationOf(opts) };
     // Простое сообщение не сбивает плашку с отменой — ждёт своей очереди.
     if (!next.undo && get().toast?.undo) {
       set({ queued: next });

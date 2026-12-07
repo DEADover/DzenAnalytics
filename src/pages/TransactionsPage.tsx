@@ -2,6 +2,7 @@ import { useAmountColumns } from "../hooks/useAmountColumns";
 import { useRangeToggle } from "../hooks/useRangeToggle";
 import type { SelectGesture } from "../lib/rangeSelection";
 import { accountKeyOf, txAccountKey } from "../lib/accountKey";
+import { adjacentOperation, compareOperationDates } from "../lib/operationOrder";
 import { AccountName } from "../components/AccountName";
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import {
@@ -27,7 +28,8 @@ import { useEditsStore, type TransactionEdit } from "../store/useEditsStore";
 import { useDraftsStore } from "../store/useDraftsStore";
 import { useDeletedStore } from "../store/useDeletedStore";
 import { useSearchParams } from "react-router-dom";
-import { useFiltersStore, applyFilters, FILTER_NONE } from "../store/useFiltersStore";
+import { applyFilters, FILTER_NONE } from "../store/useFiltersStore";
+import { useFiltersWithAvailableAccounts } from "../hooks/useFiltersWithAvailableAccounts";
 import { useReportPeriodStore } from "../store/useReportPeriodStore";
 import { useZenmoneyStore, getLiveAccountsFromCache } from "../store/useZenmoneyStore";
 import { confirm, useConfirmStore } from "../store/useConfirmStore";
@@ -188,7 +190,7 @@ export function TransactionsPage() {
     if (!ok) return;
     await purgeDeleted();
   }
-  const filters = useFiltersStore();
+  const filters = useFiltersWithAvailableAccounts();
   const monthStartDay = useReportPeriodStore((s) => s.monthStartDay);
 
   // Месяц из ссылки (`/transactions?month=2026-08`) — по ней приходят с
@@ -1016,10 +1018,11 @@ export function TransactionsPage() {
                 }
               : undefined
           }
-          onNavigate={(dir) => {
-            const i = sorted.findIndex((t) => t.id === editing.id);
-            const next = sorted[i + dir];
-            if (next) openEditor(next);
+          onNavigate={(direction) => {
+            const next = adjacentOperation(searched, editing.id, direction);
+            if (!next) return false;
+            openEditor(next);
+            return true;
           }}
         />
       )}
@@ -1314,9 +1317,9 @@ function feedComparator(mode: SortMode): (a: Transaction, b: Transaction) => num
   return (a, b) => {
     switch (mode) {
       case "date-desc":
-        return b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt);
+        return compareOperationDates(b, a);
       case "date-asc":
-        return a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt);
+        return compareOperationDates(a, b);
       case "amount-desc":
         return b.amountBase - a.amountBase;
       case "amount-asc":

@@ -36,6 +36,17 @@ test("блок «Вклады» — между списком счетов и г
   const y = async (l: typeof list) => (await l.boundingBox())!.y;
   expect(await y(deposits)).toBeGreaterThan(await y(list));
   expect(await y(deposits)).toBeLessThan(await y(chart));
+
+  const depositsTable = page.getByRole("region", { name: "Таблица вкладов" });
+  const toChart = depositsTable.getByRole("button", { name: "К графику", exact: true });
+  if (process.env.E2E_SHOTS) {
+    await toChart.hover();
+    await expect(page.getByRole("tooltip").filter({ hasText: /^К графику$/ })).toBeVisible();
+    await depositsTable.screenshot({ path: `${process.env.E2E_SHOTS}/account-chart-deposit.png`, animations: "disabled" });
+  }
+  await toChart.click();
+  await expect(page.getByRole("region", { name: "График остатков по счетам" })
+    .getByText("Остаток по счёту: Вклад «Надёжный»", { exact: true })).toBeInViewport();
 });
 
 test("«На конец срока» учитывает все проценты по вкладу (#150)", async ({ page, zen }) => {

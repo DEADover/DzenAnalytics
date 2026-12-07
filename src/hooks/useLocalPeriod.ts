@@ -53,6 +53,7 @@ export function useLocalPeriod(
   const gFrom = useFiltersStore((s) => s.from);
   const gTo = useFiltersStore((s) => s.to);
   const gMonthYM = useFiltersStore((s) => s.monthYM);
+  const gRevision = useFiltersStore((s) => s.periodRevision);
 
   // Adopt an explicit date RANGE that's already active on mount (a saved filter
   // «от/до» applied on another page), but not the plain default month — the
@@ -86,19 +87,20 @@ export function useLocalPeriod(
   // Compare against the previous value rather than "skip the first run": under
   // StrictMode effects fire twice on mount, and a run-counter would treat the
   // second one as a real change and clobber the page's own default period.
-  const prevGlobal = useRef({ preset: gPreset, from: gFrom, to: gTo, monthYM: gMonthYM });
+  const prevGlobal = useRef({ preset: gPreset, shift: gShift, from: gFrom, to: gTo, monthYM: gMonthYM, revision: gRevision });
   useEffect(() => {
     const p = prevGlobal.current;
-    if (p.preset === gPreset && p.from === gFrom && p.to === gTo && p.monthYM === gMonthYM) {
+    if (p.preset === gPreset && p.shift === gShift && p.from === gFrom &&
+        p.to === gTo && p.monthYM === gMonthYM && p.revision === gRevision) {
       return;
     }
-    prevGlobal.current = { preset: gPreset, from: gFrom, to: gTo, monthYM: gMonthYM };
+    prevGlobal.current = { preset: gPreset, shift: gShift, from: gFrom, to: gTo, monthYM: gMonthYM, revision: gRevision };
     setPreset(gPreset);
     setFrom(gFrom);
     setTo(gTo);
     setMonthYM(gMonthYM);
     setWindowShift(gShift);
-  }, [gPreset, gFrom, gTo, gMonthYM, gShift]);
+  }, [gPreset, gFrom, gTo, gMonthYM, gShift, gRevision]);
 
   return useMemo(
     () => ({

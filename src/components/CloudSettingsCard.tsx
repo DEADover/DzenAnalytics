@@ -1,5 +1,5 @@
 import { MonitorSmartphone } from "lucide-react";
-import { SettingsSectionHeader } from "./SettingsSectionHeader";
+import { DataSettingsDisclosure } from "./DataSettingsDisclosure";
 import { SettingRow } from "./SettingRow";
 import { Switch } from "./Switch";
 import { InfoTerm } from "./InfoPopover";
@@ -11,62 +11,40 @@ import { SERVICE_ACCOUNT_TITLE } from "../lib/cloudSettings";
  * (`useCloudSettingsStore`). Карточка есть только при подключённом Дзен-мани:
  * без него переносить не через что.
  *
- * Общий вид карточки настроек — шапка со значком и строка настройки, — но без
- * абзаца под шапкой: за ним стоял один переключатель, и карточка выходила
- * вдвое выше нужного. Что переносится и как — в «?» у строки.
  */
 export function CloudSettingsCard() {
   const enabled = useCloudSettingsStore((s) => s.enabled);
-  const busy = useCloudSettingsStore((s) => s.busy);
   const error = useCloudSettingsStore((s) => s.error);
   const lastSyncAt = useCloudSettingsStore((s) => s.lastSyncAt);
   const notice = useCloudSettingsStore((s) => s.notice);
   const setEnabled = useCloudSettingsStore((s) => s.setEnabled);
   const dismissNotice = useCloudSettingsStore((s) => s.dismissNotice);
 
-  const status = notice
-    ? "Выключено: служебный счёт удалили в Дзен-мани"
-    : !enabled
-      ? "Выключено — только в этом браузере"
-      : busy
-        ? "Сверяются с Дзен-мани…"
-        : error
-          ? `Не сверились — повторим при следующей синхронизации (${error})`
-          : lastSyncAt
-            ? `Включено · Сверено ${new Date(lastSyncAt).toLocaleString("ru-RU", {
-                day: "numeric",
-                month: "long",
-                hour: "2-digit",
-                minute: "2-digit",
-              })}`
-            : "Включено — сверится при следующей синхронизации";
+  const lastSync = lastSyncAt && new Date(lastSyncAt).toLocaleString("ru-RU", {
+    day: "numeric", month: "long", hour: "2-digit", minute: "2-digit",
+  });
+  const summary = notice ? "Служебный счёт удалён" : enabled ? "Включено" : "Выключено";
 
   return (
-    <div data-tour="cloud" className="card-tray card-pad">
-      <SettingsSectionHeader icon={MonitorSmartphone} title="Настройки на всех устройствах" />
-
+    <DataSettingsDisclosure
+      icon={MonitorSmartphone}
+      tourId="cloud"
+      title="Настройки на всех устройствах"
+      status={summary}
+      warning={Boolean(notice || error)}
+    >
       <SettingRow
-        title="Переносить через Дзен-мани"
-        status={
-          notice ? (
-            <>
-              {status}
-              {" · "}
-              <button
-                type="button"
-                className="text-accent hover:underline"
-                onClick={() => void dismissNotice()}
-              >
-                Понятно
-              </button>
-            </>
-          ) : (
-            status
-          )
-        }
-        statusTone={notice || (error && !busy && enabled) ? "warn" : undefined}
+        dense
+        title="Переносить настройки через Дзен-мани"
+        status={notice ? (
+          <button type="button" className="text-accent hover:underline" onClick={() => void dismissNotice()}>
+            Понятно
+          </button>
+        ) : enabled && lastSync ? `Последняя синхронизация · ${lastSync}` : undefined}
         help={
           <>
+            {notice && <p>{notice}</p>}
+            {error && <p>Последняя ошибка переноса настроек · {error}</p>}
             <p>
               <InfoTerm>Что переносится</InfoTerm> — только то, чего нет в самом
               Дзен-мани: правила, цели, сохранённые фильтры, разрезы данных,
@@ -112,6 +90,6 @@ export function CloudSettingsCard() {
           />
         }
       />
-    </div>
+    </DataSettingsDisclosure>
   );
 }

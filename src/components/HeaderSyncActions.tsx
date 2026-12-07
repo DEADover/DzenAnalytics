@@ -2,12 +2,8 @@ import { useEffect, useState, type ReactNode } from "react";
 import { RefreshCw, CloudDownload, UploadCloud, ListChecks, KeyRound, Clock3 } from "lucide-react";
 import clsx from "clsx";
 import { useZenmoneyStore } from "../store/useZenmoneyStore";
-import { toast } from "../store/useToastStore";
-import { useSyncCommands } from "../hooks/useSyncCommands";
-import { confirm } from "../store/useConfirmStore";
-import { snapshotPromiseText } from "../lib/cloudSnapshots";
+import { useSyncCommands, sendPendingWithNotification } from "../hooks/useSyncCommands";
 import { formatNum } from "../lib/format";
-import { pluralRu } from "../lib/plural";
 import { usePendingChanges } from "../hooks/usePendingChanges";
 import { PendingChangesModal } from "./PendingChangesModal";
 import { useSmoothNavigate } from "../hooks/useSmoothNavigate";
@@ -107,35 +103,6 @@ export function HeaderSyncActions({ leading }: { leading?: ReactNode }) {
   const hasPending = (canReview || canPush) && pending.total > 0;
   const pushing = pushStatus === "syncing";
 
-  async function runPush() {
-    // Фразу про копию облака берём из реальной политики снимков: обещать её
-    // при политике «никогда» — врать пользователю.
-    const snapshotText = await snapshotPromiseText(
-      useZenmoneyStore.getState().snapshotPolicy
-    );
-    const ok = await confirm({
-      title: `Отправить ${formatNum(pending.total)} ${pluralRu(pending.total, ["изменение", "изменения", "изменений"])} в Дзен-мани?`,
-      message:
-        snapshotText +
-          "Проверим конфликты. Неподдерживаемые правки будут пропущены — увидите их список в журнале.",
-      confirmLabel: "Отправить",
-    });
-    if (!ok) return;
-    try {
-      const res = await useZenmoneyStore.getState().pushPendingEdits();
-      const parts: string[] = [];
-      if (res.pushed > 0) parts.push(`отправлено ${formatNum(res.pushed)}`);
-      if (res.created > 0) parts.push(`создано ${formatNum(res.created)}`);
-      if (res.skipped.length > 0) parts.push(`пропущено ${formatNum(res.skipped.length)}`);
-      toast(parts.length ? `Отправка: ${parts.join(", ")}` : "Отправка завершена", {
-        tone: res.skipped.length > 0 ? "err" : "ok",
-      });
-    } catch {
-      toast(useZenmoneyStore.getState().pushError || "Правки не отправились. Попробуйте ещё раз", {
-        tone: "err",
-      });
-    }
-  }
 
   return (
     // `inline-flex items-center` on the wrapper instead of plain
@@ -201,7 +168,7 @@ export function HeaderSyncActions({ leading }: { leading?: ReactNode }) {
             {canPush && (
               <button
                 type="button"
-                onClick={runPush}
+                onClick={() => void sendPendingWithNotification(pending.total)}
                 disabled={pushing || nothingToSend}
                 title={
                   nothingToSend

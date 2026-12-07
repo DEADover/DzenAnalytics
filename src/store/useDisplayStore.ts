@@ -192,6 +192,7 @@ interface DisplayState {
    */
   rowClickSelect: boolean;
   filtersMode: FiltersMode;
+  showTagFilter: boolean;
   /**
    * Какой месяц подставляет кнопка месяца в фильтре: отчётный (со своего
    * первого дня) или календарный. Живёт здесь, а не в самом фильтре: это
@@ -242,6 +243,7 @@ interface DisplayState {
   setRowClickSelect: (on: boolean) => Promise<void>;
   setAmountInBase: (on: boolean) => Promise<void>;
   setFiltersMode: (mode: FiltersMode) => Promise<void>;
+  setShowTagFilter: (on: boolean) => Promise<void>;
   setMonthKind: (kind: MonthKind) => Promise<void>;
   setWindowKind: (kind: WindowKind) => Promise<void>;
   setContentWidth: (width: number) => Promise<void>;
@@ -249,6 +251,39 @@ interface DisplayState {
 
 /** Отметка новых и неотправленных операций в лентах: точка, полоска или полоска с подсветкой строки. */
 export type NewMarkStyle = "dot" | "strip" | "fill";
+
+type StoredDisplaySettings = {
+  fractionDigits?: number;
+  tableFontLevel?: number;
+  statementLine?: boolean;
+  commentWrap?: boolean;
+  amountInBase?: boolean;
+  timeColumn?: boolean;
+  hideActionsColumn?: boolean;
+  newMark?: string;
+  columnResize?: boolean;
+  feedHeadSticky?: boolean;
+  homeFilters?: boolean;
+  homePeriodPicker?: boolean;
+  feedPlanned?: boolean;
+  feedPlannedMode?: unknown;
+  syncLogOpen?: boolean;
+  cashflowSummary?: boolean;
+  hideThanks?: boolean;
+  quickSettings?: boolean;
+  hints?: boolean;
+  rowClickSelect?: boolean;
+  filtersMode?: string;
+  showTagFilter?: boolean;
+  monthKind?: string;
+  windowKind?: string;
+  contentWidth?: number;
+};
+
+function saveDisplayPatch(patch: StoredDisplaySettings): Promise<void> {
+  // Запись только изменённых полей сохраняет настройки, записанные соседней вкладкой.
+  return db.updateJSON<StoredDisplaySettings>(KEY, (stored) => ({ ...stored, ...patch }));
+}
 
 export const useDisplayStore = create<DisplayState>((set, get) => ({
   fractionDigits: 0,
@@ -272,6 +307,7 @@ export const useDisplayStore = create<DisplayState>((set, get) => ({
   hints: true,
   rowClickSelect: true,
   filtersMode: "page",
+  showTagFilter: false,
   monthKind: "period",
   windowKind: "30d",
   contentWidth: 0,
@@ -281,32 +317,7 @@ export const useDisplayStore = create<DisplayState>((set, get) => ({
   loaded: false,
 
   hydrate: async () => {
-    const stored = await db.loadJSON<{
-      fractionDigits?: number;
-      tableFontLevel?: number;
-      statementLine?: boolean;
-      commentWrap?: boolean;
-      amountInBase?: boolean;
-      timeColumn?: boolean;
-      hideActionsColumn?: boolean;
-      newMark?: string;
-      columnResize?: boolean;
-      feedHeadSticky?: boolean;
-      homeFilters?: boolean;
-      homePeriodPicker?: boolean;
-      feedPlanned?: boolean;
-      feedPlannedMode?: unknown;
-      syncLogOpen?: boolean;
-      cashflowSummary?: boolean;
-      hideThanks?: boolean;
-      quickSettings?: boolean;
-      hints?: boolean;
-      rowClickSelect?: boolean;
-      filtersMode?: string;
-      monthKind?: string;
-      windowKind?: string;
-      contentWidth?: number;
-    }>(KEY);
+    const stored = await db.loadJSON<StoredDisplaySettings>(KEY);
     const fd: FractionDigits = stored?.fractionDigits === 2 ? 2 : 0;
     const level = normalizeLevel(stored?.tableFontLevel);
     setMoneyFractionDigits(fd); // sync the formatter before first paint
@@ -337,6 +348,7 @@ export const useDisplayStore = create<DisplayState>((set, get) => ({
       rowClickSelect: stored?.rowClickSelect !== false,
       // По умолчанию фильтры стоят на странице; панель по кнопке — выбор человека.
       filtersMode: stored?.filtersMode === "button" ? "button" : "page",
+      showTagFilter: stored?.showTagFilter === true,
       monthKind: stored?.monthKind === "month" ? "month" : "period",
       windowKind: isWindowKind(stored?.windowKind) ? stored.windowKind : "30d",
       contentWidth,
@@ -347,120 +359,130 @@ export const useDisplayStore = create<DisplayState>((set, get) => ({
   setFractionDigits: async (n) => {
     setMoneyFractionDigits(n); // update the formatter FIRST…
     set({ fractionDigits: n }); // …then trigger a re-render of subscribers
-    await db.saveJSON(KEY, { ...persisted(get()), fractionDigits: n });
+    await saveDisplayPatch({ fractionDigits: n });
   },
 
   setTableFontLevel: async (level) => {
     const lvl = normalizeLevel(level);
     applyTableFont(lvl);
     set({ tableFontLevel: lvl });
-    await db.saveJSON(KEY, { ...persisted(get()), tableFontLevel: lvl });
+    await saveDisplayPatch({ tableFontLevel: lvl });
   },
 
   setStatementLine: async (on) => {
     set({ statementLine: on });
-    await db.saveJSON(KEY, { ...persisted(get()), statementLine: on });
+    await saveDisplayPatch({ statementLine: on });
   },
 
   setCommentWrap: async (on) => {
     set({ commentWrap: on });
-    await db.saveJSON(KEY, { ...persisted(get()), commentWrap: on });
+    await saveDisplayPatch({ commentWrap: on });
   },
 
   setAmountInBase: async (on) => {
     set({ amountInBase: on });
-    await db.saveJSON(KEY, { ...persisted(get()), amountInBase: on });
+    await saveDisplayPatch({ amountInBase: on });
   },
 
   setTimeColumn: async (on) => {
     set({ timeColumn: on });
-    await db.saveJSON(KEY, { ...persisted(get()), timeColumn: on });
+    await saveDisplayPatch({ timeColumn: on });
   },
   setHideActionsColumn: async (on) => {
+    // Переключатель подтверждает изменение после завершения записи.
+    await saveDisplayPatch({ hideActionsColumn: on });
     set({ hideActionsColumn: on });
-    await db.saveJSON(KEY, { ...persisted(get()), hideActionsColumn: on });
   },
 
   setNewMark: async (style) => {
     set({ newMark: style });
-    await db.saveJSON(KEY, { ...persisted(get()), newMark: style });
+    await saveDisplayPatch({ newMark: style });
   },
 
   setColumnResize: async (on) => {
     set({ columnResize: on });
-    await db.saveJSON(KEY, { ...persisted(get()), columnResize: on });
+    await saveDisplayPatch({ columnResize: on });
   },
 
   setFeedHeadSticky: async (on) => {
     set({ feedHeadSticky: on });
-    await db.saveJSON(KEY, { ...persisted(get()), feedHeadSticky: on });
+    await saveDisplayPatch({ feedHeadSticky: on });
   },
 
   setHomeFilters: async (on) => {
     set({ homeFilters: on });
-    await db.saveJSON(KEY, { ...persisted(get()), homeFilters: on });
+    // В старых настройках homeFilters также задавал выбор месяца.
+    await db.updateJSON<StoredDisplaySettings>(KEY, (stored) => ({
+      ...stored,
+      homePeriodPicker: stored?.homePeriodPicker ?? (stored?.homeFilters === true),
+      homeFilters: on,
+    }));
   },
 
   setHomePeriodPicker: async (on) => {
     set({ homePeriodPicker: on });
-    await db.saveJSON(KEY, persisted(get()));
+    await saveDisplayPatch({ homePeriodPicker: on });
   },
 
   setFeedPlanned: async (on) => {
     set({ feedPlanned: on });
-    await db.saveJSON(KEY, { ...persisted(get()), feedPlanned: on });
+    await saveDisplayPatch({ feedPlanned: on });
   },
 
   setFeedPlannedMode: async (mode) => {
     set({ feedPlannedMode: mode });
-    await db.saveJSON(KEY, { ...persisted(get()), feedPlannedMode: mode });
+    await saveDisplayPatch({ feedPlannedMode: mode });
   },
 
   setSyncLogOpen: async (on) => {
     set({ syncLogOpen: on });
-    await db.saveJSON(KEY, { ...persisted(get()), syncLogOpen: on });
+    await saveDisplayPatch({ syncLogOpen: on });
   },
 
   setCashflowSummary: async (on) => {
     set({ cashflowSummary: on });
-    await db.saveJSON(KEY, { ...persisted(get()), cashflowSummary: on });
+    await saveDisplayPatch({ cashflowSummary: on });
   },
 
   setHideThanks: async (on) => {
     set({ hideThanks: on });
-    await db.saveJSON(KEY, { ...persisted(get()), hideThanks: on });
+    await saveDisplayPatch({ hideThanks: on });
   },
 
   setQuickSettings: async (on) => {
     set({ quickSettings: on });
-    await db.saveJSON(KEY, { ...persisted(get()), quickSettings: on });
+    await saveDisplayPatch({ quickSettings: on });
   },
 
   setHints: async (on) => {
     set({ hints: on });
-    await db.saveJSON(KEY, { ...persisted(get()), hints: on });
+    await saveDisplayPatch({ hints: on });
   },
 
   setRowClickSelect: async (on) => {
     set({ rowClickSelect: on });
-    await db.saveJSON(KEY, { ...persisted(get()), rowClickSelect: on });
+    await saveDisplayPatch({ rowClickSelect: on });
   },
 
   setFiltersMode: async (filtersMode) => {
     set({ filtersMode });
-    await db.saveJSON(KEY, { ...persisted(get()), filtersMode });
+    await saveDisplayPatch({ filtersMode });
+  },
+  setShowTagFilter: async (showTagFilter) => {
+    set({ showTagFilter });
+    await saveDisplayPatch({ showTagFilter });
   },
 
   setMonthKind: async (monthKind) => {
     if (get().monthKind === monthKind) return;
     set({ monthKind });
-    await db.saveJSON(KEY, { ...persisted(get()), monthKind });
+    await saveDisplayPatch({ monthKind });
   },
 
   setWindowKind: async (windowKind) => {
     if (get().windowKind === windowKind) return;
     set({ windowKind });
-    await db.saveJSON(KEY, { ...persisted(get()), windowKind });
+    await saveDisplayPatch({ windowKind });
   },
 
   setContentWidth: async (width) => {
@@ -468,36 +490,6 @@ export const useDisplayStore = create<DisplayState>((set, get) => ({
     applyContentWidth(contentWidth);
     if (get().contentWidth === contentWidth) return;
     set({ contentWidth });
-    await db.saveJSON(KEY, { ...persisted(get()), contentWidth });
+    await saveDisplayPatch({ contentWidth });
   },
 }));
-
-/** Всё, что кладём в IDB, — одним местом, чтобы сеттеры не забывали поля. */
-function persisted(s: DisplayState) {
-  return {
-    fractionDigits: s.fractionDigits,
-    tableFontLevel: s.tableFontLevel,
-    statementLine: s.statementLine,
-    commentWrap: s.commentWrap,
-    amountInBase: s.amountInBase,
-    timeColumn: s.timeColumn,
-    hideActionsColumn: s.hideActionsColumn,
-    newMark: s.newMark,
-    columnResize: s.columnResize,
-    feedHeadSticky: s.feedHeadSticky,
-    homeFilters: s.homeFilters,
-    homePeriodPicker: s.homePeriodPicker,
-    feedPlanned: s.feedPlanned,
-    feedPlannedMode: s.feedPlannedMode,
-    syncLogOpen: s.syncLogOpen,
-    cashflowSummary: s.cashflowSummary,
-    hideThanks: s.hideThanks,
-    quickSettings: s.quickSettings,
-    hints: s.hints,
-    rowClickSelect: s.rowClickSelect,
-    filtersMode: s.filtersMode,
-    monthKind: s.monthKind,
-    windowKind: s.windowKind,
-    contentWidth: s.contentWidth,
-  };
-}

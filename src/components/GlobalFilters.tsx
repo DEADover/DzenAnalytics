@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useCallback } from "react";
+import { useEffect, useId, useMemo, useRef, useState, useCallback } from "react";
 import { useZenUsers } from "../hooks/useZenUsers";
 import { createPortal } from "react-dom";
 import { Popover } from "./Popover";
@@ -12,6 +12,8 @@ import {
   Filter,
   SlidersHorizontal,
   Coins,
+  Hash,
+  Tags,
   PieChart,
   Wallet,
   Users,
@@ -28,8 +30,13 @@ import { Segmented, type SegmentedOption } from "./Segmented";
 import { currencySymbol } from "../lib/format";
 import clsx from "clsx";
 import { useAccountDirectory } from "../hooks/useAccountDirectory";
+import { availableAccountSelection } from "../hooks/useFiltersWithAvailableAccounts";
+import { useOffBalanceExcluded } from "../hooks/useInBalanceTransactions";
 import { txAccountKey } from "../lib/accountKey";
 import { useDataStore } from "../store/useDataStore";
+import { useOffBalanceStore } from "../store/useOffBalanceStore";
+import { useTagModeStore } from "../store/useTagModeStore";
+import { tagLabel, tagsOf } from "../lib/operationTags";
 import { memoLast } from "../lib/memoLast";
 import { useCategoryFilterNodes } from "../hooks/useCategoryFilterNodes";
 import type { AccountDirectory } from "../lib/accountDirectory";
@@ -48,6 +55,7 @@ import { currentPeriod, periodRange, quarterOf, localToday } from "../lib/period
 import { formatDate } from "../lib/format";
 import type { PeriodController } from "../hooks/useLocalPeriod";
 import { FiltersMenu } from "./FiltersMenu";
+import { useSavedViewsStore } from "../store/useSavedViewsStore";
 import { currencyFlagEmoji } from "../lib/currencyFlag";
 import {
   membersInData,
@@ -145,18 +153,19 @@ const accountMetaOf = memoLast((dir: AccountDirectory) => {
 // загруженных данных на странице «Счета» есть, и в фильтре он тоже должен
 // быть (issue #67). `accountKinds` знает все счета справочника и пуст в
 // режиме CSV — там остаются одни операции.
-const accountsOf = memoLast((transactions: Transaction[], dir: AccountDirectory) => {
+const accountsOf = memoLast((transactions: Transaction[], dir: AccountDirectory, excluded: Set<string> | undefined) => {
   const { archivedAccounts, accountKinds, debtAccounts } = accountMetaOf(dir);
   const base = accountOptions(
     transactions.map((t) => txAccountKey(t)),
     accountKinds.keys(),
     { archived: archivedAccounts, kinds: accountKinds, labelOf: dir.label }
   );
-  if (debtAccounts.size === 0) return base;
+  const available = excluded ? base.filter((key) => !excluded.has(key)) : base;
+  if (debtAccounts.size === 0) return available;
   // Долговой счёт в Дзен-мани ОДИН на все долги, и фильтр по нему отвечает
   // «все сразу». Поэтому контрагенты идут ВЛОЖЕННЫМИ прямо под своим счётом —
   // теми же именами, что и в разбивке на странице «Счета».
-  return withDebtCounterparties(base, debtAccounts, transactions);
+  return withDebtCounterparties(available, debtAccounts, transactions);
 });
 
 const memberIdsOf = memoLast((transactions: Transaction[]) => membersInData(transactions));
@@ -246,6 +255,24 @@ export function GlobalFilters({
   // Фильтр сравнивает суммы в базовой валюте, поэтому и подпись — по ней.
   const base = useDataStore((s) => s.rates.base);
   const f = useFiltersStore();
+  const showTagFilter = useDisplayStore((s) => s.showTagFilter) || f.tags.size > 0;
+  const preferredTagMode = useTagModeStore((s) => s.mode);
+  const tagMode = f.tagFilterMode ?? preferredTagMode;
+  const availableTags = useMemo(() => {
+    const tags = new Set<string>();
+    if (showTagFilter) {
+      for (const transaction of transactions) {
+        for (const tag of tagsOf(transaction, tagMode)) tags.add(tag);
+      }
+    }
+    return tags;
+  }, [showTagFilter, tagMode, transactions]);
+  const tagOptions = useMemo(
+    () => [...new Set([...availableTags, ...f.tags])].sort((a, b) => a.localeCompare(b, "ru")),
+    [availableTags, f.tags]
+  );
+  const resetFilters = useSavedViewsStore((s) => s.resetAll);
+  const savedFilterActive = useSavedViewsStore((s) => s.activeId !== null);
   const [search, setSearchSoon] = useDebouncedField(f.search, f.setSearch);
   const counterpartyTitles = useCounterpartyTitles();
   const controlledPeriod = period !== undefined;
@@ -259,6 +286,12 @@ export function GlobalFilters({
   // «Т-Банка» в фильтре — две строки, у каждой своя подпись с уточнением.
   const dir = useAccountDirectory();
   const { archivedAccounts, accountKinds } = accountMetaOf(dir);
+  const excludedAccounts = useOffBalanceExcluded();
+  const includeOffBalance = useOffBalanceStore((s) => s.includeOffBalance);
+  const accountFilterId = useId();
+  const accountStatusId = `${accountFilterId}-status`;
+  const pickedAccounts = availableAccountSelection(f.accounts, excludedAccounts);
+  const selectionUnavailable = pickedAccounts !== f.accounts && pickedAccounts.has(FILTER_NONE);
 
   // Отобранные счета, запомненные названием (память фильтров, сохранённые
   // виды, наборы до перехода на ключи), — в ключи: название раскрывается во
@@ -288,7 +321,7 @@ export function GlobalFilters({
   // загруженных данных на странице «Счета» есть, и в фильтре он тоже должен
   // быть (issue #67). `accountKinds` знает все счета справочника и пуст в
   // режиме CSV — там остаются одни операции.
-  const accounts = accountsOf(transactions, dir);
+  const accounts = accountsOf(transactions, dir, excludedAccounts);
 
   /** Заголовок группы для пикера счетов: архивные идут под своим разделителем,
    *  который рисует сам MultiSelect, поэтому им группу не назначаем. */
@@ -315,15 +348,16 @@ export function GlobalFilters({
    * «Б» — их и незачем предлагать. Счета не выбраны — `null`, список полный.
    */
   const categoriesOnAccounts = useMemo(() => {
-    if (f.accounts.size === 0 || f.accounts.has(FILTER_NONE)) return null;
-    const debtPicks = debtSelection(f.accounts);
+    if (pickedAccounts.size === 0) return null;
     const out = new Set<string>();
+    if (pickedAccounts.has(FILTER_NONE)) return out;
+    const debtPicks = debtSelection(pickedAccounts);
     for (const t of transactions) {
-      if (!t.category || !onPickedAccounts(t, f.accounts, debtPicks)) continue;
+      if (!t.category || !onPickedAccounts(t, pickedAccounts, debtPicks)) continue;
       for (const key of categoryKeysOf(t)) out.add(key);
     }
     return out;
-  }, [transactions, f.accounts]);
+  }, [transactions, pickedAccounts]);
 
   // Parent categories each with their observed sub-categories — for the cascade
   // category filter (parent on the left, subs on the right).
@@ -562,13 +596,15 @@ export function GlobalFilters({
     (f.onlyWithoutComment ? 1 : 0) +
     (f.onlyNew ? 1 : 0);
   const hasFilters =
+    savedFilterActive ||
     f.accounts.size > 0 ||
     f.categories.size > 0 ||
     f.currencies.size > 0 ||
+    f.tags.size > 0 ||
     f.users.size > 0 ||
-    f.search.length > 0 ||
+    search.length > 0 ||
     hasExtra ||
-    !(f.preset === "period" && f.monthYM === defaultMonthYM);
+    !(periodCtl.preset === "period" && periodCtl.monthYM === defaultMonthYM);
 
   // Где рисовать панель, решает настройка «Панель фильтров» (Оформление):
   // «По кнопке» — уходим порталом под шапку (`FiltersDock`), «На странице» —
@@ -634,7 +670,7 @@ export function GlobalFilters({
           className={clsx("contents", !showDataFilters && "pointer-events-none")}
           inert={!showDataFilters}
         >
-        <FiltersMenu />
+        <FiltersMenu period={periodCtl} />
 
         {/* «Дополнительно» — right next to the filter button */}
         <div ref={additionalRef} className="relative max-sm:static max-sm:flex-1 max-sm:min-w-0">
@@ -735,7 +771,7 @@ export function GlobalFilters({
                       <Checkbox
                         checked={row.checked}
                         onChange={(on) => row.on(on)}
-                        label="Включить фильтр"
+                        label={row.label}
                         className="shrink-0"
                       />
                     </label>
@@ -846,7 +882,7 @@ export function GlobalFilters({
                   периоду, за которым стоит. */}
               <FilterResetButton
                 className="ml-auto"
-                onReset={f.reset}
+                onReset={resetFilters}
                 disabled={!hasFilters || !showDataFilters}
                 hint={!showDataFilters ? dataFiltersHint : hasFilters ? "Сбросить все фильтры" : "Фильтры не заданы"}
               />
@@ -876,11 +912,16 @@ export function GlobalFilters({
           inert={!showDataFilters}
         >
         <MultiSelect
-          className={clsx("w-52", PICKER_PHONE)}
+          // «В балансе (999)» помещается при той же ширине, что и «Все».
+          className={clsx("w-52 [&>button]:gap-1 [&>button]:px-3.5", PICKER_PHONE)}
           icon={Wallet}
+          id={accountFilterId}
+          describedBy={selectionUnavailable ? accountStatusId : undefined}
           label="Счета"
+          allLabel={!includeOffBalance && accountKinds.size > 0 ? "В балансе" : "Все"}
+          noneSummary={selectionUnavailable ? "Недоступны" : undefined}
           options={accounts}
-          selected={f.accounts}
+          selected={pickedAccounts}
           onChange={(s) => f.setSet("accounts", s)}
           renderIcon={(name) =>
             parseDebtKey(name) ? (
@@ -909,7 +950,7 @@ export function GlobalFilters({
 
         {currencies.length > 1 && (
           <MultiSelect
-            // Ширина подобрана так, чтобы пара «Валюта + Участники» кончалась
+            // Без поля тегов ширина подобрана так, чтобы пара «Валюта + Участники» кончалась
             // ровно там же, где ряд пресетов периода сверху: 174 + 8 (зазор) +
             // 208 = 390, а 390 — это ширина ряда «30 дней … Всё». Оба ряда
             // начинаются с одной точки (перед ними по два контрола шириной
@@ -936,6 +977,24 @@ export function GlobalFilters({
                 <Coins className="w-4 h-4 text-muted" />
               );
             }}
+          />
+        )}
+
+        {showTagFilter && (
+          <MultiSelect
+            // С запасом под «Теги: 999 из 999», значок и стрелку.
+            className={clsx("w-[11.5rem]", PICKER_PHONE)}
+            icon={tagMode === "hashtags" ? Hash : Tags}
+            label="Теги"
+            options={tagOptions}
+            selected={f.tags}
+            onChange={(tags) => f.setTagFilter(tags, tagMode)}
+            labelOf={(tag) => tagLabel(tag, tagMode)}
+            menuDescription={tagMode === "hashtags" ? "Хэштеги из комментариев" : "Вторые категории"}
+            unitForms={["тег", "тега", "тегов"]}
+            searchPlaceholder="Поиск тега"
+            compactSummary
+            explicitSelection
           />
         )}
 
@@ -968,7 +1027,7 @@ export function GlobalFilters({
         )}
 
         <div
-          className="relative flex-1 min-w-[220px]"
+          className={clsx("relative flex-1", showTagFilter ? "min-w-40" : "min-w-[220px]")}
           title="Фильтр по получателю и комментарию — входит в сохранённый фильтр и влияет на все виджеты"
         >
           {/* Значок поля — такой же тихий, как у соседних кнопок: фиолетовый
@@ -978,6 +1037,9 @@ export function GlobalFilters({
           <SyntaxInput
             value={search}
             onChange={(next) => setSearchSoon(next)}
+            onBlur={() => {
+              if (search !== f.search) setSearchSoon(search, true);
+            }}
             counterpartyTitles={counterpartyTitles}
             placeholder="Фильтр: получатель, комментарий"
             aria-label="Фильтр: получатель, комментарий"
@@ -997,6 +1059,23 @@ export function GlobalFilters({
             )}
             <SearchSyntaxHint counterparties />
           </div>
+        </div>
+        <div className={selectionUnavailable ? "basis-full flex flex-wrap items-center gap-x-3 text-xs" : "sr-only"}>
+          <span id={accountStatusId} role="status" className="text-muted">
+            {selectionUnavailable ? "Выбранные счета вне баланса. Чтобы увидеть их данные, включите учёт счетов вне баланса." : ""}
+          </span>
+          {selectionUnavailable && (
+            <button
+              type="button"
+              className="min-h-6 text-accent hover:underline"
+              onClick={() => {
+                document.getElementById(accountFilterId)?.focus();
+                f.setSet("accounts", new Set());
+              }}
+            >
+              Сбросить выбор счетов
+            </button>
+          )}
         </div>
         </div>
         </div>

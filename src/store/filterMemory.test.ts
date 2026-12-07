@@ -1,25 +1,14 @@
 import { describe, it, expect } from "vitest";
 import {
+  emptyFilterValues,
   isEmptySnapshot,
   restoreFilters,
   snapshotFilters,
   type FilterValues,
-} from "./useFilterMemoryStore";
+} from "./filterSnapshot";
 
 const values = (over: Partial<FilterValues> = {}): FilterValues => ({
-  accounts: new Set<string>(),
-  categories: new Set<string>(),
-  currencies: new Set<string>(),
-  search: "",
-  excludeTransfers: false,
-  minAmount: null,
-  maxAmount: null,
-  types: new Set<string>(),
-  onlyUncategorized: false,
-  hideZero: false,
-  onlyWithComment: false,
-  onlyWithoutComment: false,
-  onlyNew: false,
+  ...emptyFilterValues(),
   ...over,
 });
 
@@ -29,6 +18,9 @@ describe("snapshotFilters / restoreFilters", () => {
       accounts: new Set(["Карта", "Наличные"]),
       categories: new Set(["Еда / Кафе"]),
       currencies: new Set(["RUB"]),
+      tags: new Set(["Отпуск"]),
+      tagFilterMode: "categories",
+      users: new Set(["1"]),
       search: "пятёрочка",
       excludeTransfers: true,
       minAmount: 100,
@@ -111,6 +103,7 @@ describe("isEmptySnapshot", () => {
       { accounts: new Set(["Карта"]) },
       { categories: new Set(["Еда"]) },
       { currencies: new Set(["USD"]) },
+      { tags: new Set(["отпуск"]) },
       { search: "кофе" },
       { excludeTransfers: true },
       { minAmount: 1 },

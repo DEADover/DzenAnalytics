@@ -76,13 +76,6 @@ export function RestoreWizardModal({
 
       <WizardSteps steps={STEPS} active={active} done={w.phase === "done"} />
 
-      {/* Ошибка — вверху: внизу прокручиваемой области она уходила под сгиб. */}
-      {w.error && (
-        <Callout tone="expense" className="mx-5 mt-4">
-          {w.error}
-        </Callout>
-      )}
-
       <ModalBody scroll gap={3} className="text-sm max-h-[55vh]">
         {w.phase === "pick" && (
           <PickStep

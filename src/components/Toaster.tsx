@@ -72,7 +72,7 @@ export function Toaster() {
     // Внешний слой только ставит плашку по центру: сдвиг на середину через
     // `transform` спорил бы с анимацией появления, которая тоже им двигает.
     <div
-      className="fixed inset-x-0 z-[55] flex justify-center px-4 pointer-events-none"
+      className={`fixed inset-x-0 flex justify-center px-4 pointer-events-none ${shown.aboveModal ? "z-[65]" : "z-[55]"}`}
       style={{ bottom: "calc(var(--selection-stack, 0px) + 1.25rem)" }}
     >
       <div

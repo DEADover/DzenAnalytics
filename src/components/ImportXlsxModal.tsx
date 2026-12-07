@@ -15,6 +15,7 @@ import { pluralRu } from "../lib/plural";
 import type { ImportPlan, ParsedRow, PlanRow, RowVerdict } from "../lib/importRows";
 import { Modal, ModalHeader } from "./Modal";
 import { SectionEmpty } from "./SectionEmpty";
+import { toast } from "../store/useToastStore";
 import { Badge } from "./Badge";
 
 /**
@@ -465,6 +466,8 @@ export function ImportXlsxModal({
                 setBusy(true);
                 try {
                   await onCreate(chosen, hold);
+                } catch (error) {
+                  toast(error instanceof Error ? error.message : "Не удалось создать операции", { tone: "err", aboveModal: true });
                 } finally {
                   setBusy(false);
                 }

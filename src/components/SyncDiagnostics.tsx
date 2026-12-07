@@ -1,6 +1,8 @@
+import { DataSettingsDisclosure } from "./DataSettingsDisclosure";
 import { useEffect, useState } from "react";
 import { appErrors } from "../lib/appErrors";
-import { Check, ClipboardCopy, Stethoscope } from "lucide-react";
+import { toast } from "../store/useToastStore";
+import { ClipboardCopy, Stethoscope } from "lucide-react";
 import { useZenmoneyStore, type PushMode } from "../store/useZenmoneyStore";
 import { useCloudSettingsStore } from "../store/useCloudSettingsStore";
 import { useSyncLogStore } from "../store/useSyncLogStore";
@@ -15,7 +17,7 @@ import {
   nextAutoRetryAt,
   type SyncFailure,
 } from "../lib/syncDiagnostics";
-import { InfoPopover } from "./InfoPopover";
+
 
 const PUSH_MODE_LABEL: Record<PushMode, string> = {
   off: "Выключена",
@@ -37,7 +39,6 @@ export function SyncDiagnostics() {
   const pushFailure = useZenmoneyStore((s) => s.pushFailure);
   const loginMethod = useZenmoneyStore((s) => s.loginMethod);
   const pending = usePendingChanges();
-  const [copied, setCopied] = useState(false);
   const [manualText, setManualText] = useState<string | null>(null);
 
   // Текущее время — состоянием: «следующая автопопытка» сравнивается с ним, а
@@ -107,47 +108,30 @@ export function SyncDiagnostics() {
     try {
       await navigator.clipboard.writeText(text);
       setManualText(null);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2500);
+      toast("Отчёт скопирован", { tone: "ok" });
     } catch {
       // Буфер обмена недоступен (нет разрешения, не https) — показываем текст,
       // чтобы скопировать руками.
       setManualText(text);
+      toast("Буфер обмена недоступен. Скопируйте текст отчёта вручную.", { tone: "err" });
     }
   }
 
   return (
-    <div className="rounded-xl border border-border bg-panel2/30 p-4 mt-4 space-y-3">
-      <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div className="font-medium text-sm flex items-center gap-2 min-w-0">
-          <Stethoscope className="w-4 h-4 text-accent" />
-          Диагностика синхронизации
-          <InfoPopover label="Зачем это">
-            <p>
-              Если синхронизация перестала работать, нажмите «Скопировать отчёт» и пришлите текст автору. В нём
-              версия панели, браузер, на каком шаге и с каким ответом сервера случилась ошибка, размеры данных и
-              очереди правок.
-            </p>
-            <p className="mt-2">Токена, сумм и названий в отчёте нет.</p>
-          </InfoPopover>
-        </div>
+    <DataSettingsDisclosure id="sync-diagnostics" icon={Stethoscope} title="Диагностика синхронизации"
+      status={failing || isFailureActive(pushFailure) ? "Есть ошибка" : undefined} warning>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm text-muted">Отчёт для поддержки. Токен, суммы и названия в него не входят.</p>
         <button type="button" onClick={copyReport} className="btn-ghost text-sm">
-          {copied ? <Check className="w-4 h-4 text-income" /> : <ClipboardCopy className="w-4 h-4" />}
-          {copied ? "Скопировано" : "Скопировать отчёт"}
+          <ClipboardCopy className="w-4 h-4" /> Скопировать отчёт
         </button>
       </div>
 
-      <div className="flex items-start flex-wrap gap-x-8 gap-y-3 text-sm">
+      <div className="grid grid-cols-2 gap-3 border-t border-border/70 pt-3 text-sm lg:grid-cols-4">
         <div>
           <div className="label mb-1">Последняя удачная</div>
           <div>{when(lastSyncAt)}</div>
         </div>
-        <FailureFact title="Ошибка синхронизации" failure={pullFailure} active={failing} />
-        <FailureFact
-          title="Ошибка отправки"
-          failure={pushFailure}
-          active={isFailureActive(pushFailure)}
-        />
         {retryAt !== null && (
           <div>
             <div className="label mb-1">Следующая автопопытка</div>
@@ -164,6 +148,15 @@ export function SyncDiagnostics() {
         </div>
       </div>
 
+      <div className="grid gap-3 border-t border-border/70 pt-3 text-sm lg:grid-cols-2">
+        <FailureFact title="Ошибка синхронизации" failure={pullFailure} active={failing} />
+        <FailureFact
+          title="Ошибка отправки"
+          failure={pushFailure}
+          active={isFailureActive(pushFailure)}
+        />
+      </div>
+
       {manualText !== null && (
         <textarea
           readOnly
@@ -173,7 +166,7 @@ export function SyncDiagnostics() {
           onFocus={(e) => e.currentTarget.select()}
         />
       )}
-    </div>
+    </DataSettingsDisclosure>
   );
 }
 
@@ -188,7 +181,7 @@ function FailureFact({
   active: boolean;
 }) {
   return (
-    <div className="min-w-0 max-w-[420px]">
+    <div className="min-w-0 break-words">
       <div className="label mb-1">{title}</div>
       {!failure ? (
         <div>Нет</div>

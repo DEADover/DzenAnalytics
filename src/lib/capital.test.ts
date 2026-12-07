@@ -1,7 +1,46 @@
 import { describe, it, expect } from "vitest";
-import { capitalPeriodStart, capitalSlice, capitalSummary, clipBalances, thinBalances } from "./capital";
+import { capitalBreakdown, capitalPeriodStart, capitalSlice, capitalSummary, clipBalances, thinBalances, type CapitalAccount } from "./capital";
+import { sumMoney } from "./money";
 
 const pts = (rows: [string, number][]) => rows.map(([date, net]) => ({ date, net }));
+
+describe("capitalBreakdown (#152)", () => {
+  const account = (balanceBase: number, patch: Partial<CapitalAccount> = {}): CapitalAccount =>
+    ({ balanceBase, type: "ccard", creditLimit: 0, savings: false, ...patch });
+
+  it.each([250.11, -250.11])("разделяет остатки по типу и учитывает знак долга %s", (personalDebt) => {
+    const accounts = [
+      account(1250.87),
+      account(0.01, { type: "cash" }),
+      account(500.05, { savings: true }),
+      account(personalDebt, { type: "debt" }),
+      account(-34.21, { type: "loan" }),
+      account(-48.81, { creditLimit: 1000 }),
+      account(-12.97, { type: "credit" }),
+      account(-20.03),
+      account(-0.02, { type: "" }),
+    ];
+    const parts = capitalBreakdown(accounts);
+    expect(parts).toEqual({
+      cash: 1250.88,
+      savings: 500.05,
+      owedToYou: Math.max(0, personalDebt),
+      owedByYou: Math.min(0, personalDebt),
+      loans: -95.99,
+      negativeBalances: -20.05,
+    });
+    expect(sumMoney(Object.values(parts))).toBe(sumMoney(accounts.map((a) => a.balanceBase)));
+  });
+
+  it("показывает встречные долги при нулевом сальдо и сверяет остаток до копейки", () => {
+    const debts = { owedToYou: 80.12, owedByYou: 80.12 };
+    expect(capitalBreakdown([], debts)).toMatchObject({ owedToYou: 80.12, owedByYou: -80.12 });
+    const accounts = [account(-1.06, { type: "debt" })];
+    const parts = capitalBreakdown(accounts, debts);
+    expect(parts).toMatchObject({ owedToYou: 80.12, owedByYou: -81.18 });
+    expect(sumMoney(Object.values(parts))).toBe(-1.06);
+  });
+});
 
 describe("capitalPeriodStart", () => {
   it("минус N месяцев от сегодня", () => {

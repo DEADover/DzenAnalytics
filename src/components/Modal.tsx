@@ -5,6 +5,7 @@ import {
   useId,
   useLayoutEffect,
   useRef,
+  type KeyboardEventHandler,
   type ReactNode,
 } from "react";
 import { SURFACE_ATTR } from "./Popover";
@@ -76,6 +77,7 @@ export function Modal({
   layer = "modal",
   initialFocus = true,
   closeOnEscape = true,
+  onKeyDown,
   className,
   tourId,
   children,
@@ -102,6 +104,7 @@ export function Modal({
    * этой клавишей закрываются списки и календарь, и окно уезжало бы с ними.
    */
   closeOnEscape?: boolean;
+  onKeyDown?: KeyboardEventHandler<HTMLDivElement>;
   /** Доп. классы окна: фиксированная высота и т. п. */
   className?: string;
   /** Метка для обучения (`data-tour`) — окно подсвечивает тур. */
@@ -241,6 +244,7 @@ export function Modal({
         aria-labelledby={label ? undefined : titleId}
         aria-label={label}
         aria-describedby={describedBy}
+        onKeyDown={onKeyDown}
         className={clsx(
           "w-full flex flex-col max-h-[calc(100dvh-2rem)] rounded-2xl border bg-panel shadow-2xl outline-none animate-modal-in",
           WIDTH[width],

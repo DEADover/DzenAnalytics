@@ -1,4 +1,47 @@
-import { connectZen, expect, test } from "./harness";
+import { connectZen, expect, readMeta, test } from "./harness";
+
+test("переключатель скрытия действий меняется после записи настройки", async ({ page }) => {
+  await connectZen(page, "/settings?tab=interface");
+  const setting = page.getByRole("switch", { name: "Скрыть столбец действий" });
+  const time = page.getByRole("switch", { name: "Показывать столбец «Время»" });
+  await expect(setting).not.toBeChecked();
+  await expect(time).not.toBeChecked();
+
+  // Задерживаем очередь записи IndexedDB, чтобы проверить состояние до коммита.
+  await page.evaluate(() => new Promise<void>((resolve, reject) => {
+    const opening = indexedDB.open("dzenanalytics");
+    opening.onerror = () => reject(opening.error);
+    opening.onsuccess = () => {
+      const db = opening.result;
+      const transaction = db.transaction("meta", "readwrite");
+      const meta = transaction.objectStore("meta");
+      let held = true;
+      window.addEventListener("release-display-write", () => { held = false; }, { once: true });
+      transaction.oncomplete = () => db.close();
+      const hold = () => {
+        meta.get("displaySettings").onsuccess = () => { if (held) hold(); };
+      };
+      hold();
+      resolve();
+    };
+  }));
+  try {
+    await setting.click();
+    await expect(setting).not.toBeChecked({ timeout: 1000 });
+    await time.click();
+    await expect(time).toBeChecked();
+  } finally {
+    await page.evaluate(() => window.dispatchEvent(new Event("release-display-write")));
+  }
+  await expect(setting).toBeChecked();
+  await expect.poll(() => readMeta(page, "displaySettings")).toMatchObject({
+    hideActionsColumn: true,
+    timeColumn: true,
+  });
+  await page.reload();
+  await expect(setting).toBeChecked();
+  await expect(time).toBeChecked();
+});
 
 test("скрытый столбец действий сохраняется и меню работает в операциях и счетах", async ({ page }) => {
   const settings = "/settings?tab=interface";
@@ -10,6 +53,9 @@ test("скрытый столбец действий сохраняется и �
   await expect(setting).toBeChecked();
   await page.reload();
   await expect(setting).toBeChecked();
+  if (process.env.E2E_SHOTS) {
+    await setting.locator("xpath=../..").screenshot({ path: `${process.env.E2E_SHOTS}/actions-hidden-setting.png` });
+  }
 
   await page.goto("/transactions");
   const operation = page.locator("main .op-row").filter({ hasText: "Перекрёсток" });
@@ -43,12 +89,18 @@ test("скрытый столбец действий сохраняется и �
   await expect(analytics).toHaveAttribute("aria-pressed", "false");
   await expect(account.getByRole("button", { name: "Изменить счёт" })).toHaveCount(0);
   await account.click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "К графику" })).toBeVisible();
   await page.getByRole("menuitem", { name: "Изменить счёт" }).click();
   await expect(page.getByRole("dialog")).toBeVisible();
 
   await page.goto(settings);
   await setting.click();
   await expect(setting).not.toBeChecked();
+  await page.reload();
+  await expect(setting).not.toBeChecked();
+  if (process.env.E2E_SHOTS) {
+    await setting.locator("xpath=../..").screenshot({ path: `${process.env.E2E_SHOTS}/actions-visible-setting.png` });
+  }
   await page.goto("/accounts");
   await expect(accounts.getByRole("columnheader", { name: "Действия" })).toBeVisible();
   await expect(accounts.getByRole("columnheader", { name: "В аналитике" })).toHaveCount(0);

@@ -67,6 +67,11 @@ export function isDebtAccountType(type: string | null | undefined): boolean {
   return DEBT_TYPES.has(type ?? "");
 }
 
+/** Кредит или карта с ненулевым кредитным лимитом. */
+export function isLoanOrCreditCard(account: { type: string; creditLimit: number }): boolean {
+  return account.type === "loan" || (account.type === "ccard" && Math.abs(account.creditLimit) >= 0.01);
+}
+
 /**
  * Задолженности — долги и кредиты: на них не остаток, а долг. Нужны там, где
  * важно, есть ли на счёте СВОИ деньги («Свободные деньги»), а не тип операции.

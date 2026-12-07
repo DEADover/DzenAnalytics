@@ -1,5 +1,6 @@
+import { DataSettingsRow } from "./DataSettingsDisclosure";
 import { tableRowMenu } from "../store/useTableRowMenu";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { Select } from "./Select";
 import {
   ChevronDown,
@@ -57,13 +58,10 @@ const PAGE_SIZE_OPTIONS = [10, 20, 50, 100];
 const DEFAULT_PAGE_SIZE = 10;
 
 interface SyncLogProps {
-  /** Render bare (no card, lighter heading) — for embedding inside the
-   *  «Двусторонняя синхронизация с Дзен-мани» card instead of standing as its
-   *  own section. */
+  /** Без внешней карточки для размещения внутри настроек источника данных. */
   embedded?: boolean;
-  /** Live status (queue size, last push…) shown on the heading line. Rendered
-   *  in a fixed-height slot so the row doesn't jump as the text changes. */
-  status?: ReactNode;
+  /** Строка диагностики между заголовком журнала и таблицей на всю ширину. */
+  afterToggle?: ReactNode;
 }
 
 /** Колонки журнала — для своей ширины столбцов. «Тип» резиновый. */
@@ -78,10 +76,8 @@ const LOG_COLUMNS: ResizeColumn[] = [
 ];
 const LOG_MD_ONLY = { fresh: "hidden md:table-column", total: "hidden md:table-column", duration: "hidden md:table-column" };
 
-export function SyncLog({ embedded, status }: SyncLogProps = {}) {
+export function SyncLog({ embedded, afterToggle }: SyncLogProps = {}) {
   const entries = useSyncLogStore((s) => s.entries);
-  const loaded = useSyncLogStore((s) => s.loaded);
-  const hydrate = useSyncLogStore((s) => s.hydrate);
   const clear = useSyncLogStore((s) => s.clear);
 
   // Раскрыт ли журнал. Живёт в настройках оформления: вид должен пережить
@@ -92,10 +88,6 @@ export function SyncLog({ embedded, status }: SyncLogProps = {}) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [pageSize, setPageSize] = useState<number>(DEFAULT_PAGE_SIZE);
   const [page, setPage] = useState<number>(1);
-
-  useEffect(() => {
-    if (!loaded) hydrate();
-  }, [loaded, hydrate]);
 
   const totalPages = Math.max(1, Math.ceil(entries.length / pageSize));
   // Clamp page if entries shrink (e.g. after Clear) so we never end up
@@ -134,55 +126,12 @@ export function SyncLog({ embedded, status }: SyncLogProps = {}) {
   }
 
   return (
-    <div className={embedded ? undefined : "card card-pad"}>
-      <div className="flex items-center justify-between gap-3 flex-wrap">
-        {/* Заголовок — кнопка: журнал свёрнут по умолчанию, это отладочная
-            история, её открывают, когда что-то пошло не так. */}
-        <button
-          type="button"
-          onClick={() => setOpen(!open)}
-          aria-expanded={open}
-          className="flex items-center gap-2 text-left"
-        >
-          <ChevronRight
-            className={`w-4 h-4 shrink-0 text-muted transition-transform ${
-              open ? "rotate-90" : ""
-            }`}
-          />
-          <History className="w-5 h-5 text-accent" />
-          <span className="font-medium">Журнал синхронизаций</span>
-          {/* Record count as a labelled chip — a bare «· 8» next to the title
-              didn't say what it counted, and blended into the status text. */}
-          {entries.length > 0 && (
-            <span className="pill text-muted tabular-nums shrink-0">
-              {formatN(entries.length)}{" "}
-              {pluralRu(entries.length, ["запись", "записи", "записей"])}
-            </span>
-          )}
-        </button>
-        {/* Live status sits on the heading line. The slot keeps its height even
-            while empty, so the row never jumps as the text changes. */}
-        {status !== undefined && (
-          <div className="text-xs text-muted flex-1 min-w-0 min-h-5 flex items-center">
-            {status}
-          </div>
-        )}
-        {/* Размер страницы и очистка относятся к самому списку: пока он
-            свёрнут, чистить вслепую незачем. Но и выдёргивать их из потока
-            нельзя: `hidden` возвращал их в раскладку ровно в тот кадр, когда
-            поехала высота, и кнопки выскакивали рывком. Гасим прозрачностью —
-            место остаётся за ними, шапка не перестраивается.
-
-            На узком экране всё же убираем совсем: там шапка переносится, и
-            невидимая строка кнопок держала бы у свёрнутого журнала лишние
-            полсантиметра высоты — ровно та пустота, от которой избавляемся.
-            `inert` убирает их из обхода клавиатурой, пока они не видны. */}
-        <div
-          inert={!open}
-          className={`flex items-center gap-3 transition-opacity duration-500 ease-in-out ${
-            open ? "opacity-100" : "opacity-0 pointer-events-none max-sm:hidden"
-          }`}
-        >
+    <div className={embedded ? "contents" : "card card-pad"}>
+      <DataSettingsRow icon={History} title="Журнал синхронизаций" expanded={open} onClick={() => setOpen(!open)}
+        status={entries.length ? formatN(entries.length) + " " + pluralRu(entries.length, ["запись", "записи", "записей"]) : undefined} />
+      {afterToggle}
+      <Collapse open={open} keepMounted className="pb-3">
+        <div className="mb-3 flex flex-wrap items-center justify-end gap-3 px-3">
           <label className="text-xs text-muted flex items-center gap-2">
             Записей на странице:
             <Select
@@ -215,12 +164,6 @@ export function SyncLog({ embedded, status }: SyncLogProps = {}) {
             </button>
           )}
         </div>
-      </div>
-
-      {/* Отступ под заголовком — ВНУТРИ раскрывающейся части, а не `mb-3` у
-          шапки: снаружи он оставался и в свёрнутом виде, и под строкой висела
-          пустая полоса. */}
-      <Collapse open={open} keepMounted className="pt-3">
       {entries.length === 0 ? (
         <p className="text-xs text-muted">
           История пуста. После первой синхронизации, отправки правок или снимка
@@ -228,7 +171,7 @@ export function SyncLog({ embedded, status }: SyncLogProps = {}) {
         </p>
       ) : (
         <>
-          <div>
+          <div className="max-w-full overflow-x-auto">
             <table className={resize.custom ? "w-full table-fixed" : "w-full"}>
               {resize.colgroup({ className: LOG_MD_ONLY })}
               <thead>
@@ -448,22 +391,24 @@ function LogTableRow({
                 </Callout>
               )}
               {entry.details?.skipped && entry.details.skipped.length > 0 && (
-                <details>
+                <details className="settings-disclosure">
                   <summary className="text-accent cursor-pointer hover:underline">
                     Пропущенные правки ({entry.details.skipped.length})
                   </summary>
-                  <div className="mt-2 max-h-48 overflow-y-auto space-y-1 -mx-1 px-1">
-                    {entry.details.skipped.map((s) => (
-                      <div
-                        key={s.id}
-                        className="py-1 border-b border-border/40 last:border-b-0 text-muted"
-                      >
-                        <div className="font-mono text-[10px] truncate">
-                          {s.id}
+                  <div className="min-h-0 overflow-clip">
+                    <div className="mt-2 max-h-48 space-y-1 overflow-y-auto">
+                      {entry.details.skipped.map((s) => (
+                        <div
+                          key={s.id}
+                          className="py-1 border-b border-border/40 last:border-b-0 text-muted"
+                        >
+                          <div className="font-mono text-[10px] truncate">
+                            {s.id}
+                          </div>
+                          <div>{s.reason}</div>
                         </div>
-                        <div>{s.reason}</div>
-                      </div>
-                    ))}
+                      ))}
+                    </div>
                   </div>
                 </details>
               )}

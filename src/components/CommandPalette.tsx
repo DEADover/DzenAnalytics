@@ -219,7 +219,7 @@ export function CommandPalette({ open, onClose }: Props) {
         id: "filter:reset",
         group: "Действия",
         title: "Сбросить фильтры",
-        action: () => filtersStore.getState().reset(),
+        action: () => useSavedViewsStore.getState().resetAll(),
       },
       {
         id: "filter:no-transfers",
@@ -288,30 +288,7 @@ export function CommandPalette({ open, onClose }: Props) {
         group: "Виды",
         title: v.name,
         icon: Bookmark,
-        action: () => {
-          const f = filtersStore.getState();
-          // Период — одним присваиванием и только если вид его захватывает.
-          // Прежде здесь после `setPreset` сразу звался `setRange`, а тот
-          // принудительно ставит «Свои даты»: вид из палитры всегда применялся
-          // произвольным диапазоном, каким бы ни был его пресет. Признак
-          // «без периода» тут вообще не учитывался.
-          if (v.includePeriod ?? true) {
-            f.setPeriod({
-              preset: v.preset,
-              from: v.from,
-              to: v.to,
-              monthYM: v.monthYM ?? null,
-            });
-          }
-          f.resetSet("accounts");
-          f.resetSet("categories");
-          f.resetSet("currencies");
-          for (const a of v.accounts) f.toggleSet("accounts", a);
-          for (const c of v.categories) f.toggleSet("categories", c);
-          for (const c of v.currencies) f.toggleSet("currencies", c);
-          f.setSearch(v.search);
-          f.setExcludeTransfers(v.excludeTransfers);
-        },
+        action: () => useSavedViewsStore.getState().apply(v),
       });
     }
 

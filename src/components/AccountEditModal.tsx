@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import {
   Scale,
   Lock,
   Archive,
   Percent,
+  PiggyBank,
 } from "lucide-react";
 import clsx from "clsx";
 import { SwitchIndicator } from "./Switch";
@@ -16,6 +17,12 @@ import { AccountLogo } from "./AccountLogo";
 import { Select } from "./Select";
 import { DateField } from "./DateField";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "./Modal";
+
+const ACCOUNT_TYPE_OPTIONS = [...new Set(ACCOUNT_KINDS.map(({ type }) => type))]
+  .map((type) => ({ value: type, label: accountKindLabel(type) }));
+
+// Дзен-мани показывает отдельный признак у наличных, карт и банковских счетов.
+const EDITABLE_SAVINGS_TYPES = new Set(["cash", "ccard", "checking"]);
 
 /** Единицы срока в том виде, в каком их принимает Дзен-мани. */
 const TERM_UNITS: { value: ZenTermUnit; label: string }[] = [
@@ -107,11 +114,12 @@ interface Props {
  */
 export function AccountEditModal({ account, pending, onClose }: Props) {
   // Стартовые значения: кэш плюс уже накопленная правка.
+  const savedSavings = account.savings ?? false;
   const eff = {
     title: pending?.title ?? account.title,
     type: pending?.type ?? account.type,
     inBalance: pending?.inBalance ?? account.inBalance,
-    savings: pending?.savings ?? account.savings,
+    savings: pending?.savings ?? savedSavings,
     private: pending?.private ?? account.private,
     archive: pending?.archive ?? account.archive,
     creditLimit: pending?.creditLimit ?? account.creditLimit,
@@ -195,16 +203,14 @@ export function AccountEditModal({ account, pending, onClose }: Props) {
   // Вклад и кредит — «срочные» счета: у них Дзен-мани хранит дату открытия,
   // ставку и срок. У остальных видов дата игнорируется.
   const isTermAccount = type === "deposit" || type === "loan";
-  // У счёта может стоять вид, которого нет в списке выбора («Долги», «Кошелёк»
-  // — их заводит сам Дзен-мани). Добавляем его в список, иначе поле окажется
-  // пустым и человек не поймёт, что у него за счёт.
-  const currentKind = accountKindLabel(type, savings);
-  const kindOptions = ACCOUNT_KINDS.some((k) => k.label === currentKind)
-    ? ACCOUNT_KINDS.map((k) => ({ value: k.label, label: k.label }))
-    : [
-        { value: currentKind, label: currentKind },
-        ...ACCOUNT_KINDS.map((k) => ({ value: k.label, label: k.label })),
-      ];
+  const canEditSavings = EDITABLE_SAVINGS_TYPES.has(type);
+  // При смене типа на срочный используем его обычное значение. Для уже
+  // существующего вклада или кредита сохраняем признак из Дзен-мани.
+  const nextSavings = canEditSavings ? savings : type === eff.type ? eff.savings : type === "deposit";
+  const typeLabel = accountKindLabel(type);
+  const typeOptions = ACCOUNT_TYPE_OPTIONS.some((option) => option.value === type)
+    ? ACCOUNT_TYPE_OPTIONS
+    : [{ value: type, label: typeLabel }, ...ACCOUNT_TYPE_OPTIONS];
   // Перевод обычного счёта во вклад/кредит Дзен-мани отвергнет: он требует
   // ставку, срок, капитализацию и периодичность выплат, а их в редакторе нет.
   // Параметры вклада собираем в один патч: они меняются вместе и вместе же
@@ -250,7 +256,7 @@ export function AccountEditModal({ account, pending, onClose }: Props) {
       title: title.trim() !== account.title ? title.trim() : undefined,
       type: type !== account.type ? type : undefined,
       inBalance: inBalance !== account.inBalance ? inBalance : undefined,
-      savings: savings !== account.savings ? savings : undefined,
+      savings: nextSavings !== savedSavings ? nextSavings : undefined,
       private: isPrivate !== account.private ? isPrivate : undefined,
       archive: archive !== account.archive ? archive : undefined,
       creditLimit:
@@ -277,7 +283,7 @@ export function AccountEditModal({ account, pending, onClose }: Props) {
             className="rounded-xl shrink-0"
           />
         }
-        overline={accountKindLabel(type, savings)}
+        overline={typeLabel}
         title={title || "Без названия"}
       />
 
@@ -334,18 +340,11 @@ export function AccountEditModal({ account, pending, onClose }: Props) {
 
         <div>
           <div className="label mb-1">Вид счёта</div>
-          {/* Вид — это пара (type, savings): «Накопительный счёт» в Дзен-мани
-              хранится как обычный счёт с признаком накопительного, поэтому
-              отдельного переключателя «Накопительный» здесь нет. */}
           <Select
-            value={accountKindLabel(type, savings)}
-            options={kindOptions}
-            onChange={(label) => {
-              const k = ACCOUNT_KINDS.find((x) => x.label === label);
-              if (!k) return;
-              setType(k.type);
-              setSavings(k.savings);
-            }}
+            ariaLabel="Вид счёта"
+            value={type}
+            options={typeOptions}
+            onChange={setType}
           />
         </div>
 
@@ -447,6 +446,15 @@ export function AccountEditModal({ account, pending, onClose }: Props) {
               on={inBalance}
               onToggle={() => setInBalance((v) => !v)}
             />
+            {canEditSavings && (
+              <FlagRow
+                icon={<PiggyBank className="w-4 h-4" />}
+                label="Накопительный счёт"
+                hint="В отчётах учитывать переводы на этот счёт как сбережения."
+                on={savings}
+                onToggle={() => setSavings((v) => !v)}
+              />
+            )}
             <FlagRow
               icon={<Lock className="w-4 h-4" />}
               label="Личный"
@@ -522,23 +530,27 @@ function FlagRow({
   on: boolean;
   onToggle: () => void;
 }) {
+  const id = useId();
   return (
     <button
       type="button"
       onClick={onToggle}
       role="switch"
       aria-checked={on}
+      aria-labelledby={`${id}-label`}
+      aria-describedby={`${id}-hint`}
       className={clsx(
         "w-full flex items-center gap-3 rounded-lg border px-3 py-2 text-left transition-colors",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70",
         on
           ? "border-accent bg-accent/10"
           : "border-border hover:bg-panel2/60"
       )}
     >
-      <span className={clsx("shrink-0", on ? "text-accent" : "text-muted")}>{icon}</span>
+      <span aria-hidden="true" className={clsx("shrink-0", on ? "text-accent" : "text-muted")}>{icon}</span>
       <span className="min-w-0 flex-1">
-        <span className="block text-sm">{label}</span>
-        <span className="block text-xs text-muted truncate">{hint}</span>
+        <span id={`${id}-label`} className="block text-sm">{label}</span>
+        <span id={`${id}-hint`} className="block text-xs text-muted">{hint}</span>
       </span>
       {/* Пилюля общая с настройками — одна форма у булевого контрола во всём
           сервисе. Кликается вся строка, поэтому здесь только её вид. */}

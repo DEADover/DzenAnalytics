@@ -1,6 +1,7 @@
 import { useMemo, useState, useRef } from "react";
-import { Upload, AlertTriangle, Trash2, Download, Database, RefreshCw, Loader2, Clock, History, CloudDownload } from "lucide-react";
-import { SettingsSectionHeader } from "../../components/SettingsSectionHeader";
+import { Upload, Trash2, Download, RefreshCw, Loader2, History, CloudDownload } from "lucide-react";
+import { Link } from "react-router-dom";
+import { DataSettingsDisclosure } from "../../components/DataSettingsDisclosure";
 import { InfoPopover, InfoTerm } from "../../components/InfoPopover";
 import { Select } from "../../components/Select";
 import { useDataStore } from "../../store/useDataStore";
@@ -19,26 +20,25 @@ import { BackupComparison } from "../../components/BackupComparison";
 import { RestoreWizardModal } from "../../components/RestoreWizardModal";
 import { useRestoreWizardStore } from "../../store/useRestoreWizardStore";
 
-/**
- * Вкладка «Бэкапы» настроек: копии по расписанию, снимки облака, восстановление. Вынесена из страницы настроек — у каждой вкладки свой файл.
- */
-export function BackupSettings({
-  currentUserId,
-  onOpenSource,
-}: {
-  /** Кто подключён — снимки облака показываем только его. `null` — кэша нет. */
-  currentUserId: number | null;
-  /** Перейти на вкладку «Источник» (подключить Дзен-мани). */
-  onOpenSource: () => void;
-}) {
+const BACKUP_INTERVALS = [
+  { value: "off", label: "Не делать" },
+  { value: "hour", label: "Каждый час" },
+  { value: "day", label: "Каждый день" },
+  { value: "week", label: "Каждую неделю" },
+] satisfies { value: BackupInterval; label: string }[];
+
+/** Локальные копии и снимки Дзен-мани в разделе «Файлы и хранение». */
+export function BackupSettings({ currentUserId }: { currentUserId: number | null }) {
   const cloudSnapshots = useCloudSnapshotStore((s) => s.snapshots);
   const transactions = useDataStore((s) => s.transactions);
   const zenToken = useZenmoneyStore((s) => s.token);
   const backupInterval = useBackupStore((s) => s.interval);
-  const backupLastAt = useBackupStore((s) => s.lastBackupAt);
   const cloudSnapshotsBusy = useCloudSnapshotStore((s) => s.busy);
-  const cloudSnapshotsError = useCloudSnapshotStore((s) => s.error);
   const takeCloudSnapshot = useCloudSnapshotStore((s) => s.takeSnapshot);
+  async function createSnapshot(aboveModal = false) {
+    const error = await takeCloudSnapshot();
+    toast(error ?? "Снимок аккаунта создан", { tone: error ? "err" : "ok", aboveModal });
+  }
   const deleteCloudSnapshot = useCloudSnapshotStore((s) => s.deleteSnapshot);
   const downloadCloudSnapshot = useCloudSnapshotStore((s) => s.download);
   const importCloudSnapshot = useCloudSnapshotStore((s) => s.importFromFile);
@@ -59,7 +59,6 @@ export function BackupSettings({
   const runBackupNow = useBackupStore((s) => s.runNow);
   const backupRef = useRef<HTMLInputElement>(null);
   const [backupBusy, setBackupBusy] = useState(false);
-  const [backupMsg, setBackupMsg] = useState<string | null>(null);
   /**
    * Скачать бэкап руками.
    *
@@ -71,15 +70,12 @@ export function BackupSettings({
    */
   async function exportBackup() {
     setBackupBusy(true);
-    setBackupMsg(null);
     try {
       await runBackupNow();
-      // Имя файла и его размер не показываем: браузер и так сообщает о
-      // скачивании, а строка оставалась висеть рядом с кнопкой навсегда.
-      setBackupMsg(null);
+      toast("Копия данных создана", { tone: "ok" });
     } catch (e) {
-      setBackupMsg(
-        `Копия не скачалась. Попробуйте ещё раз${e instanceof Error && e.message ? ` (${e.message})` : ""}`
+      toast(
+        `Копия не скачалась. Попробуйте ещё раз${e instanceof Error && e.message ? ` (${e.message})` : ""}`, { tone: "err" }
       );
     } finally {
       setBackupBusy(false);
@@ -90,7 +86,6 @@ export function BackupSettings({
     // «текущие данные будут заменены?», человек соглашался — и только потом
     // узнавал, что файл вообще не тот. Страшный вопрос ради ничего.
     let dump: Record<string, unknown>;
-    setBackupMsg(null);
     try {
       // Тем же чтением, что и у снимков: копию часто пересылают себе архивом,
       // и «сервис не принял мой же бэкап» — плохой конец истории.
@@ -100,10 +95,11 @@ export function BackupSettings({
       dump = parseAndValidateBackup(text) as unknown as Record<string, unknown>;
     } catch (e) {
       // Разбор и распаковка бросают готовые фразы «что не так и что делать».
-      setBackupMsg(
+      toast(
         e instanceof Error && e.message
           ? e.message
-          : "Файл копии не прочитался. Выберите файл копии сервиса (.json) и попробуйте ещё раз"
+          : "Файл копии не прочитался. Выберите файл копии сервиса (.json) и попробуйте ещё раз",
+        { tone: "err" }
       );
       return;
     }
@@ -125,8 +121,8 @@ export function BackupSettings({
       const restoredCount = Array.isArray(dump.transactions)
         ? dump.transactions.length
         : 0;
-      setBackupMsg(
-        `Восстановлено: ${formatNum(restoredCount)} ${pluralRu(restoredCount, ["операция", "операции", "операций"])}. Обновляем страницу…`
+      toast(
+        `Восстановлено: ${formatNum(restoredCount)} ${pluralRu(restoredCount, ["операция", "операции", "операций"])}. Обновляем страницу…`, { tone: "ok" }
       );
       // Перезагрузка, а не поимённое пере-чтение сторов.
       //
@@ -137,33 +133,24 @@ export function BackupSettings({
       // сторы поднимаются штатным путём, и забыть что-то физически нельзя.
       setTimeout(() => window.location.reload(), 1200);
     } catch (e) {
-      setBackupMsg(
+      toast(
         `Данные из копии не восстановились. Обновите страницу и попробуйте ещё раз${
           e instanceof Error && e.message ? ` (${e.message})` : ""
-        }`
+        }`, { tone: "err" }
       );
     } finally {
       setBackupBusy(false);
     }
   }
   return (
-    <>
-
-      <section className="card-tray card-pad space-y-5">
-        {/* Обе копии на одной странице, друг под другом: раньше их развели
-            вкладками, и рядом они никогда не показывались — а разница между
-            ними как раз в том, что одна не заменяет другую. */}
-        <SettingsSectionHeader icon={History} title="Резервные копии" />
-
-        <BackupComparison />
-
-        <>
-        <div className="rounded-xl border border-border bg-panel2/30 p-4">
+    <DataSettingsDisclosure id="backups" tourId="backups" icon={History} title="Резервные копии"
+      status={backupInterval === "off" ? undefined : BACKUP_INTERVALS.find(({ value }) => value === backupInterval)?.label}>
+      <section aria-label="Копии данных сервиса" className="space-y-3 border-b border-border/70 pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
           {/* Что именно уезжает в файл — под знаком вопроса: это читают один
               раз, а место занимало постоянно, отодвигая сами кнопки вниз. */}
-          <div className="flex items-center gap-2 mb-3">
-            <Database className="w-4 h-4 text-accent shrink-0" />
-            <span className="text-sm font-medium">Копии данных сервиса</span>
+          <div className="flex items-center gap-2">
+            <h3 className="text-sm font-semibold">Копии данных сервиса</h3>
             <InfoPopover label="Что попадает в копию">
               <p>
                 Всё, что <InfoTerm>живёт только здесь</InfoTerm> и не приходит
@@ -191,68 +178,62 @@ export function BackupSettings({
               </p>
             </InfoPopover>
           </div>
-        <div className="flex flex-wrap gap-2">
-          <button
-            onClick={exportBackup}
-            disabled={backupBusy || transactions.length === 0}
-            className="btn-primary"
-          >
-            <Download className="w-4 h-4" />
-            Создать копию
-          </button>
-          <button
-            onClick={() => backupRef.current?.click()}
-            disabled={backupBusy}
-            className="btn-ghost"
-          >
-            <Upload className="w-4 h-4" />
-            Восстановить
-          </button>
-          <input
-            ref={backupRef}
-            type="file"
-            accept="application/json,.json,application/zip,.zip,application/gzip,.gz"
-            className="hidden"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) importBackup(f);
-              e.target.value = "";
-            }}
-          />
-          {backupMsg && (
-            <span className="text-xs text-muted self-center">{backupMsg}</span>
-          )}
+          <div className="flex flex-wrap gap-2">
+            <button
+              onClick={exportBackup}
+              disabled={backupBusy || transactions.length === 0}
+              className="btn-ghost text-sm"
+            >
+              <Download className="w-4 h-4" />
+              Создать копию
+            </button>
+            <button
+              onClick={() => backupRef.current?.click()}
+              disabled={backupBusy}
+              className="btn-ghost text-sm"
+            >
+              <Upload className="w-4 h-4" />
+              Восстановить из файла
+            </button>
+            <input
+              ref={backupRef}
+              type="file"
+              accept="application/json,.json,application/zip,.zip,application/gzip,.gz"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) importBackup(f);
+                e.target.value = "";
+              }}
+            />
+          </div>
         </div>
 
         {/* Расписание живёт ЗДЕСЬ ЖЕ, а не отдельной карточкой: это тот же
             самый бэкап, только скачанный без нажатия. Двумя блоками подряд он
             читался как вторая, чем-то другая функция. */}
-        <div className="flex items-center justify-between gap-3 flex-wrap border-t border-border pt-3 mt-4">
-          <div className="flex items-center gap-2 min-w-0 flex-wrap">
-            <Clock className="w-4 h-4 text-accent shrink-0" />
-            <span className="text-sm font-medium">По расписанию</span>
-            <InfoPopover label="Как работает расписание">
-              <p>
-                Та же копия, только скачивается сама — раз в час, день или
-                неделю. Сервис проверяет срок при открытии и дальше примерно
-                каждые десять минут. К имени файла добавляется «-auto».
-              </p>
-              <p>
-                Срок считается от <InfoTerm>последней копии</InfoTerm>, в том
-                числе сделанной вручную: если копия только что готова,
-                повторять её через час незачем.
-              </p>
-              <p>
-                Копия создаётся, только пока сервис открыт: закрытую вкладку
-                браузер к сроку не разбудит. О скачивании он покажет
-                уведомление — так и должно быть.
-              </p>
-            </InfoPopover>
-            <span className="text-xs text-muted">
-              {backupLastAt
-                ? `Последняя копия: ${new Date(backupLastAt).toLocaleString("ru-RU")}`
-                : "Копий ещё не было"}
-            </span>
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-medium">По расписанию</span>
+              <InfoPopover label="Как работает расписание">
+                <p>
+                  Та же копия, только скачивается сама — раз в час, день или
+                  неделю. Сервис проверяет срок при открытии и дальше примерно
+                  каждые десять минут. К имени файла добавляется «-auto».
+                </p>
+                <p>
+                  Срок считается от <InfoTerm>последней копии</InfoTerm>, в том
+                  числе сделанной вручную: если копия только что готова,
+                  повторять её через час незачем.
+                </p>
+                <p>
+                  Копия создаётся, только пока сервис открыт: закрытую вкладку
+                  браузер к сроку не разбудит. О скачивании он покажет
+                  уведомление — так и должно быть.
+                </p>
+              </InfoPopover>
+            </div>
           </div>
           <div className="w-44 shrink-0">
             <Select
@@ -260,116 +241,92 @@ export function BackupSettings({
               ariaLabel="Как часто создавать копию"
               value={backupInterval}
               onChange={(v) => setBackupInterval(v)}
-              options={[
-                { value: "off" as BackupInterval, label: "Не делать" },
-                { value: "hour" as BackupInterval, label: "Каждый час" },
-                { value: "day" as BackupInterval, label: "Каждый день" },
-                { value: "week" as BackupInterval, label: "Каждую неделю" },
-              ]}
+              options={BACKUP_INTERVALS}
             />
           </div>
         </div>
-      </div>
-        </>
+      </section>
 
         {/* Cloud snapshot — Phase 0 of two-way sync. Only available with
             an API token connected (there's nothing to snapshot in CSV
             mode). Stores up to 5 raw responses of POST /v8/diff/ so we
             can fall back to a known-good cloud state if a future push
             operation goes wrong. */}
+      <section id="cloud-snapshots" aria-label="Снимки аккаунта Дзен-мани" className="scroll-mt-24 space-y-3 pb-2">
         {zenToken ? (
-          <div className="rounded-xl border border-border bg-panel2/30 p-4">
-            <div className="flex items-center gap-2 mb-3">
-              <History className="w-4 h-4 text-accent shrink-0" />
-              <span className="text-sm font-medium">Снимки аккаунта Дзен-мани</span>
-              <InfoPopover label="Что попадает в снимок">
-                <p>
-                  Всё, что лежит в Дзен-мани: операции, счета, категории,
-                  контрагенты и планы. Снимок остаётся на этом компьютере, в
-                  облако не уходит, и его можно скачать файлом.
-                </p>
-                <p>
-                  Восстановление отправляет обратно в Дзен-мани всё, кроме{" "}
-                  <InfoTerm>«Планов месяца»</InfoTerm>: суммы бюджета по
-                  категориям снимок хранит, но не возвращает — при отправке они
-                  теряют подкатегории.
-                </p>
-                <p>
-                  Снимок — страховка перед{" "}
-                  <button
-                    type="button"
-                    onClick={onOpenSource}
-                    className="text-accent hover:underline"
-                  >
-                    двусторонней синхронизацией
-                  </button>
-                  : если отправка правок что-то испортит, прежнее состояние
-                  можно вернуть. Перед отправкой правок снимок делается и сам,
-                  а частоту можно настроить на вкладке «Данные».
-                </p>
-                <p>
-                  Хранятся последние <InfoTerm>пять</InfoTerm>: самый старый
-                  уступает место новому.
-                </p>
-              </InfoPopover>
-            </div>
-            <div className="flex flex-wrap items-center gap-3 mb-3">
-              <button
-                onClick={() => takeCloudSnapshot()}
-                disabled={cloudSnapshotsBusy}
-                className="btn-primary"
-              >
-                {cloudSnapshotsOp === "snapshot" ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <CloudDownload className="w-4 h-4" />
-                )}
-                {cloudSnapshotsOp === "snapshot" ? "Создаю снимок…" : "Создать снимок"}
-              </button>
-              {/* Одна кнопка на всё восстановление: выбор снимка, проверка,
-                  подготовка и заливка идут шагами внутри окна. На экране они
-                  занимали половину страницы и читались все сразу. */}
-              <button
-                onClick={() => {
-                  openRestoreWizard(visibleSnapshots[0]?.id ?? null);
-                  setRestoreWizardOpen(true);
-                }}
-                disabled={cloudSnapshotsBusy}
-                className="btn-ghost"
-              >
-                <RefreshCw className="w-4 h-4" />
-                Восстановить
-              </button>
-            </div>
-
-            {cloudSnapshotsError && (
-              <div className="text-xs text-expense flex items-start gap-2 mb-3">
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                <span>{cloudSnapshotsError}</span>
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+              <div className="flex items-center gap-2">
+                <h3 className="text-sm font-semibold">Снимки аккаунта Дзен-мани</h3>
+                <InfoPopover label="Что попадает в снимок">
+                  <p>
+                    Всё, что лежит в Дзен-мани: операции, счета, категории,
+                    контрагенты и планы. Снимок остаётся на этом компьютере, в
+                    облако не уходит, и его можно скачать файлом.
+                  </p>
+                  <p>
+                    Восстановление отправляет обратно в Дзен-мани всё, кроме{" "}
+                    <InfoTerm>«Планов месяца»</InfoTerm>: суммы бюджета по
+                    категориям снимок хранит, но не возвращает — при отправке они
+                    теряют подкатегории.
+                  </p>
+                  <p>
+                    Снимок — страховка перед{" "}
+                    <Link
+                      to="/settings?tab=source&source=api#data-source"
+                      className="text-accent hover:underline"
+                    >
+                      двусторонней синхронизацией
+                    </Link>
+                    : если отправка правок что-то испортит, прежнее состояние
+                    можно вернуть. Перед отправкой правок снимок делается и сам,
+                    а частоту можно выбрать в настройке «Копия облака перед отправкой» рядом с режимом отправки правок.
+                  </p>
+                  <p>
+                    Хранятся последние <InfoTerm>пять</InfoTerm>: самый старый
+                    уступает место новому.
+                  </p>
+                </InfoPopover>
               </div>
-            )}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  onClick={() => void createSnapshot()}
+                  disabled={cloudSnapshotsBusy}
+                  className="btn-ghost text-sm"
+                >
+                  {cloudSnapshotsOp === "snapshot" ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <CloudDownload className="w-4 h-4" />
+                  )}
+                  {cloudSnapshotsOp === "snapshot" ? "Создаю снимок…" : "Создать снимок"}
+                </button>
+                {/* Одна кнопка на всё восстановление: выбор снимка, проверка,
+                    подготовка и заливка идут шагами внутри окна. На экране они
+                    занимали половину страницы и читались все сразу. */}
+                <button
+                  onClick={() => {
+                    openRestoreWizard(visibleSnapshots[0]?.id ?? null);
+                    setRestoreWizardOpen(true);
+                  }}
+                  disabled={cloudSnapshotsBusy}
+                  className="btn-ghost text-sm"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  Восстановить из снимка
+                </button>
+              </div>
 
-            {/* Счётчик слотов — заголовком списка, а не подписью у кнопок:
-                он описывает список, и рядом с «Создать снимок» читался как
-                состояние кнопки. */}
-            <div className="flex items-baseline justify-between gap-3 mb-1">
-              <span className="caps-label">
-                {cloudSnapshots.length === 0 ? "Снимков ещё не было" : "Сохранённые снимки"}
-              </span>
-              {cloudSnapshots.length > 0 && (
-                <span className="text-xs text-muted tabular-nums">
-                  Занято {visibleSnapshots.length}{" "}
-                  {pluralRu(visibleSnapshots.length, ["слот", "слота", "слотов"])} из 5
-                </span>
-              )}
             </div>
+
+            {visibleSnapshots.length === 0 && <p className="text-xs text-muted">Снимков ещё не было</p>}
 
             {visibleSnapshots.length > 0 && (
-              <div className="text-xs space-y-1 -mx-1 px-1 max-h-72 overflow-y-auto">
+              <div className="max-h-72 divide-y divide-border/60 overflow-y-auto">
                 {visibleSnapshots.map((s) => (
                   <div
                     key={s.id}
-                    className="flex items-center gap-3 py-2 border-b border-border/40 last:border-b-0"
+                    className="flex items-center gap-2 py-2"
                   >
                     <div className="flex-1 min-w-0">
                       <div className="text-sm font-medium">
@@ -385,7 +342,13 @@ export function BackupSettings({
                       </div>
                     </div>
                     <button
-                      onClick={() => downloadCloudSnapshot(s.id)}
+                      onClick={async () => {
+                        try {
+                          await downloadCloudSnapshot(s.id);
+                        } catch {
+                          toast("Не удалось скачать снимок", { tone: "err" });
+                        }
+                      }}
                       className="btn-icon shrink-0"
                       title="Сохранить снимок файлом"
                       aria-label="Сохранить снимок файлом"
@@ -396,7 +359,11 @@ export function BackupSettings({
                       onClick={async () => {
                         // Без вопроса: снимок вернёт «Отменить» на плашке.
                         const undo = await snapshotDeletionUndo(s.id);
-                        await deleteCloudSnapshot(s.id);
+                        const error = await deleteCloudSnapshot(s.id);
+                        if (error) {
+                          toast(error, { tone: "err" });
+                          return;
+                        }
                         toast("Снимок удалён", {
                           undo: async () => {
                             await undo();
@@ -419,21 +386,27 @@ export function BackupSettings({
             {restoreWizardOpen && (
               <RestoreWizardModal
                 snapshots={visibleSnapshots}
-                onImportFile={(f) => importCloudSnapshot(f)}
-                onTakeSnapshot={() => takeCloudSnapshot()}
+                onImportFile={async (file) => {
+                  const error = await importCloudSnapshot(file);
+                  toast(error ?? "Снимок добавлен", { tone: error ? "err" : "ok", aboveModal: true });
+                }}
+                onTakeSnapshot={() => void createSnapshot(true)}
                 takingSnapshot={cloudSnapshotsOp === "snapshot"}
                 onClose={() => setRestoreWizardOpen(false)}
               />
             )}
 
-          </div>
+          </>
         ) : (
-          <div className="rounded-xl border border-border bg-panel2/30 p-4 text-sm text-muted">
-            Снимки аккаунта доступны только при подключённом Дзен-мани.
-            Подключите его на вкладке «Данные».
-          </div>
+          <p className="text-sm text-muted">
+            Для снимков аккаунта требуется подключение к Дзен-мани.{" "}
+            <Link to="/settings?tab=source&source=api#data-source" className="text-accent hover:underline">
+              Подключить Дзен-мани
+            </Link>
+          </p>
         )}
       </section>
-    </>
+      <BackupComparison />
+    </DataSettingsDisclosure>
   );
 }

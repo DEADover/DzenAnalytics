@@ -14,7 +14,8 @@ import {
 import { ChartContainer } from "../components/ChartContainer";
 import { Activity, BarChart3, LineChart as LineChartIcon } from "lucide-react";
 import { useDataStore } from "../store/useDataStore";
-import { useFiltersStore, applyFilters, FILTER_NONE } from "../store/useFiltersStore";
+import { applyFilters, FILTER_NONE } from "../store/useFiltersStore";
+import { useFiltersWithAvailableAccounts } from "../hooks/useFiltersWithAvailableAccounts";
 import { useReportPeriodStore } from "../store/useReportPeriodStore";
 import { useDrillStore } from "../store/useDrillStore";
 import { useAnalyticsTransactions } from "../hooks/useAnalyticsTransactions";
@@ -76,7 +77,7 @@ const NO_PAYEE = "— без получателя —";
 export function DynamicsPage() {
   const all = useAnalyticsTransactions();
   const base = useDataStore((s) => s.rates.base);
-  const filters = useFiltersStore();
+  const filters = useFiltersWithAvailableAccounts();
   const monthStartDay = useReportPeriodStore((s) => s.monthStartDay);
   const drill = useDrillStore((s) => s.show);
 

@@ -1,3 +1,4 @@
+import { toast } from "./useToastStore";
 import { create } from "zustand";
 import {
   loadSnapshot,
@@ -71,8 +72,6 @@ interface State {
   cleanupResult: CleanupResult | null;
   restoreProgress: RestoreProgress | null;
   restoreResult: RestoreResult | null;
-  /** Сколько операций успело уйти до падения — для фазы `partial`. */
-  error: string | null;
 
   /** Открыть мастер начисто. */
   open: (snapshotId: string | null) => void;
@@ -125,7 +124,6 @@ export const useRestoreWizardStore = create<State>((set, get) => ({
   cleanupResult: null,
   restoreProgress: null,
   restoreResult: null,
-  error: null,
 
   open: (snapshotId) => {
     // Начисто — кроме случая, когда работа идёт прямо сейчас: закрыли окно во
@@ -142,29 +140,28 @@ export const useRestoreWizardStore = create<State>((set, get) => ({
       cleanupResult: null,
       restoreProgress: null,
       restoreResult: null,
-      error: null,
     });
   },
 
   pick: (snapshotId) =>
     // Сменили снимок — согласие и сверка относятся уже не к нему.
-    set({ snapshotId, accepted: false, preflight: null, checkedAt: null, error: null }),
+    set({ snapshotId, accepted: false, preflight: null, checkedAt: null }),
 
   accept: (v) => set({ accepted: v }),
 
-  begin: () => set({ phase: "clear", error: null }),
+  begin: () => set({ phase: "clear" }),
 
-  back: () => set({ phase: "pick", preflight: null, checkedAt: null, error: null }),
+  back: () => set({ phase: "pick", preflight: null, checkedAt: null }),
 
   check: async () => {
     const { snapshotId, running } = get();
     if (!snapshotId || running) return;
     const token = useZenmoneyStore.getState().token;
     if (!token) {
-      set({ error: "Подключите Дзен-мани: без него проверять нечего" });
+      toast("Подключите Дзен-мани: без него проверять нечего", { tone: "err", aboveModal: true });
       return;
     }
-    set({ running: "check", error: null });
+    set({ running: "check" });
     try {
       // СНАЧАЛА синхронизация. Локальный кэш после «Начать всё сначала» ещё
       // полон, и без этого шага мастер докладывал бы старое состояние вечно.
@@ -186,10 +183,8 @@ export const useRestoreWizardStore = create<State>((set, get) => ({
         phase: phaseFor(result),
       });
     } catch (e) {
-      set({
-        running: null,
-        error: errText(e, "Не удалось проверить аккаунт. Попробуйте ещё раз"),
-      });
+      set({ running: null });
+      toast(errText(e, "Не удалось проверить аккаунт. Попробуйте ещё раз"), { tone: "err", aboveModal: true });
     }
   },
 
@@ -198,7 +193,7 @@ export const useRestoreWizardStore = create<State>((set, get) => ({
     if (running) return;
     const token = useZenmoneyStore.getState().token;
     if (!token) return;
-    set({ running: "cleanup", error: null, cleanupResult: null, cleanupProgress: null });
+    set({ running: "cleanup", cleanupResult: null, cleanupProgress: null });
     let result: CleanupResult;
     try {
       result = await cleanupDictionaries(token, { tags: true, merchants: true }, (p) =>
@@ -208,8 +203,8 @@ export const useRestoreWizardStore = create<State>((set, get) => ({
       set({
         running: null,
         cleanupProgress: null,
-        error: errText(e, "Не удалось удалить категории и контрагентов. Попробуйте ещё раз"),
       });
+      toast(errText(e, "Не удалось удалить категории и контрагентов. Попробуйте ещё раз"), { tone: "err", aboveModal: true });
       return;
     }
     set({ running: null, cleanupProgress: null, cleanupResult: result });
@@ -228,7 +223,7 @@ export const useRestoreWizardStore = create<State>((set, get) => ({
     const token = useZenmoneyStore.getState().token;
     if (!token) return;
     const cache = await loadZenCache();
-    set({ running: "restore", phase: "restoring", error: null, restoreProgress: null });
+    set({ running: "restore", phase: "restoring", restoreProgress: null });
     try {
       const result = await restoreSnapshotToCloud(
         snapshotId,
@@ -246,8 +241,8 @@ export const useRestoreWizardStore = create<State>((set, get) => ({
         running: null,
         restoreProgress: null,
         phase: "partial",
-        error: errText(e, "Восстановление прервалось на середине"),
       });
+      toast(errText(e, "Восстановление прервалось на середине"), { tone: "err", aboveModal: true });
     }
   },
 }));

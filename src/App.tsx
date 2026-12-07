@@ -63,7 +63,7 @@ import {
 import { useDataStore } from "./store/useDataStore";
 import { useThemeStore } from "./store/useThemeStore";
 import { useBackupStore } from "./store/useBackupStore";
-import { useZenmoneyStore, hasPendingPush } from "./store/useZenmoneyStore";
+import { useZenmoneyStore, hasPendingPush, pushInBackground } from "./store/useZenmoneyStore";
 import { useEditsStore } from "./store/useEditsStore";
 import { useDeletedStore } from "./store/useDeletedStore";
 import { useDeletedPayloadsStore } from "./store/useDeletedPayloadsStore";
@@ -390,9 +390,7 @@ function App() {
           return;
         }
         if (gate.action === "drop") return;
-        void useZenmoneyStore.getState().pushPendingEdits().catch(() => {
-          /* surfaced via pushError + sync log */
-        });
+        void pushInBackground();
       };
       timer = setTimeout(fire, 2000);
     };

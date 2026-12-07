@@ -1680,6 +1680,25 @@ describe("buildMirrorData — доходы вверх, расходы вниз",
     expect(data[2][cafe]).toBe(0);
   });
 
+  it("категория и подкатегории показывают свои операции без двойного подсчёта", () => {
+    const taxi = { category: "Транспорт", subcategory: "Такси", categoryFull: "Транспорт / Такси" };
+    const { data, layers } = buildMirrorData([
+      tx({ kind: "expense", category: "Транспорт", date: "2026-01-08", amountBase: 300 }),
+      tx({ kind: "expense", ...taxi, date: "2026-01-10", amountBase: 240.5 }),
+      tx({ kind: "refund", ...taxi, date: "2026-01-11", amountBase: 40 }),
+      tx({ kind: "expense", category: "Транспорт", date: "2026-02-08", amountBase: 500 }),
+      tx({ kind: "refund", ...taxi, date: "2026-02-10", amountBase: 90 }),
+    ]);
+    const parent = layers.find((layer) => layer.name === "Транспорт")!;
+    const child = layers.find((layer) => layer.name === taxi.categoryFull)!;
+    expect(child).toMatchObject({ category: "Транспорт", subcategory: taxi.categoryFull, total: 200.5 });
+    expect(parent.total).toBe(800);
+    expect(data.map((point) => [point[parent.key], point[child.key], point.expense])).toEqual([
+      [-300, -200.5, 500.5],
+      [-500, 0, 500],
+    ]);
+  });
+
   it("мелкие категории собираются в «Прочие»", () => {
     const many = ["А", "Б", "В", "Г"].map((c, i) =>
       tx({ kind: "expense", category: c, date: "2026-01-10", amountBase: 1000 * (4 - i) })

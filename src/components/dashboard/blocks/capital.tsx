@@ -12,17 +12,27 @@ import { rangeChange } from "../../../lib/rangeCompare";
 import { formatMoney, formatNum, formatPct, monthLabel, dayTitle, chartTooltipProps, chartColor, chartGridStroke, chartAxisStroke } from "../../../lib/format";
 import {
   CAPITAL_PERIODS,
+  capitalBreakdown,
   capitalPeriodStart,
   capitalSlice,
   capitalSummary,
   thinBalances,
+  type CapitalAccount,
+  type CapitalAccountScope,
   type CapitalPeriod,
   type CapitalPoint,
 } from "../../../lib/capital";
 import { SectionEmpty } from "../../SectionEmpty";
+import type { DebtBreakdown } from "../../../lib/debts";
 
 
 /* ─────────────────────────────  капитал  ───────────────────────────── */
+
+const ACCOUNT_SCOPE_LABEL: Record<CapitalAccountScope, string> = {
+  inBalance: "Только счета в балансе",
+  all: "Все счета, включая внебалансовые",
+  selected: "Счета по фильтру",
+};
 
 function CapitalTip({
   active,
@@ -60,8 +70,7 @@ function CapitalTip({
  *
  * Слева — ответ: капитал сегодня, изменение за выбранный период в деньгах и
  * процентах, крайние точки и средний прирост в месяц. Справа — кривая за тот
- * же период с пунктиром уровня на его начало: выше пунктира — прибавили,
- * ниже — потеряли.
+ * же период с пунктиром уровня на его начало. Под ними — разбивка остатков.
  *
  * Кривая та же, что «Совокупный баланс» на «Счетах», — числа совпадают.
  */
@@ -71,6 +80,8 @@ export function CapitalBlock({
   today,
   accounts,
   current,
+  debts,
+  accountScope,
 }: {
   series: CapitalPoint[];
   base: string;
@@ -78,7 +89,9 @@ export function CapitalBlock({
   /** Остаток сейчас — сумма остатков счетов; без него — последняя точка ряда. */
   current?: number | null;
   /** Счета главной — из них складывается разбивка «Из чего состоит». */
-  accounts: { balanceBase: number; savings: boolean; archive: boolean }[];
+  accounts: readonly CapitalAccount[];
+  debts?: Pick<DebtBreakdown, "owedToYou" | "owedByYou">;
+  accountScope?: CapitalAccountScope;
 }) {
   const [period, setPeriod] = useState<CapitalPeriod>("1y");
   const points = useMemo(
@@ -110,22 +123,16 @@ export function CapitalBlock({
       ? chartColor.income
       : chartColor.expense;
   const periodLabel = CAPITAL_PERIODS.find((p) => p.id === period)?.label ?? "";
-  // Из чего капитал состоит сегодня: деньги на обычных счетах, накопления и
-  // долги (кредитки, кредиты — всё, что в минусе).
-  const parts = useMemo(() => {
-    let cash = 0;
-    let saved = 0;
-    let debt = 0;
-    // Архивные с остатком — тоже: Дзен-мани их остаток в итогах учитывает, и
-    // без них разбивка не складывалась бы в число над ней.
-    for (const a of accounts) {
-      if (a.balanceBase < 0) debt += a.balanceBase;
-      else if (a.savings) saved += a.balanceBase;
-      else cash += a.balanceBase;
-    }
-    return { cash, saved, debt };
-  }, [accounts]);
-  const partsTotal = parts.cash + parts.saved + Math.abs(parts.debt);
+  const parts = useMemo(() => capitalBreakdown(accounts, debts), [accounts, debts]);
+  const breakdown = [
+    { key: "cash", label: "На счетах", amount: parts.cash, color: "bg-accent" },
+    { key: "savings", label: "Накопления", amount: parts.savings, color: "bg-income" },
+    { key: "owed-to-you", label: "Мне должны", amount: parts.owedToYou, color: "bg-accent2" },
+    { key: "owed-by-you", label: "Я должен", amount: parts.owedByYou, color: "bg-accent2/60" },
+    { key: "loans", label: "Кредиты и кредитки", amount: parts.loans, color: "bg-expense" },
+    { key: "negative", label: "Отрицательные остатки", amount: parts.negativeBalances, color: "bg-warn" },
+  ].filter(({ amount }) => amount !== 0);
+  const breakdownSize = breakdown.reduce((total, { amount }) => total + Math.abs(amount), 0);
 
   return (
     <>
@@ -134,9 +141,13 @@ export function CapitalBlock({
         info={
           <>
             <p>
-              Сумма остатков на счетах «в балансе» — та же, что «Совокупный
-              баланс» на «Счетах»: каждый счёт в своей валюте по курсу дня,
-              долги и кредитки с минусом.
+              Капитал — сумма остатков по счетам в базовой валюте по курсу дня.
+              Счета вне баланса добавляются одноимённой настройкой в разделе «Расчёты».
+              Если на Главной выбраны счета или участники, показываются их остатки.
+            </p>
+            <p>
+              По счёту «Долги» отдельно показано, сколько должны вам и сколько
+              должны вы. Часть остатка без контрагента учитывается по знаку.
             </p>
             <p>
               Изменение — от остатка на первый день периода до сегодняшнего.
@@ -167,15 +178,18 @@ export function CapitalBlock({
       {!summary ? (
         <SectionEmpty variant="compact">Истории остатков пока нет</SectionEmpty>
       ) : (
-        <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-5">
+        <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] md:grid-rows-[minmax(0,1fr)_auto] gap-x-5 gap-y-4">
           <div className="flex flex-col gap-3 min-w-0">
-            <div
-              className={`font-mono tabular-nums font-semibold text-3xl leading-none ${
-                summary.current < 0 ? "text-expense" : ""
-              }`}
-              style={{ wordSpacing: "-0.22em" }}
-            >
-              {formatMoney(summary.current, base)}
+            <div className="flex flex-col gap-1">
+              <div
+                className={`font-mono tabular-nums font-semibold text-3xl leading-none ${
+                  summary.current < 0 ? "text-expense" : ""
+                }`}
+                style={{ wordSpacing: "-0.22em" }}
+              >
+                {formatMoney(summary.current, base)}
+              </div>
+              {accountScope && <p className="text-xs text-muted">{ACCOUNT_SCOPE_LABEL[accountScope]}</p>}
             </div>
             <div
               className={`flex items-baseline gap-2 text-sm tabular-nums ${
@@ -227,44 +241,6 @@ export function CapitalBlock({
                 </>
               )}
             </dl>
-            {/* Низ колонки — из чего капитал состоит сегодня. Карточка выше
-                своего содержимого (высоту ряда задают соседи), и здесь было
-                пусто; разбивка отвечает на следующий вопрос после «сколько». */}
-            {partsTotal > 0 && (
-              <div className="mt-auto pt-3 border-t border-border">
-                <div className="label mb-2">Из чего состоит</div>
-                <div className="flex h-2 rounded-full overflow-hidden bg-border/60 mb-2">
-                  {[
-                    { v: parts.cash, c: "rgb(var(--c-accent))" },
-                    { v: parts.saved, c: "rgb(var(--c-income))" },
-                    { v: Math.abs(parts.debt), c: "rgb(var(--c-expense))" },
-                  ]
-                    .filter((x) => x.v > 0)
-                    .map((x, i) => (
-                      <div key={i} style={{ width: `${(x.v / partsTotal) * 100}%`, background: x.c }} />
-                    ))}
-                </div>
-                <div className="flex flex-col gap-1 text-sm">
-                  {[
-                    { label: "На счетах", v: parts.cash, c: "bg-accent" },
-                    { label: "Накопления", v: parts.saved, c: "bg-income" },
-                    { label: "Долги и кредиты", v: parts.debt, c: "bg-expense" },
-                  ]
-                    .filter((x) => x.v !== 0)
-                    .map((x) => (
-                      <div key={x.label} className="flex items-center justify-between gap-3">
-                        <span className="flex items-center gap-2 text-muted">
-                          <span className={`w-2 h-2 rounded-full ${x.c}`} aria-hidden />
-                          {x.label}
-                        </span>
-                        <span className={`tabular-nums ${x.v < 0 ? "text-expense" : ""}`}>
-                          {formatMoney(x.v, base)}
-                        </span>
-                      </div>
-                    ))}
-                </div>
-              </div>
-            )}
           </div>
           <div className="min-w-0 flex flex-col gap-2">
             {chart.length > 1 && (
@@ -394,6 +370,29 @@ export function CapitalBlock({
             </ChartContainer>
             </div>
           </div>
+          {breakdown.length > 0 && (
+            <div className="md:col-span-2 min-w-0 pt-3 border-t border-border">
+              <h4 className="label mb-2">Из чего состоит</h4>
+              <div className="flex h-2 rounded-full overflow-hidden bg-border/60 mb-3" aria-hidden="true">
+                {breakdown.map(({ key, amount, color }) => (
+                  <div key={key} className={color} style={{ width: `${(Math.abs(amount) / breakdownSize) * 100}%` }} />
+                ))}
+              </div>
+              <dl className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,15rem),1fr))] gap-x-6 gap-y-1.5 text-sm">
+                {breakdown.map(({ key, label, amount, color }) => (
+                  <div key={key} className="flex items-center justify-between gap-2">
+                    <dt className="flex items-center gap-2 text-muted">
+                      <span className={`w-2 h-2 shrink-0 rounded-full ${color}`} aria-hidden="true" />
+                      {label}
+                    </dt>
+                    <dd className={`shrink-0 tabular-nums ${amount < 0 ? "text-expense" : ""}`}>
+                      {formatMoney(amount, base)}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
+          )}
         </div>
       )}
     </>

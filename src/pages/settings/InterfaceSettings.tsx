@@ -17,6 +17,7 @@ import { TABLE_FONT_LABELS, useDisplayStore, type TableFontLevel } from "../../s
 import { useThemeStore } from "../../store/useThemeStore";
 import { useThemeModalStore } from "../../store/useThemeModalStore";
 import { useHeaderNavStore } from "../../store/useHeaderNavStore";
+import { toast } from "../../store/useToastStore";
 import { headerSections } from "../../lib/headerNav";
 import { SettingRange } from "../../components/Slider";
 import { withViewTransition } from "../../lib/viewTransition";
@@ -79,6 +80,8 @@ export function InterfaceSettings() {
   const setFeedPlanned = useDisplayStore((s) => s.setFeedPlanned);
   const filtersMode = useDisplayStore((s) => s.filtersMode);
   const setFiltersMode = useDisplayStore((s) => s.setFiltersMode);
+  const showTagFilter = useDisplayStore((s) => s.showTagFilter);
+  const setShowTagFilter = useDisplayStore((s) => s.setShowTagFilter);
   const hideThanks = useDisplayStore((s) => s.hideThanks);
   const quickSettingsOn = useDisplayStore((s) => s.quickSettings);
   const setQuickSettingsOn = useDisplayStore((s) => s.setQuickSettings);
@@ -666,14 +669,22 @@ export function InterfaceSettings() {
             </>
           }
           control={
-            <Switch checked={hideActionsColumn} label="Скрыть столбец действий" onChange={(on) => void setHideActionsColumn(on)} />
+            <Switch
+              checked={hideActionsColumn}
+              label="Скрыть столбец действий"
+              onChange={(on) => {
+                void setHideActionsColumn(on).catch(() => {
+                  toast("Не удалось сохранить настройку «Скрыть столбец действий»", { tone: "err" });
+                });
+              }}
+            />
           }
         />
       </div>
 
       <div className="card-tray card-pad">
         <SettingsSectionHeader icon={Funnel} title="Фильтры" className="mb-1" />
-        <p className="text-xs text-muted mb-3">Как работают общие фильтры и чьи счета в них попадают.</p>
+        <p className="text-xs text-muted mb-3">Настройка работы глобального (общего) фильтра.</p>
 
         <SettingRow
           tourId="filters-mode"
@@ -686,21 +697,11 @@ export function InterfaceSettings() {
           help={
             <>
               <p>
-                Общие фильтры — период, счета, категории, валюты и поиск —
-                работают на всех аналитических страницах. Показывать их можно
-                двумя способами.
+                <strong>По кнопке.</strong> Откройте панель кнопкой с ползунками
+                в шапке. Точка на кнопке означает, что заданы фильтры.
               </p>
               <p className="mt-2">
-                <strong>По кнопке в шапке.</strong> Панель не занимает места на
-                странице: открывается кнопкой с ползунками справа в шапке, с
-                любого места прокрутки выезжает поверх страницы и ничего не
-                сдвигает. Прячется той же кнопкой, клавишей Escape и при
-                переходе в другой раздел. Точка на кнопке — фильтры заданы.
-              </p>
-              <p className="mt-2">
-                <strong>На странице.</strong> Так работает по умолчанию:
-                панель стоит первым блоком каждой страницы и всегда на виду;
-                кнопки в шапке в этом случае нет.
+                <strong>На странице.</strong> Панель видна над содержимым раздела.
               </p>
             </>
           }
@@ -718,6 +719,30 @@ export function InterfaceSettings() {
         />
 
         <SettingRow
+          title="Показывать фильтр «Теги»"
+          status={showTagFilter ? "Показывается в панели фильтров" : "Не показывается в панели фильтров"}
+          help={
+            <>
+              <p>
+                При выборе нескольких тегов видны операции хотя бы с одним из них.
+                Источник тегов можно выбрать в разделе «Расчёты» → «Теги операций».
+              </p>
+              <p>
+                Если выключить настройку, поле «Теги» скроется после того, как
+                вы снимете все выбранные теги.
+              </p>
+            </>
+          }
+          control={
+            <Switch
+              checked={showTagFilter}
+              onChange={(on) => void setShowTagFilter(on)}
+              label="Показывать фильтр «Теги»"
+            />
+          }
+        />
+
+        <SettingRow
           title="Запоминать фильтры"
           status={
             rememberFilters
@@ -727,23 +752,13 @@ export function InterfaceSettings() {
           help={
             <>
               <p>
-                Обычно фильтры живут до перезагрузки вкладки: закрыли — открыли
-                чистым. Включите, и выбранные счета, статьи, валюты, поиск и
-                всё из <InfoTerm>«Дополнительно»</InfoTerm> вернутся такими же,
-                какими вы их оставили. Тогда же они начнут попадать в копию.
+                После перезагрузки восстановятся выбранные фильтры и текст поиска.
+                Эти настройки также войдут в резервную копию.
               </p>
               <p>
-                <strong>Период не запоминается</strong> — ни при включённой
-                памяти, ни при выключенной. Приложение всегда открывается на
-                текущем месяце: увидеть при запуске позапрошлый август и
-                гадать, куда делись деньги, — не то, ради чего его открывают.
-                Период, который нужно возвращать, стоит сохранить{" "}
-                <InfoTerm>видом</InfoTerm> — там он хранится по желанию.
-              </p>
-              <p>
-                Что выбрано, видно всегда: в панели сверху написано, сколько
-                счетов и статей отмечено, а кнопка слева показывает название
-                применённого вида или «Без фильтрации».
+                При открытии приложения период сбрасывается на текущий месяц.
+                Чтобы сохранить нужные даты, сохраните фильтр с галочкой
+                «Сохранять вместе с периодом».
               </p>
             </>
           }
@@ -779,17 +794,10 @@ export function InterfaceSettings() {
             help={
               <>
                 <p>
-                  К аккаунту Дзен-мани можно подключить несколько человек, и
-                  счёт можно пометить <InfoTerm>личным</InfoTerm> — тогда
-                  остальные его не видят ни в приложении, ни на сайте. Но
-                  в сервис такие счета приходят всем, поэтому прячем их мы.
+                  Скрывает операции по личным счетам других участников общего
+                  аккаунта Дзен-мани. Ваши личные и общие счета видны.
                 </p>
-                <p>
-                  Выключите, если на общем аккаунте вам нужнее видеть операции
-                  всех. Кто из участников вы, задаётся на вкладке{" "}
-                  <InfoTerm>«Данные»</InfoTerm> — без этого прятать не от кого
-                  и нечего.
-                </p>
+                <p>Чтобы включить настройку, отметьте себя на вкладке «Данные».</p>
               </>
             }
             control={

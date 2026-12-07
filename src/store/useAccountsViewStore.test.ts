@@ -23,12 +23,14 @@ describe("настройки страницы «Счета» — чтение и
       bankFilter: ["Т-Банк"],
       balanceScope: "in",
       onlySavings: true,
+      showZeroBalances: true,
       showArchived: true,
       sortBy: "alpha",
       sortDir: "asc",
       groupBy: "bank",
     };
     expect(normalize(saved)).toEqual(saved);
+    expect(persisted(saved)).toEqual(saved);
   });
 
   it("мусор из старой версии заменяется значением по умолчанию", () => {

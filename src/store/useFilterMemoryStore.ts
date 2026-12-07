@@ -19,122 +19,14 @@
 import { create } from "zustand";
 import * as db from "../lib/db";
 import { useFiltersStore } from "./useFiltersStore";
+import { isEmptySnapshot, restoreFilters, snapshotFilters, type FilterSnapshot } from "./filterSnapshot";
 
 const KEY = "filterMemory";
-
-/** Снимок фильтра — всё, что человек выбрал, кроме периода. */
-export interface FilterSnapshot {
-  accounts: string[];
-  categories: string[];
-  currencies: string[];
-  search: string;
-  excludeTransfers: boolean;
-  minAmount: number | null;
-  maxAmount: number | null;
-  types: string[];
-  onlyUncategorized: boolean;
-  hideZero: boolean;
-  onlyWithComment: boolean;
-  onlyWithoutComment: boolean;
-  onlyNew: boolean;
-}
 
 /** Что лежит в базе под `filterMemory`. */
 export interface FilterMemory {
   enabled: boolean;
   snapshot: FilterSnapshot | null;
-}
-
-/** Поля фильтра, которые снимаем. Структурно, а не через `FiltersState`:
- *  так функцию можно позвать из теста, не поднимая весь стор. */
-export interface FilterValues {
-  accounts: Set<string>;
-  categories: Set<string>;
-  currencies: Set<string>;
-  search: string;
-  excludeTransfers: boolean;
-  minAmount: number | null;
-  maxAmount: number | null;
-  types: Set<string>;
-  onlyUncategorized: boolean;
-  hideZero: boolean;
-  onlyWithComment: boolean;
-  onlyWithoutComment: boolean;
-  onlyNew: boolean;
-}
-
-/** Снять фильтр в вид, который переживёт JSON. Множества — массивами. */
-export function snapshotFilters(s: FilterValues): FilterSnapshot {
-  return {
-    accounts: [...s.accounts],
-    categories: [...s.categories],
-    currencies: [...s.currencies],
-    search: s.search,
-    excludeTransfers: s.excludeTransfers,
-    minAmount: s.minAmount,
-    maxAmount: s.maxAmount,
-    types: [...s.types],
-    onlyUncategorized: s.onlyUncategorized,
-    hideZero: s.hideZero,
-    onlyWithComment: s.onlyWithComment,
-    onlyWithoutComment: s.onlyWithoutComment,
-    onlyNew: s.onlyNew,
-  };
-}
-
-/** Пустой фильтр — ничего не выбрано. Такой снимок хранить незачем. */
-export function isEmptySnapshot(s: FilterSnapshot): boolean {
-  return (
-    s.accounts.length === 0 &&
-    s.categories.length === 0 &&
-    s.currencies.length === 0 &&
-    s.search.trim() === "" &&
-    !s.excludeTransfers &&
-    s.minAmount == null &&
-    s.maxAmount == null &&
-    s.types.length === 0 &&
-    !s.onlyUncategorized &&
-    !s.hideZero &&
-    !s.onlyWithComment &&
-    !s.onlyWithoutComment &&
-    !s.onlyNew
-  );
-}
-
-const strings = (v: unknown): string[] =>
-  Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
-const bool = (v: unknown): boolean => v === true;
-const numOrNull = (v: unknown): number | null =>
-  typeof v === "number" && Number.isFinite(v) ? v : null;
-
-/**
- * Разобрать снимок из базы или бэкапа обратно в значения фильтра.
- *
- * Читаем ЧУЖОЙ json — файл бэкапа человек мог править руками, да и сам формат
- * со временем меняется. Поэтому каждое поле приводим к своему типу, а не
- * доверяем ему на слово: строкой в `minAmount` можно уронить сравнение,
- * а мусором в множестве — спрятать все операции. `null` — снимка нет.
- */
-export function restoreFilters(raw: unknown): FilterValues | null {
-  if (!raw || typeof raw !== "object") return null;
-  const s = raw as Record<string, unknown>;
-  return {
-    accounts: new Set(strings(s.accounts)),
-    categories: new Set(strings(s.categories)),
-    currencies: new Set(strings(s.currencies)),
-    search: typeof s.search === "string" ? s.search : "",
-    excludeTransfers: bool(s.excludeTransfers),
-    minAmount: numOrNull(s.minAmount),
-    maxAmount: numOrNull(s.maxAmount),
-    types: new Set(strings(s.types)),
-    onlyUncategorized: bool(s.onlyUncategorized),
-    hideZero: bool(s.hideZero),
-    onlyWithComment: bool(s.onlyWithComment),
-    // «С комментарием» и «без» вместе не бывают: из правленного руками файла
-    // берём первое, иначе фильтр спрятал бы все операции.
-    onlyWithoutComment: bool(s.onlyWithoutComment) && !bool(s.onlyWithComment),
-    onlyNew: bool(s.onlyNew),
-  };
 }
 
 /** Пауза перед записью: фильтр меняется на каждую букву в поиске. */

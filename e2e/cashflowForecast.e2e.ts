@@ -34,6 +34,9 @@ test("сводка справа от графика, прогноз — по п�
   await expect(page.getByText("Помесячная сводка", { exact: true })).toHaveCount(0);
 
   await expect(panel.locator("tbody tr").first()).toBeVisible();
+  await expect(panel.getByRole("cell", { name: "Сентябрь 26 г.", exact: true })).toBeVisible();
+  const fitsPanel = () => panel.locator("[data-cashflow-scroll]").evaluate((el) => el.scrollWidth <= el.clientWidth);
+  expect(await fitsPanel()).toBe(true);
   // Строка — операции месяца.
   await panel.locator("tbody tr").first().click();
   await expect.poll(() => drillSubtitle(page)).toMatch(/^Месяц:\d+/);
@@ -44,6 +47,8 @@ test("сводка справа от графика, прогноз — по п�
   await expect(legendForecast(page)).toBeVisible();
   await forecastTab(page).click();
   await expect(panel).toHaveAttribute("aria-label", "Прогноз по месяцам");
+  await expect(panel.getByRole("cell", { name: "Декабрь 26 г.", exact: true })).toBeVisible();
+  expect(await fitsPanel()).toBe(true);
   const rows = await panel.locator("tbody tr").count();
   expect(rows).toBeGreaterThan(0);
   expect(rows).toBeLessThanOrEqual(6);

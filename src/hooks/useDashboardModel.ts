@@ -57,6 +57,9 @@ import {
 } from "../lib/dashboardModel";
 import type { Currency, Transaction } from "../types";
 import { accountKeyOf } from "../lib/accountKey";
+import { isDebtAccountType } from "../lib/accountType";
+import type { CapitalAccountScope } from "../lib/capital";
+import { debtsByCounterparty, type DebtBreakdown } from "../lib/debts";
 import { useAccountDirectory } from "./useAccountDirectory";
 import { roundMoney, sumMoney } from "../lib/money";
 
@@ -69,6 +72,7 @@ export interface DashboardAccount {
   nativeBalance: number;
   nativeCurrency: Currency;
   type: string;
+  creditLimit: number;
   savings: boolean;
   archive: boolean;
   offBalance: boolean;
@@ -109,6 +113,8 @@ export interface DashboardModel {
   /** Совокупный баланс и его история. */
   netWorth: number;
   netWorthSeries: { date: string; net: number }[];
+  capitalDebts?: Pick<DebtBreakdown, "owedToYou" | "owedByYou">;
+  capitalAccountScope?: CapitalAccountScope;
   accounts: DashboardAccount[];
   /**
    * Все счета с остатком — и в балансе, и вне его (`offBalance`), независимо
@@ -205,6 +211,7 @@ export interface DashboardModelOptions {
 
 export function useDashboardModel(opts: DashboardModelOptions = {}): DashboardModel {
   const analytics = useAnalyticsTransactions();
+  const allTransactions = useDataStore((s) => s.transactions);
   const transactions = opts.transactions ?? analytics;
   const accountKeys = opts.accountKeys ?? null;
   const rates = useDataStore((s) => s.rates);
@@ -321,6 +328,7 @@ export function useDashboardModel(opts: DashboardModelOptions = {}): DashboardMo
           nativeBalance: a.balance,
           nativeCurrency: a.currency,
           type: a.type,
+          creditLimit: a.creditLimit,
           savings: a.savings,
           archive: a.archive,
           offBalance: !a.inBalance,
@@ -342,21 +350,38 @@ export function useDashboardModel(opts: DashboardModelOptions = {}): DashboardMo
         nativeBalance: a.balance,
         nativeCurrency: base,
         type: "",
+        creditLimit: 0,
         savings: false,
         archive: false,
         offBalance: false,
       }))
       .sort((a, b) => Math.abs(b.balanceBase) - Math.abs(a.balanceBase));
   }, [liveAccounts, transactions, base, rates, dir]);
-  const accounts = useMemo(() => {
+  const includesAccount = useMemo(() => {
     // Счета из фильтра берём как есть: отметили счёт вне баланса — значит,
     // хотят его видеть, что бы ни стояло в «Расчётах».
-    if (accountKeys) {
-      const picked = new Set(accountKeys);
-      return accountsAll.filter((a) => picked.has(a.key));
-    }
-    return includeOffBalance ? accountsAll : accountsAll.filter((a) => !a.offBalance);
-  }, [accountsAll, includeOffBalance, accountKeys]);
+    const picked = accountKeys ? new Set(accountKeys) : null;
+    return (key: string, offBalance: boolean) => picked ? picked.has(key) : includeOffBalance || !offBalance;
+  }, [includeOffBalance, accountKeys]);
+  const accounts = useMemo(
+    () => accountsAll.filter((a) => includesAccount(a.key, a.offBalance)),
+    [accountsAll, includesAccount]
+  );
+  const capitalAccountScope: CapitalAccountScope | undefined = liveAccounts?.length
+    ? accountKeys !== null ? "selected" : includeOffBalance ? "all" : "inBalance"
+    : undefined;
+  const capitalDebts = useMemo(() => {
+    // У счёта с нулевым сальдо могут остаться встречные долги. Для такой
+    // разбивки нужны все проводки включённых счетов, даже вне периода.
+    const includedDebts = liveAccounts?.filter((a) =>
+      isDebtAccountType(a.type) && includesAccount(accountKeyOf(a), !a.inBalance)
+    );
+    if (!includedDebts?.length) return undefined;
+    return debtsByCounterparty(allTransactions, new Set(includedDebts.map((a) => a.title)), {
+      accountIds: new Set(includedDebts.map((a) => a.id)),
+      rates,
+    });
+  }, [allTransactions, includesAccount, liveAccounts, rates]);
 
   // С Дзен-мани «на счетах сейчас» — ровно сумма строк «Балансов счетов»:
   // те же остатки, по тому же курсу, до копейки. Последняя точка истории
@@ -520,6 +545,8 @@ export function useDashboardModel(opts: DashboardModelOptions = {}): DashboardMo
     prevMonth,
     netWorth,
     netWorthSeries,
+    capitalDebts,
+    capitalAccountScope,
     accounts,
     accountsAll,
     includeOffBalance,

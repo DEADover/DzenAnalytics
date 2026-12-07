@@ -77,7 +77,7 @@ test("две вкладки: синхронизация в одной обнов
 });
 
 test("смена аккаунта в другой вкладке сохраняет профиль и очередь синхронизации", async ({ page, context, zen }) => {
-  await connectZen(page, "/transactions");
+  await connectZen(page, "/settings?tab=source&source=api");
   const second = await context.newPage();
   await preparePage(second);
   await second.goto("/");
@@ -103,23 +103,38 @@ test("смена аккаунта в другой вкладке сохраня�
 
   const before = zen.pullStarts;
   await page.bringToFront();
+  const group = page.getByRole("group", { name: "Синхронизация с Дзен-мани", exact: true });
+  const arrow = group.getByRole("button", { name: "Другие действия синхронизации" });
+  await expect(group.getByRole("button", { name: "Синхронизировать", exact: true })).toBeEnabled();
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  const bounds = () => Promise.all([group.boundingBox(), arrow.boundingBox()]);
+  const idleBounds = await bounds();
+  const shots = process.env.E2E_SHOTS;
+  if (shots) await group.screenshot({ path: `${shots}/sync-size-idle.png` });
   const sync = page.getByRole("button", { name: "Синхронизация с Дзен-мани (только изменения)", exact: true });
   await sync.click();
   const waiting = page.getByRole("status").filter({ hasText: "Ожидает синхронизации" });
   await expect(waiting).toBeVisible();
   await expect(sync).toBeDisabled();
   await expect(sync.locator("svg.lucide-clock-3")).toBeVisible();
+  await expect(group.getByRole("button", { name: "Ожидает синхронизации" })).toBeDisabled();
+  expect(await bounds()).toEqual(idleBounds);
   await expect.poll(() => page.evaluate(async () => (await navigator.locks.query()).pending?.map((lock) => lock.name)))
     .toEqual([originalLock]);
   // Повторный клик по занятой кнопке не добавляет запрос.
   await sync.evaluate((button: HTMLButtonElement) => button.click());
   expect(zen.pullStarts).toBe(before);
 
-  zen.pullDelays.push(1000);
+  zen.pullDelays.push(shots ? 2000 : 1000);
   await second.evaluate((name) => window.dispatchEvent(new Event(name)), originalLock);
   await expect(page.getByRole("status").filter({ hasText: "Синхронизация выполняется" })).toBeAttached();
   await expect(sync.locator("svg.lucide-refresh-cw")).toHaveClass(/animate-spin/);
+  await expect(group.getByRole("button", { name: "Синхронизирую…" })).toBeDisabled();
+  expect(await bounds()).toEqual(idleBounds);
+  if (shots) await group.screenshot({ path: `${shots}/sync-size-busy.png` });
   await expect(page.getByText("Без изменений.", { exact: true })).toBeVisible();
   await expect(sync).toBeEnabled();
+  await expect(group.getByRole("button", { name: "Синхронизировать", exact: true })).toBeEnabled();
+  expect(await bounds()).toEqual(idleBounds);
   expect(zen.pullStarts).toBe(before + 1);
 });

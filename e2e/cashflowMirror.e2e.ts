@@ -3,16 +3,55 @@
  */
 import { test, expect, connectZen, horizontalOverflow } from "./harness";
 
-test("«Зеркало»: слои по сторонам оси, легенда, подсказка и операции месяца", async ({ page }) => {
+test("«Зеркало»: цвета категорий и подкатегорий, подсказка и операции месяца", async ({ page, zen }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
+  const colors: Record<string, number> = {
+    "tag-salary": 0x7c3aed,
+    "tag-food": 0x16a34a,
+    "tag-home": 0x2563eb,
+    "tag-cafe": 0xe11d48,
+    "tag-transport": 0x0891b2,
+    "tag-taxi": 0xf59e0b,
+    "tag-subs": 0xc026d3,
+  };
+  zen.patchFull = (diff) => {
+    const direct = diff.transaction.find((tx) => tx.tag?.includes("tag-taxi"));
+    const salary = diff.tag.find((tag) => tag.id === "tag-salary")!;
+    const bonus = diff.transaction.find((tx) => tx.tag?.includes(salary.id) && tx.date.startsWith("2026-07"))!;
+    return {
+      ...diff,
+      tag: [
+        ...diff.tag.map((tag) => ({ ...tag, color: colors[tag.id] ?? tag.color })),
+        { ...salary, id: "tag-mirror-bonus", title: "Премии", parent: salary.id, color: 0x0d9488 },
+      ],
+      transaction: [
+        ...diff.transaction.map((tx) => {
+          if (tx === direct) return { ...tx, tag: ["tag-transport"], outcome: 9_000 };
+          if (tx.tag?.includes("tag-taxi")) {
+            const factor = tx.date.startsWith("2026-08") ? 36 : 18;
+            return { ...tx, outcome: tx.outcome * factor };
+          }
+          return tx;
+        }),
+        { ...bonus, id: "tx-mirror-bonus", tag: ["tag-mirror-bonus"], income: 65_000 },
+      ],
+    };
+  };
   await connectZen(page, "/cashflow");
   const card = page.locator(".card-tray", { has: page.getByRole("radio", { name: "Зеркало" }).or(page.getByRole("button", { name: "Зеркало", exact: true })) }).first();
   await card.getByRole("radio", { name: "Зеркало" }).or(card.getByRole("button", { name: "Зеркало", exact: true })).first().click();
   await expect(card.getByText("Доходы и расходы по категориям", { exact: true })).toBeVisible();
-  // Подработки в тестовом аккаунте нет: доход — «Зарплата», расходы — несколько категорий.
   await expect(card.getByText("Зарплата", { exact: true })).toBeVisible();
+  await expect(card.getByText("Зарплата / Премии", { exact: true })).toBeVisible();
   const areas = card.locator(".recharts-area");
   await expect.poll(() => areas.count()).toBeGreaterThan(2);
+  await expect(card.getByText("Транспорт / Такси", { exact: true })).toBeVisible();
+  const fills = () => areas.locator(".recharts-area-area").evaluateAll((paths) => paths.map((path) => getComputedStyle(path).fill));
+  expect(await fills()).toEqual(expect.arrayContaining(["rgb(124, 58, 237)", "rgb(13, 148, 136)", "rgb(8, 145, 178)", "rgb(245, 158, 11)"]));
+  if (process.env.E2E_SHOTS) {
+    await page.mouse.move(0, 0);
+    await card.screenshot({ animations: "disabled", path: `${process.env.E2E_SHOTS}/cashflow-mirror-categories.png` });
+  }
 
   // Доходы целиком над осью, расходы — под ней: ни один слой не пересекает ноль.
   const crossing = await card.locator("svg.recharts-surface").first().evaluate((svg) => {
@@ -33,6 +72,7 @@ test("«Зеркало»: слои по сторонам оси, легенда,
   const box = (await surface.boundingBox())!;
   await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5);
   await expect(card.locator(".recharts-tooltip-wrapper").getByText("Итог месяца", { exact: true })).toBeVisible();
+  await expect(card.locator(".recharts-tooltip-wrapper").getByText("Транспорт / Такси", { exact: true })).toBeVisible();
   await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.5);
   const drill = () =>
     page.evaluate(async () => {

@@ -1,4 +1,5 @@
 import { isSyncBusy } from "../lib/syncDecisions";
+import { toast } from "./useToastStore";
 import { create } from "zustand";
 import * as db from "../lib/db";
 import { fetchDiff, pushDiff, type PushPayload, type ZenDeletion } from "../lib/zenmoney";
@@ -304,11 +305,13 @@ export const useCloudSettingsStore = create<State>((set, get) => ({
       s.accountId &&
       deletions.some((d) => d.object === "account" && String(d.id) === s.accountId)
     ) {
+      const notice = `Служебный счёт «${SERVICE_ACCOUNT_TITLE}» удалили в Дзен-мани, поэтому перенос настроек на этом устройстве выключен. Настройки в браузере остались.`;
       await persist({
         enabled: false,
         accountId: null,
-        notice: `Служебный счёт «${SERVICE_ACCOUNT_TITLE}» удалили в Дзен-мани, поэтому перенос настроек на этом устройстве выключен. Настройки в браузере остались.`,
+        notice,
       });
+      toast(notice, { tone: "err" });
       return cache;
     }
 
@@ -476,7 +479,9 @@ export const useCloudSettingsStore = create<State>((set, get) => ({
       });
       return nextCache;
     } catch (e) {
-      set({ error: e instanceof Error ? e.message : String(e) });
+      const error = e instanceof Error ? e.message : String(e);
+      set({ error });
+      toast(`Не удалось перенести настройки. ${error}`, { tone: "err" });
       return cache;
     } finally {
       set({ busy: false });

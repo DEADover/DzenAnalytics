@@ -3,11 +3,15 @@
  *
  * Кривая — та же, что «Совокупный баланс» на «Счетах» (`useNetWorthSeries`):
  * счета «в балансе», каждый в своей валюте по курсу дня. Здесь только
- * арифметика над ней: срез периода, изменение, крайние точки и прореживание
- * для графика.
+ * арифметика над ней и разбивка текущих остатков.
  */
 
+import { isDebtAccountType, isLoanOrCreditCard } from "./accountType";
+import type { DebtBreakdown } from "./debts";
+import { roundMoney } from "./money";
+
 export type CapitalPeriod = "3m" | "6m" | "1y" | "all";
+export type CapitalAccountScope = "all" | "inBalance" | "selected";
 
 export const CAPITAL_PERIODS: { id: CapitalPeriod; label: string; months: number | null }[] = [
   { id: "3m", label: "3 мес", months: 3 },
@@ -19,6 +23,47 @@ export const CAPITAL_PERIODS: { id: CapitalPeriod; label: string; months: number
 export interface CapitalPoint {
   date: string;
   net: number;
+}
+
+export interface CapitalAccount {
+  balanceBase: number;
+  type: string;
+  creditLimit: number;
+  savings: boolean;
+}
+
+/** Каждый остаток входит ровно в одну строку разбивки капитала. */
+export function capitalBreakdown(
+  accounts: readonly CapitalAccount[],
+  debts?: Pick<DebtBreakdown, "owedToYou" | "owedByYou">
+) {
+  let cash = 0;
+  let savings = 0;
+  let personalDebt = 0;
+  let loans = 0;
+  let negativeBalances = 0;
+  for (const account of accounts) {
+    const balance = account.balanceBase;
+    if (isDebtAccountType(account.type)) personalDebt += balance;
+    else if (balance < 0) {
+      if (account.type === "credit" || isLoanOrCreditCard(account)) loans += balance;
+      else negativeBalances += balance;
+    } else if (account.savings) savings += balance;
+    else cash += balance;
+  }
+  const owedToYou = roundMoney(debts?.owedToYou ?? 0);
+  const owedByYou = roundMoney(debts?.owedByYou ?? 0);
+  // Остаток счёта — опорное число, даже если часть долга была до начала
+  // загруженной истории. Остаток без контрагента учитывается по знаку.
+  const unallocated = roundMoney(personalDebt - owedToYou + owedByYou);
+  return {
+    cash: roundMoney(cash),
+    savings: roundMoney(savings),
+    owedToYou: roundMoney(owedToYou + Math.max(0, unallocated)),
+    owedByYou: roundMoney(-owedByYou + Math.min(0, unallocated)),
+    loans: roundMoney(loans),
+    negativeBalances: roundMoney(negativeBalances),
+  };
 }
 
 /** День, с которого начинается период: сегодня минус N месяцев. `null` — с начала истории. */

@@ -4,9 +4,11 @@ import {
   periodSignature,
   matchesView,
   hasWhatFilters,
+  useSavedViewsStore,
   type SavedView,
 } from "./useSavedViewsStore";
 import { useFiltersStore, type DatePreset } from "./useFiltersStore";
+import { snapshotFilters } from "./filterSnapshot";
 
 const view = (v: Partial<SavedView>): SavedView => ({
   id: "v1",
@@ -91,28 +93,15 @@ describe("periodSignature", () => {
 describe("применение сохранённого фильтра воспроизводит период целиком", () => {
   const f = () => useFiltersStore.getState();
 
-  /** То, что делает `applyView` с периодом. */
-  const applyPeriod = (v: SavedView) => {
-    if (v.includePeriod ?? true) {
-      f().setPeriod({
-        preset: v.preset,
-        from: v.from,
-        to: v.to,
-        monthYM: v.monthYM ?? null,
-      });
-    }
-  };
+  const applyPeriod = useSavedViewsStore.getState().apply;
 
   const liveState = () => ({
-    accounts: [...f().accounts],
-    categories: [...f().categories],
-    currencies: [...f().currencies],
-    search: f().search,
-    excludeTransfers: f().excludeTransfers,
+    ...snapshotFilters(f()),
     preset: f().preset,
     from: f().from,
     to: f().to,
     monthYM: f().monthYM,
+    windowShift: f().windowShift,
   });
 
   it("пресетный фильтр поверх произвольного диапазона не оставляет старых дат", () => {
@@ -153,5 +142,53 @@ describe("применение сохранённого фильтра восп�
     f().setPreset("30d");
     expect(f().from).toBeNull();
     expect(f().to).toBeNull();
+  });
+
+  it("восстанавливает все условия и сдвиг окна из JSON", () => {
+    useFiltersStore.setState({
+      users: new Set(["2", "1"]), types: new Set(["expense"]),
+      minAmount: 100, maxAmount: 500, onlyUncategorized: true, hideZero: true,
+      onlyWithComment: false, onlyWithoutComment: true, onlyNew: true,
+    });
+    const snapshot = snapshotFilters(f());
+    const saved = JSON.parse(JSON.stringify(view({ ...snapshot, includePeriod: true, preset: "30d", windowShift: -2 })));
+    f().reset();
+    applyPeriod(saved);
+    expect(snapshotFilters(f())).toEqual(snapshot);
+    expect(f().windowShift).toBe(-2);
+    expect(matchesView(saved, liveState())).toBe(true);
+    expect(matchesView(saved, { ...liveState(), windowShift: -1 })).toBe(false);
+    expect(matchesView(saved, { ...liveState(), onlyNew: false })).toBe(false);
+  });
+
+  it("старый фильтр и пункт «Без фильтрации» очищают отсутствующие отборы", () => {
+    const apply = useSavedViewsStore.getState().apply;
+    f().setRange("2026-09-01", "2026-09-30");
+    useFiltersStore.setState({ users: new Set(["1"]), onlyNew: true, minAmount: 50 });
+    f().setTagFilter(new Set(["Отпуск"]), "categories");
+    apply(view({ accounts: ["Карта"] }));
+    expect(f()).toMatchObject({
+      users: new Set(), tags: new Set(), tagFilterMode: null,
+      onlyNew: false, minAmount: null, preset: "custom",
+    });
+    f().setHideZero(true);
+    apply(null);
+    expect(hasWhatFilters(snapshotFilters(f()))).toBe(false);
+    expect(f().from).toBe("2026-09-01");
+    expect(useSavedViewsStore.getState().activeId).toBeNull();
+  });
+
+  it("восстанавливает теги с исходным способом отбора и учитывает его в изменениях", () => {
+    f().setTagFilter(new Set(["Ремонт", "Отпуск"]), "categories");
+    const saved = JSON.parse(JSON.stringify(view(snapshotFilters(f()))));
+    f().setTagFilter(new Set(["отпуск"]), "hashtags");
+    useSavedViewsStore.getState().apply(saved);
+    expect(f().tags).toEqual(new Set(["Отпуск", "Ремонт"]));
+    expect(f().tagFilterMode).toBe("categories");
+    expect(matchesView(saved, liveState())).toBe(true);
+    f().setTagFilter(f().tags, "hashtags");
+    expect(matchesView(saved, liveState())).toBe(false);
+    useSavedViewsStore.getState().resetAll();
+    expect(f()).toMatchObject({ tags: new Set(), tagFilterMode: null });
   });
 });

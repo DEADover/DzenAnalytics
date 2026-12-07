@@ -98,6 +98,44 @@ test("раскрытие: высота меняется плавно, свёрн
   await expect(page.locator(".collapse-box").first()).toHaveAttribute("data-open", "");
 });
 
+test("на вкладке «Данные» высота карточки плавно меняется в обе стороны", async ({ page }) => {
+  await connectZen(page, "/settings?tab=source");
+  const card = page.locator("#backups");
+  const toggle = () => card.evaluate(async (details: HTMLDetailsElement) => {
+    const summary = details.closest("section")!.querySelector(".data-section-summary")!;
+    const read = () => ({ right: details.offsetHeight, left: (summary as HTMLElement).offsetHeight });
+    const frames = [read()];
+    details.querySelector("summary")!.click();
+    const start = performance.now();
+    do {
+      await new Promise(requestAnimationFrame);
+      frames.push(read());
+    } while (performance.now() - start < 420);
+    const before = frames[0].right;
+    const after = frames.at(-1)!.right;
+    const low = Math.min(before, after);
+    const high = Math.max(before, after);
+    return {
+      before, after,
+      hasIntermediateHeight: frames.some(({ right }) => right > low && right < high),
+      leftHeights: [...new Set(frames.map(({ left }) => left))],
+    };
+  });
+  const opening = await toggle();
+  expect(opening.after).toBeGreaterThan(opening.before);
+  expect(opening.hasIntermediateHeight).toBe(true);
+  const closing = await toggle();
+  expect(closing.before).toBe(opening.after);
+  expect(closing.after).toBe(opening.before);
+  expect(closing.hasIntermediateHeight).toBe(true);
+  expect(new Set([...opening.leftHeights, ...closing.leftHeights]).size).toBe(1);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect(await toggle()).toEqual({
+    before: opening.before, after: opening.after,
+    leftHeights: opening.leftHeights, hasIntermediateHeight: false,
+  });
+});
+
 test("подстроки таблицы проявляются только при раскрытии нажатием", async ({ page }) => {
   await connectZen(page, "/categories");
   await expect(page.locator("tr.animate-tree-row")).toHaveCount(0);

@@ -1,18 +1,21 @@
-import { useEffect, useMemo, useState, useRef } from "react";
+import { useEffect, useState, useRef, type ReactNode } from "react";
 import { BackupSettings } from "./settings/BackupSettings";
 import { ProcessingSettings } from "./settings/ProcessingSettings";
 import { InterfaceSettings } from "./settings/InterfaceSettings";
-import { formatSyncResult } from "../hooks/useSyncCommands";
-import { Checkbox } from "../components/Checkbox";
-import { useNavigate, useSearchParams } from "react-router-dom";
-import { Upload, CheckCircle2, AlertTriangle, Trash2, Replace, Layers, Database, Cloud, RefreshCw, Loader2, KeyRound, ExternalLink, Eye, EyeOff, Link as LinkIcon, Unlink, Settings, History, CloudDownload, CloudUpload, Calculator, ALargeSmall, ArrowLeftRight, ArrowRight } from "lucide-react";
+import { sendPendingWithNotification, syncWithNotification, useSyncCommands } from "../hooks/useSyncCommands";
+import { Switch } from "../components/Switch";
+import { SyncActions } from "./settings/SyncActions";
+import { CurrentZenToken, ZenTokenForm } from "./settings/ZenTokenForm";
+import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { Clock3, Files, ListChecks, Upload, CheckCircle2, AlertTriangle, Trash2, Replace, Layers, Database, Cloud, Loader2, Link as LinkIcon, Settings, CloudUpload, Calculator, ALargeSmall, ArrowLeftRight, ArrowRight, UsersRound, Stethoscope, type LucideIcon } from "lucide-react";
 import { parseCsv } from "../lib/csv";
 import { isOAuthConfigured, startOAuth } from "../lib/oauth";
 import { SyncLog } from "../components/SyncLog";
+import { useSyncLogStore } from "../store/useSyncLogStore";
 import { SyncDiagnostics } from "../components/SyncDiagnostics";
-import { isAuthExpired } from "../lib/syncDiagnostics";
-import clsx from "clsx";
+import { isAuthExpired, isFailureActive } from "../lib/syncDiagnostics";
 import { OperationsSettings } from "../components/OperationsSettings";
+import { DataSettingsDisclosure } from "../components/DataSettingsDisclosure";
 import { SettingsSectionHeader } from "../components/SettingsSectionHeader";
 import { AccountsSettings } from "../components/AccountsSettings";
 import { PendingChangesModal } from "../components/PendingChangesModal";
@@ -20,16 +23,14 @@ import { CloudSettingsCard } from "../components/CloudSettingsCard";
 import { InfoPopover, InfoTerm } from "../components/InfoPopover";
 import { Segmented } from "../components/Segmented";
 import { Select } from "../components/Select";
-import { useDeletedStore } from "../store/useDeletedStore";
 import { useDataStore } from "../store/useDataStore";
-import { useZenmoneyStore } from "../store/useZenmoneyStore";
+import { getZenUsersFromCache, useZenmoneyStore } from "../store/useZenmoneyStore";
+import { useCloudSettingsStore } from "../store/useCloudSettingsStore";
+import type { ZenUserOption } from "../lib/zenUsers";
 import { isSyncBusy } from "../lib/syncDecisions";
 import { useCloudSnapshotStore } from "../store/useCloudSnapshotStore";
-import { useEditsStore } from "../store/useEditsStore";
-import { useDraftsStore } from "../store/useDraftsStore";
 import { confirm } from "../store/useConfirmStore";
 import { toast } from "../store/useToastStore";
-import { editUndo } from "../lib/undoable";
 import { pluralRu } from "../lib/plural";
 import { useBackupStore } from "../store/useBackupStore";
 import { useReportPeriodStore } from "../store/useReportPeriodStore";
@@ -39,11 +40,34 @@ import { formatNum, formatDate } from "../lib/format";
 import { usePendingChanges } from "../hooks/usePendingChanges";
 import * as db from "../lib/db";
 import { ImportXlsxCard } from "../components/ImportXlsxCard";
+import { useProfiles } from "../hooks/useProfiles";
+import { profileLabel } from "../lib/profiles";
 
 type Mode = "replace" | "merge";
 
 /** CSV прочитался, но ни одной операции в нём не нашлось. */
 const CSV_NO_ROWS = "В файле не нашлось ни одной операции. Проверьте, что это CSV-выгрузка из Дзен-мани.";
+
+function DataSectionSummary({ id, title, icon: Icon, children }: {
+  id: string;
+  title: string;
+  icon: LucideIcon;
+  children: ReactNode;
+}) {
+  return (
+    <div className="data-source-info data-section-summary flex items-center py-2.5">
+      <div className="flex items-start gap-3">
+        <span aria-hidden="true" className="data-source-icon">
+          <Icon className="h-6 w-6" />
+        </span>
+        <div className="min-w-0 pt-0.5">
+          <h2 id={id} className="text-lg font-semibold leading-tight tracking-tight">{title}</h2>
+          <div className="mt-1 space-y-0.5 break-words text-xs tabular-nums text-muted">{children}</div>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export function ImportPage() {
   const nav = useNavigate();
@@ -53,12 +77,13 @@ export function ImportPage() {
   const rates = useDataStore((s) => s.rates);
   const transactions = useDataStore((s) => s.transactions);
   const meta = useDataStore((s) => s.importMeta);
+  const { profiles, activeId } = useProfiles();
+  const activeProfile = profiles.find((p) => p.id === activeId) ?? profiles[0];
+  const cloudSettingsEnabled = useCloudSettingsStore((s) => s.enabled);
 
   // Zenmoney API sync state
   const zenToken = useZenmoneyStore((s) => s.token);
-  const zenStatus = useZenmoneyStore((s) => s.status);
-  const zenBusy = isSyncBusy(zenStatus);
-  const zenError = useZenmoneyStore((s) => s.error);
+  const { busy: zenBusy, queued, runIncremental, runFull } = useSyncCommands();
   const zenLastSyncAt = useZenmoneyStore((s) => s.lastSyncAt);
 
 
@@ -67,7 +92,6 @@ export function ImportPage() {
   const zenValidateAndSave = useZenmoneyStore((s) => s.validateAndSaveToken);
   const zenPullFailure = useZenmoneyStore((s) => s.pullFailure);
   const zenPushFailure = useZenmoneyStore((s) => s.pushFailure);
-  const zenSync = useZenmoneyStore((s) => s.sync);
   const zenRemoveToken = useZenmoneyStore((s) => s.removeToken);
   const autoSyncEnabled = useZenmoneyStore((s) => s.autoSyncEnabled);
   const autoSyncValue = useZenmoneyStore((s) => s.autoSyncValue);
@@ -82,59 +106,11 @@ export function ImportPage() {
   // repeating them above the table only made the block jump around.
   const lastPushAt = useZenmoneyStore((s) => s.lastPushAt);
   const setPushMode = useZenmoneyStore((s) => s.setPushMode);
-  const pushPendingEdits = useZenmoneyStore((s) => s.pushPendingEdits);
   const snapshotPolicy = useZenmoneyStore((s) => s.snapshotPolicy);
   const setSnapshotPolicy = useZenmoneyStore((s) => s.setSnapshotPolicy);
-  // Pending-edit count drives the push button label / disabled state.
-  const editsMap = useEditsStore((s) => s.edits);
-  const editsLoaded = useEditsStore((s) => s.loaded);
-  const editsHydrate = useEditsStore((s) => s.hydrate);
-  const clearManyEdits = useEditsStore((s) => s.clearMany);
-  useEffect(() => {
-    if (!editsLoaded) editsHydrate();
-  }, [editsLoaded, editsHydrate]);
-  const pendingEditCount = Object.keys(editsMap).length;
-  // Locally-created drafts (new operations) also go out on a Push, so the
-  // button/queue counts must include them — otherwise "4 new operations"
-  // reads as "Нет правок для отправки".
-  const draftsMap = useDraftsStore((s) => s.drafts);
-  const pendingDraftCount = Object.keys(draftsMap).length;
-  // Local deletions also push (and revert from the pending-changes modal), so
-  // they're part of the headline count — otherwise a delete-only state reads as
-  // «Нет изменений для отправки» yet the rollback button counts it (issue #19: 4, 5).
-  // Count ONLY deletions still backed by a cloud-cache row: those are the ones
-  // that still need a push AND that the rollback modal lists. Once pushed, the
-  // row drops out of `transactionsRaw`, but its id lingers in `deletedIds` as a
-  // permanent tombstone — counting the raw id-set overstated «pending» and
-  // disagreed with the modal, which showed an empty list while the button said N.
-  const deletedIds = useDeletedStore((s) => s.deletedIds);
-  const transactionsRaw = useDataStore((s) => s.transactionsRaw);
-  const deletedCount = useMemo(() => {
-    if (deletedIds.length === 0) return 0;
-    const rawIds = new Set(transactionsRaw.map((t) => t.id));
-    return deletedIds.reduce((n, id) => n + (rawIds.has(id) ? 1 : 0), 0);
-  }, [deletedIds, transactionsRaw]);
-  // Transaction-level queue — this is what the «посмотреть и откатить» modal
-  // lists, so it must stay exactly the set that modal can act on.
-  const pendingTotal = pendingEditCount + pendingDraftCount + deletedCount;
-  // Справочники ride the SAME push, but the rollback modal doesn't cover them,
-  // so they're counted apart and only folded into the headline/button. Without
-  // this, dictionary-only changes read as «Нет изменений для отправки» while the
-  // push would in fact send them. Count from the shared hook — a local copy here
-  // once missed accounts and budgets, and a plan-only change never left (#113).
-  const dictPendingCount = usePendingChanges().dictionaries;
-  const pendingAll = pendingTotal + dictPendingCount;
+  const pending = usePendingChanges();
+  const pendingAll = pending.total;
   const [pendingModalOpen, setPendingModalOpen] = useState(false);
-  // Orphaned edits: overrides whose transaction no longer exists in the data
-  // (e.g. edits made on a CSV import, then switched to API — ids changed). They
-  // can never apply or push, and a re-sync won't clear them, so we offer to
-  // prune them. Only meaningful once the dataset is loaded (avoid flagging
-  // everything as orphaned during an empty initial render).
-  const orphanEditIds = useMemo(() => {
-    if (transactions.length === 0) return [];
-    const ids = new Set(transactions.map((t) => t.id));
-    return Object.keys(editsMap).filter((id) => !ids.has(id));
-  }, [editsMap, transactions]);
 
   useEffect(() => {
     if (!zenLoaded) zenHydrate();
@@ -146,24 +122,23 @@ export function ImportPage() {
   const cloudSnapshotsLoaded = useCloudSnapshotStore((s) => s.loaded);
   const hydrateCloudSnapshots = useCloudSnapshotStore((s) => s.hydrate);
   const pruneForeignSnapshots = useCloudSnapshotStore((s) => s.pruneForeign);
-  // Current Zenmoney user id — read from the local cache. Lets us
-  // filter the snapshot list to "snapshots for the currently
-  // connected account only", so switching accounts doesn't surface
-  // foreign data. Null when there's no cache yet (CSV-only mode).
-  const [currentUserId, setCurrentUserId] = useState<number | null>(null);
+  // Справочник участников нужен и для совместного доступа, и для привязки снимков к аккаунту.
+  const [zenUsers, setZenUsers] = useState<ZenUserOption[]>([]);
+  const currentUserId = zenUsers[0]?.id ?? null;
+  const familyStatus = zenUsers.length > 1
+    ? `${formatNum(zenUsers.length)} ${pluralRu(zenUsers.length, ["участник", "участника", "участников"])}`
+    : zenUsers.length === 1 ? "Нет" : "Нет данных";
   useEffect(() => {
     let cancelled = false;
-    import("../lib/zenmoneyCache").then(({ loadZenCache }) => {
-      loadZenCache().then((cache) => {
-        if (!cancelled) setCurrentUserId(cache?.user?.[0]?.id ?? null);
-      });
+    getZenUsersFromCache().then((users) => {
+      if (!cancelled) setZenUsers(users ?? []);
     });
     return () => {
       cancelled = true;
     };
     // `cloudSnapshots` is in the deps so we refresh the lookup when
     // a sync or restore alters the cache user record.
-  }, [cloudSnapshots, zenLastSyncAt]);
+  }, [cloudSnapshots, transactions, zenLastSyncAt, zenToken]);
   // Подключили другой аккаунт — снимки прежнего выбрасываем. Слотов пять, и
   // занимать их копиями чужой базы незачем: восстановить в текущий аккаунт из
   // них всё равно нельзя без переноса, а место под свою страховку они съедают.
@@ -180,39 +155,11 @@ export function ImportPage() {
   }, [cloudSnapshotsLoaded, hydrateCloudSnapshots]);
 
   const [tokenDraft, setTokenDraft] = useState("");
-  const [tokenVisible, setTokenVisible] = useState(false);
-  const [syncSuccess, setSyncSuccess] = useState<string | null>(null);
 
-  // Top-level horizontal tab on the Settings page. Groups the five
-  // long sections (data source, currency, data-processing,
-  // reporting period, backups) into four logical buckets so the
-  // page stops being a 2000-line scroll.
-  type SettingsTab = "source" | "operations" | "interface" | "processing" | "backups";
-  // Вкладку можно открыть ссылкой: /settings?tab=operations. Так карточка
-  // «Разрезы данных» уводит прямо в справочник категорий, а не просто
-  // перезагружает ту же страницу.
-  const [searchParams] = useSearchParams();
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>(() => {
-    const q = searchParams.get("tab");
-    return q === "operations" || q === "interface" || q === "processing" || q === "backups"
-      ? q
-      : "source";
-  });
-  // Ссылка на другую вкладку с этой же страницы меняет только query — маршрут
-  // остаётся прежним, компонент не перемонтируется, и начального значения
-  // мало: без этого «справочник категорий» из карточки разрезов менял адрес,
-  // но оставлял открытой ту же вкладку.
-  useEffect(() => {
-    const q = searchParams.get("tab");
-    if (q === "source" || q === "operations" || q === "interface" || q === "processing" || q === "backups") {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setSettingsTab(q);
-    }
-  }, [searchParams]);
-
-  // Inner tab inside the Бэкапы section — local files vs cloud
-  // snapshots. Mirrors the Источник данных card pattern.
-
+  const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tab = searchParams.get("tab");
+  const settingsTab = tab === "operations" || tab === "interface" || tab === "processing" ? tab : "source";
 
   // Active tab in the unified "data source" card. Defaults to
   // whichever source the user is most likely interested in:
@@ -235,6 +182,18 @@ export function ImportPage() {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (q === "api" || q === "csv") setSourceTab(q);
   }, [searchParams]);
+  const sourceRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (location.hash === "#data-source" && settingsTab === "source" && sourceTab === "api") {
+      sourceRef.current?.scrollIntoView({ block: "start" });
+    }
+  }, [location.hash, location.key, settingsTab, sourceTab]);
+  const hasSyncHistory = useSyncLogStore((s) => s.entries.length > 0);
+  useEffect(() => {
+    const log = useSyncLogStore.getState();
+    if (settingsTab === "source" && !log.loaded) void log.hydrate();
+  }, [settingsTab]);
+  const hasSyncFailure = isFailureActive(zenPullFailure) || isFailureActive(zenPushFailure);
   // Дзен-мани перестал принимать токен — предлагаем войти заново, не отключая.
   const zenAuthExpired =
     isAuthExpired(zenPullFailure) || isAuthExpired(zenPushFailure);
@@ -264,66 +223,30 @@ export function ImportPage() {
   }
 
   async function connectToken() {
-    setSyncSuccess(null);
     if (!(await prepareApiSource())) return;
-    const ok = await zenValidateAndSave(tokenDraft);
-    if (ok) {
-      setTokenDraft("");
-      try {
-        const r = await zenSync({ force: true });
-        setSyncSuccess(formatSyncResult(r));
-      } catch {
-        /* error already in store */
-      }
-    }
+    if (await saveTokenDraft()) await syncWithNotification(true);
   }
 
-  /** Новый токен вместо непринятого: тот же аккаунт, кэш и правки на месте. */
-  async function replaceToken() {
-    setSyncSuccess(null);
-    const ok = await zenValidateAndSave(tokenDraft, "token");
-    if (!ok) return;
+  async function saveTokenDraft() {
+    if (!(await zenValidateAndSave(tokenDraft))) {
+      toast(useZenmoneyStore.getState().error || "Не удалось подключить Дзен-мани", { tone: "err" });
+      return false;
+    }
     setTokenDraft("");
-    await runSync();
+    return true;
+  }
+
+  async function replaceToken() {
+    if (await saveTokenDraft()) await runIncremental();
   }
 
   async function connectProvider() {
-    setSyncSuccess(null);
     // Только спрашиваем: стирать CSV здесь нельзя — вход у провайдера может
     // сорваться. Согласие уходит вместе с попыткой входа, а данные стираются
     // после возврата с проверенным токеном (`main.tsx`).
     const replace = await confirmReplaceCsv();
     if (replace === null) return;
     startOAuth({ replaceCsv: replace });
-  }
-
-  async function runSync() {
-    if (isSyncBusy(useZenmoneyStore.getState().status)) return;
-    setSyncSuccess(null);
-    try {
-      const r = await zenSync();
-      setSyncSuccess(formatSyncResult(r));
-    } catch {
-      /* error already in store */
-    }
-  }
-
-  async function runFullSync() {
-    setSyncSuccess(null);
-    const ok = await confirm({
-      title: "Полная синхронизация?",
-      message:
-        "Сбросит локальный кэш и заново скачает все данные. Используйте, если данные не сходятся или после массовых переименований категорий в Дзен-мани.",
-      confirmLabel: "Полная синхронизация",
-      tone: "warning",
-    });
-    if (!ok || isSyncBusy(useZenmoneyStore.getState().status)) return;
-    try {
-      const r = await zenSync({ force: true });
-      setSyncSuccess(formatSyncResult(r));
-    } catch {
-      /* error already in store */
-    }
   }
 
   async function disconnectToken() {
@@ -345,7 +268,7 @@ export function ImportPage() {
     });
     if (!ok || isSyncBusy(useZenmoneyStore.getState().status)) return;
     await zenRemoveToken();
-    setSyncSuccess(null);
+    toast("Дзен-мани отключён", { tone: "ok" });
   }
 
   const reportPeriodLoaded = useReportPeriodStore((s) => s.loaded);
@@ -357,14 +280,13 @@ export function ImportPage() {
   // Scheduled backup
   const backupLoaded = useBackupStore((s) => s.loaded);
   const backupHydrate = useBackupStore((s) => s.hydrate);
+  const lastBackupAt = useBackupStore((s) => s.lastBackupAt);
   useEffect(() => {
     if (!backupLoaded) backupHydrate();
   }, [backupLoaded, backupHydrate]);
 
   const [dragOver, setDragOver] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>(transactions.length > 0 ? "merge" : "replace");
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -372,8 +294,6 @@ export function ImportPage() {
 
 
   async function handleFile(file: File) {
-    setError(null);
-    setSuccess(null);
     // Guard: API token connected → confirm before mixing.
     if (zenToken) {
       const ok = await confirm({
@@ -402,21 +322,22 @@ export function ImportPage() {
       };
       if (mode === "merge" && transactions.length > 0) {
         const r = await mergeTransactions(result.transactions, importMeta);
-        setSuccess(
-          `Добавлено ${r.added} новых, пропущено ${r.duplicates} дубликатов. Всего: ${formatNum(transactions.length + r.added)}.`
+        toast(
+          `Добавлено ${r.added} новых, пропущено ${r.duplicates} дубликатов. Всего: ${formatNum(transactions.length + r.added)}.`, { tone: "ok" }
         );
       } else {
         await setTransactions(result.transactions, importMeta);
-        setSuccess(`Загружено ${formatNum(result.parsed)} ${pluralRu(result.parsed, ["операция", "операции", "операций"])}.`);
+        toast(`Загружено ${formatNum(result.parsed)} ${pluralRu(result.parsed, ["операция", "операции", "операций"])}.`, { tone: "ok" });
       }
-      setTimeout(() => nav("/"), 1500);
+      nav("/");
     } catch (e) {
-      setError(
+      toast(
         e instanceof Error && e.message === CSV_NO_ROWS
           ? CSV_NO_ROWS
           : `Файл не прочитался. Проверьте, что это CSV-выгрузка из Дзен-мани, и попробуйте ещё раз${
               e instanceof Error && e.message ? ` (${e.message})` : ""
-            }`
+            }`,
+        { tone: "err" }
       );
     } finally {
       setBusy(false);
@@ -430,6 +351,12 @@ export function ImportPage() {
     if (file) handleFile(file);
   }
 
+  if (tab === "backups") {
+    const params = new URLSearchParams(searchParams);
+    params.set("tab", "source");
+    return <Navigate to={{ search: params.toString(), hash: "#backups" }} replace />;
+  }
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -437,38 +364,27 @@ export function ImportPage() {
         title="Настройки"
       />
 
-      {/* Horizontal tab bar — top-level grouping for the long
-          Settings page. Each tab shows one logical bucket of
-          sections; sub-headings inside each tab keep their own
-          structure (e.g. "Резервные копии" → "Облачный снимок" +
-          "Push в облако"). */}
-      {/* Разделы настроек — общим `Segmented` крупной ступени, как
-          переключатели разделов на других страницах. `max-w-full` — чтобы на
-          телефоне дорожка листалась внутри себя, а не растягивала страницу:
-          без него прокрутка не включалась, и пять вкладок уходили за край. */}
       <Segmented
         tabs
         label="Разделы настроек"
         value={settingsTab}
-        onChange={setSettingsTab}
+        onChange={(next) => {
+          const params = new URLSearchParams(searchParams);
+          params.set("tab", next);
+          setSearchParams(params);
+        }}
         className="self-start -mt-1 scroll-soft-x max-w-full"
         options={[
           { value: "source", label: "Данные", icon: Database },
-          { value: "backups", label: "Бэкапы", icon: History },
           { value: "interface", label: "Оформление", icon: ALargeSmall },
           { value: "processing", label: "Расчёты", icon: Calculator },
           { value: "operations", label: "Справочники", icon: ArrowLeftRight },
         ]}
       />
 
-      {settingsTab === "source" && (<>
-      {/* Unified data-source card. Replaces what used to be three
-          separate islands (API status, CSV import, current database
-          summary) — they all answered "where's your data coming
-          from and what state is it in?". Now: source tabs at the
-          top, panel for the active source, current-data footer at
-          the bottom. */}
-      <section data-tour="source" className="card-tray card-pad space-y-5">
+      {settingsTab === "source" && (
+      <div className="grid w-full min-w-0 gap-4">
+      <section ref={sourceRef} id="data-source" data-tour="source" aria-label="Источник данных" className="card-tray card-pad min-w-0 scroll-mt-24 space-y-4">
         {/* Source tabs. A small green dot on the tab whose source
             is actually populated lets the user tell at a glance
             which mode they're in even if the active tab is the
@@ -487,7 +403,7 @@ export function ImportPage() {
             options={[
               {
                 value: "api",
-                label: "Дзен-мани API",
+                label: "Дзен-мани",
                 icon: Cloud,
                 title: "Онлайн-синхронизация с Дзен-мани по токену",
                 dot: zenToken ? "Источник активен" : undefined,
@@ -509,327 +425,220 @@ export function ImportPage() {
 
         {/* ── API panel ────────────────────────────────────────── */}
         {sourceTab === "api" && (
-          <div className="rounded-xl border border-border bg-panel2/30 p-4 space-y-3">
-            {/* Заголовок, а справа — состояние и расписание. Описание уехало под
-                знак вопроса: читают его один раз, а место занимало всегда. */}
-            <div className="flex items-center justify-between gap-3 flex-wrap">
-              <div className="font-medium text-sm flex items-center gap-2 min-w-0">
-                <Cloud className="w-4 h-4 text-accent" />
-                Дзен-мани API{" "}
-                <span className="text-muted text-xs font-normal">
-                  (онлайн-синхронизация)
+          <section aria-label="Подключение Дзен-мани"
+            className="data-settings-grid">
+            <div className="data-source-info">
+              <div className="flex items-center gap-3">
+                <span aria-hidden="true" className="data-source-icon">
+                  <Cloud className="h-6 w-6" />
                 </span>
-                <InfoPopover label="Что даёт синхронизация">
-                  <p>
-                    Качает данные напрямую из вашего аккаунта Дзен-мани. Кроме
-                    операций получим курсы валют, баланс счетов, регулярные
-                    платежи и иерархию категорий — без выгрузки CSV.
-                  </p>
-                  <p>
-                    <InfoTerm>Токен</InfoTerm> хранится только в этом браузере и
-                    никуда не отправляется, кроме самого Дзен-мани.{" "}
-                    <InfoTerm>Полная синхронизация</InfoTerm> сбрасывает локальный
-                    кэш и качает всё заново — нужна, если данные разошлись.
-                  </p>
-                </InfoPopover>
+                <div className="min-w-0">
+                  <h2 className="text-lg font-semibold tracking-tight">Дзен-мани</h2>
+                  {zenToken ? (
+                    <span className="mt-0.5 inline-flex items-center gap-1.5 text-xs text-muted">
+                      {hasSyncFailure ? (
+                        <AlertTriangle className="h-3.5 w-3.5 text-warn" />
+                      ) : (
+                        <CheckCircle2 className="h-3.5 w-3.5 text-income" />
+                      )}
+                      {zenAuthExpired ? "Нужно войти заново" : hasSyncFailure ? "Ошибка синхронизации" : "Подключено"}
+                      {hasSyncFailure && (
+                        <Link to="/settings?tab=source&source=api#sync-diagnostics" className="inline-flex items-center gap-1 text-xs text-accent hover:underline">
+                          Открыть диагностику <ArrowRight className="h-3 w-3" />
+                        </Link>
+                      )}
+                    </span>
+                  ) : (
+                    <p className="mt-1 text-sm text-muted">Подключите аккаунт, чтобы загружать операции и отправлять правки обратно.</p>
+                  )}
+                </div>
               </div>
               {zenToken && (
-                <div data-tour="autosync" className="flex items-center gap-3 flex-wrap text-xs text-muted">
-                  <span className="flex items-center gap-1.5 text-text">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-income shrink-0" />
-                    Подключено
-                  </span>
-                  {/* Расписание рядом с состоянием: «Подключено · каждые 30 мин»
-                      читается одной строкой. */}
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <Checkbox
-                      checked={autoSyncEnabled}
-                      onChange={(on) =>
-                        setAutoSync(on, autoSyncValue, autoSyncUnit)
-                      }
-                      label="Автосинхронизация"
-                    />
-                    <span>Автосинхронизация каждые</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={999}
-                      value={autoSyncValue}
-                      onChange={(e) => {
-                        const n = Number(e.target.value);
-                        if (Number.isFinite(n) && n > 0) {
-                          setAutoSync(autoSyncEnabled, n, autoSyncUnit);
-                        }
-                      }}
-                      className="input text-xs !px-2.5 w-14 tabular-nums"
-                    />
-                    <Select
-                      size="sm"
-                      className="w-24"
-                      value={autoSyncUnit}
-                      onChange={(v) => setAutoSync(autoSyncEnabled, autoSyncValue, v)}
-                      options={[
-                        { value: "min" as const, label: "мин" },
-                        { value: "hour" as const, label: "час" },
-                        { value: "day" as const, label: "день" },
-                      ]}
-                      ariaLabel="Единица интервала синхронизации"
-                    />
-                  </label>
-                </div>
+                <>
+                  {zenLastSyncAt && <p className="text-xs text-muted">Обновлено {new Date(zenLastSyncAt).toLocaleString("ru-RU", {
+                    day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit",
+                  })}</p>}
+                  <div className="border-t border-border pt-3">
+                    <CurrentZenToken key={zenToken} token={zenToken} busy={zenBusy} onDisconnect={disconnectToken} />
+                  </div>
+                </>
               )}
             </div>
 
-        {!zenToken ? (
-          <div className="space-y-3">
-            {isOAuthConfigured() && (
-              <button onClick={connectProvider} className="btn-primary text-sm">
-                Войти через Дзен-мани
-              </button>
-            )}
-            <div className="text-xs text-muted">
-              <KeyRound className="w-3.5 h-3.5 inline align-text-bottom mr-1" />
-              Личный токен получите в{" "}
-              <a
-                href="https://zerro.app/token"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-accent hover:underline inline-flex items-center gap-0.5"
-              >
-                zerro.app/token <ExternalLink className="w-3 h-3" />
-              </a>{" "}
-              — войдите своим логином от Дзен-мани и скопируйте строку.
-            </div>
-            <div className="flex items-center gap-2">
-              <div className="relative flex-1 min-w-0">
-                <input
-                  type={tokenVisible ? "text" : "password"}
-                  value={tokenDraft}
-                  onChange={(e) => setTokenDraft(e.target.value)}
-                  placeholder="Вставьте токен"
-                  className="input text-sm pr-9 w-full font-mono"
-                  autoComplete="off"
-                  spellCheck={false}
-                  disabled={zenBusy}
-                />
-                <button
-                  type="button"
-                  onClick={() => setTokenVisible((v) => !v)}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-text"
-                  title={tokenVisible ? "Скрыть" : "Показать"}
-                >
-                  {tokenVisible ? (
-                    <EyeOff className="w-4 h-4" />
-                  ) : (
-                    <Eye className="w-4 h-4" />
-                  )}
-                </button>
-              </div>
-              <button
-                onClick={connectToken}
-                disabled={!tokenDraft.trim() || zenBusy}
-                className="btn-primary text-sm whitespace-nowrap"
-              >
-                {zenStatus === "checking" ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : zenBusy ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <LinkIcon className="w-3.5 h-3.5" />
-                )}
-                {zenStatus === "checking"
-                  ? "Проверяю…"
-                  : zenStatus === "queued"
-                    ? "Ожидает синхронизации"
-                    : zenStatus === "syncing" ? "Качаю данные…" : "Подключить и синхронизировать"}
-              </button>
-            </div>
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {/* Row 1: token field (read-only) + action buttons. */}
-            <div className="flex items-center gap-2 flex-wrap">
-              <div className="relative flex-1 min-w-[220px]">
-                <input
-                  type={tokenVisible ? "text" : "password"}
-                  value={zenToken}
-                  readOnly
-                  aria-label="Текущий токен Дзен-мани"
-                  className="input text-sm pr-9 w-full font-mono opacity-70 cursor-default"
-                />
-                <button
-                  type="button"
-                  onClick={() => setTokenVisible((v) => !v)}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-text"
-                  title={tokenVisible ? "Скрыть" : "Показать"}
-                >
-                  {tokenVisible ? (
-                    <EyeOff className="w-4 h-4" />
-                  ) : (
-                    <Eye className="w-4 h-4" />
-                  )}
-                </button>
-              </div>
-              <button
-                onClick={runSync}
-                disabled={zenBusy}
-                className="btn-primary text-sm"
-              >
-                {zenBusy ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <RefreshCw className="w-4 h-4" />
-                )}
-                {zenStatus === "queued" ? "Ожидает синхронизации" : zenBusy ? "Синхронизирую…" : "Синхронизировать"}
-              </button>
-              <button
-                onClick={runFullSync}
-                disabled={zenBusy}
-                className="btn-ghost text-sm text-muted"
-                title="Сбросить локальный кэш и скачать всё заново"
-              >
-                <CloudDownload className="w-4 h-4" />
-                Полная синхронизация
-              </button>
-              <button
-                onClick={disconnectToken}
-                disabled={zenBusy}
-                className="btn-danger text-sm"
-                title="Удалить токен из браузера"
-              >
-                <Unlink className="w-3.5 h-3.5" />
-                Отключить
-              </button>
-            </div>
-
-            {/* Токен перестал приниматься: войти заново, не отключая. «Отключить»
-                стёр бы кэш и очередь неотправленных правок — из-за этого люди
-                сидели со сломанной синхронизацией, а не переподключались. */}
-            {zenAuthExpired && (
-              <div className="space-y-2">
-                {!zenError && (
-                  <div className="text-xs text-expense flex items-start gap-2">
-                    <KeyRound className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                    <span>
-                      Дзен-мани больше не принимает этот токен. Войдите заново — данные и
-                      неотправленные правки сохранятся.
-                    </span>
-                  </div>
-                )}
-                <div className="flex items-center gap-2 flex-wrap">
-                  {isOAuthConfigured() && (
-                    <button
-                      onClick={() => startOAuth({ replaceCsv: false })}
-                      disabled={zenBusy}
-                      className="btn-primary text-sm"
-                    >
-                      Войти через Дзен-мани
-                    </button>
-                  )}
-                  <input
-                    type="password"
-                    value={tokenDraft}
-                    onChange={(e) => setTokenDraft(e.target.value)}
-                    placeholder={isOAuthConfigured() ? "Или вставьте новый токен" : "Вставьте новый токен"}
-                    aria-label="Новый токен Дзен-мани"
-                    className="input text-sm flex-1 min-w-[220px] font-mono"
-                    autoComplete="off"
-                    spellCheck={false}
-                    disabled={zenBusy}
-                  />
-                  <button
-                    onClick={replaceToken}
-                    disabled={!tokenDraft.trim() || zenBusy}
-                    className={clsx(isOAuthConfigured() ? "btn-ghost" : "btn-primary", "text-sm whitespace-nowrap")}
-                  >
-                    {zenStatus === "checking" ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <KeyRound className="w-3.5 h-3.5" />
-                    )}
-                    Заменить токен
+            {!zenToken && (
+              <div className="min-w-0 space-y-3">
+                <h2 className="border-b border-border pb-3 text-base font-semibold">Подключение аккаунта</h2>
+                {isOAuthConfigured() && (
+                  <button onClick={connectProvider} disabled={zenBusy} className="btn-primary">
+                    <LinkIcon className="h-4 w-4" /> Войти через Дзен-мани
                   </button>
+                )}
+                <ZenTokenForm value={tokenDraft} onChange={setTokenDraft} onSubmit={connectToken}
+                  busy={zenBusy} alternate={isOAuthConfigured()} />
+              </div>
+            )}
+
+            {zenToken && (
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
+                  <h2 className="text-base font-semibold">Синхронизация</h2>
+                  {!zenAuthExpired && (
+                    <SyncActions busy={zenBusy} queued={queued} onSync={runIncremental} onFullSync={runFull} />
+                  )}
+                </div>
+                <div data-tour="autosync" className="flex min-h-14 flex-wrap items-center justify-between gap-2 border-b border-border/70 py-2.5">
+                  <span className="inline-flex items-center gap-2 text-sm font-medium">
+                    <Clock3 className="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />
+                    Частота синхронизации
+                  </span>
+                  <div className="ml-auto flex flex-wrap items-center justify-end gap-3">
+                    {autoSyncEnabled && (
+                      <div className="flex items-center gap-2">
+                        <input type="number" min={1} max={999} value={autoSyncValue}
+                          aria-label="Период синхронизации"
+                          onChange={(e) => {
+                            const n = e.currentTarget.valueAsNumber;
+                            if (Number.isInteger(n) && n > 0) void setAutoSync(true, n, autoSyncUnit);
+                          }}
+                          className="input w-16 !px-2.5 text-xs tabular-nums" />
+                        <Select size="sm" className="w-24" value={autoSyncUnit}
+                          onChange={(unit) => setAutoSync(true, autoSyncValue, unit)}
+                          options={[
+                            { value: "min", label: "мин" }, { value: "hour", label: "час" }, { value: "day", label: "день" },
+                          ]}
+                          ariaLabel="Единица времени для синхронизации" />
+                      </div>
+                    )}
+                    <Switch checked={autoSyncEnabled} onChange={(on) => setAutoSync(on, autoSyncValue, autoSyncUnit)}
+                      label="Частота синхронизации" />
+                  </div>
+                </div>
+                <div data-tour="push-mode" className="min-w-0">
+                  <div className="flex min-h-14 flex-wrap items-center justify-between gap-2 py-2.5">
+                    <h3 className="inline-flex items-center gap-2 text-sm font-medium">
+                      <CloudUpload className="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />
+                      Отправка правок в Дзен-мани
+                    </h3>
+                    <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+                      <button type="button" disabled={!pendingAll}
+                        onClick={() => setPendingModalOpen(true)}
+                        aria-label={`Посмотреть и откатить изменения в очереди (${pendingAll})`}
+                        title={`В очереди: ${pendingAll}. Новых операций: ${pending.drafts}. Изменений справочников: ${pending.dictionaries}.`}
+                        className={`btn-ghost text-xs tabular-nums ${!pendingAll && pushMode !== "manual" ? "invisible" : ""}`}>
+                        {pushStatus === "syncing" ? <Loader2 className="h-4 w-4 animate-spin" aria-label="Отправка правок" /> : <ListChecks className="h-4 w-4" aria-hidden="true" />}
+                        {formatNum(pendingAll)}
+                      </button>
+                      {pushMode === "manual" && (
+                        <button type="button" onClick={() => void sendPendingWithNotification(pendingAll)}
+                          disabled={pushStatus === "syncing" || !pendingAll || zenAuthExpired}
+                          aria-label="Отправить в облако" title="Отправить в облако" className="btn-icon">
+                          <CloudUpload className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      )}
+                      <Select value={pushMode} onChange={setPushMode} size="sm" ariaLabel="Отправка правок в Дзен-мани" className="w-48"
+                        options={[
+                          { value: "off", label: "Выключена" }, { value: "manual", label: "Вручную" },
+                          { value: "auto", label: "Авто" }, { value: "on-sync", label: "При синхронизации" },
+                        ]} />
+                    </div>
+                  </div>
+                  {pushMode !== "off" && (
+                    <div className="flex min-h-12 flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-2">
+                      <span className="inline-flex items-center gap-2 text-sm font-medium">
+                        <Files className="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />
+                        Копия облака перед отправкой
+                      </span>
+                      <Select value={snapshotPolicy} onChange={setSnapshotPolicy} size="sm"
+                        ariaLabel="Копия облака перед отправкой" className="w-48"
+                        options={[
+                          { value: "always", label: "Каждый раз" }, { value: "daily", label: "Раз в день" },
+                          { value: "never", label: "Никогда" },
+                        ]} />
+                    </div>
+                  )}
                 </div>
               </div>
             )}
-          </div>
-        )}
 
-        {zenError && (
-          <div className="mt-3 text-xs text-expense flex items-start gap-2">
-            <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-            <span>{zenError}</span>
-          </div>
-        )}
-        {syncSuccess && !syncSuccess.startsWith("Полная синхронизация") && (
-          <div className="mt-3 text-xs text-income flex items-start gap-2">
-            <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-            <span>{syncSuccess}</span>
-          </div>
-        )}
-          </div>
+            {zenToken && zenAuthExpired && (
+              <div className="space-y-3 rounded-xl border border-warn/30 bg-warn/5 p-4 md:col-span-2">
+                {isOAuthConfigured() && (
+                  <button onClick={() => startOAuth({ replaceCsv: false })} disabled={zenBusy} className="btn-primary text-sm">
+                    Войти через Дзен-мани
+                  </button>
+                )}
+                <ZenTokenForm replacement value={tokenDraft} onChange={setTokenDraft} onSubmit={replaceToken}
+                  busy={zenBusy} alternate={isOAuthConfigured()} />
+              </div>
+            )}
+
+          </section>
         )}
 
         {/* ── CSV panel ────────────────────────────────────────── */}
         {sourceTab === "csv" && (
-          <div className="rounded-xl border border-border bg-panel2/30 p-4 space-y-3">
-            {/* Заголовок, а справа — режим и сколько уже в базе. Пояснения про
-                формат и про то, чем «Дополнить» отличается от «Заменить», ушли
-                под знак вопроса и в подсказки самих кнопок. */}
-            <div className="flex items-center justify-between gap-3 flex-wrap">
-              <div className="font-medium text-sm flex items-center gap-2 min-w-0">
-                <Upload className="w-4 h-4 text-accent" />
-                Импорт CSV-выгрузки{" "}
-                <span className="text-muted text-xs font-normal">
-                  (офлайн-синхронизация)
-                </span>
-                <InfoPopover label="Как это работает">
-                  <p>
-                    Офлайн-путь для тех, кому не нужен токен: берём CSV-выгрузку
-                    из приложения Дзен-мани. Файл разбирается прямо в браузере и
-                    никуда не отправляется — ни к нам, ни в Дзен-мани.
-                  </p>
-                  <p>
-                    <InfoTerm>Что за файл.</InfoTerm> CSV с шапкой, разделитель —
-                    точка с запятой. Колонки читаются по названиям:{" "}
-                    <code className="pill">date</code>,{" "}
-                    <code className="pill">categoryName</code>,{" "}
-                    <code className="pill">payee</code>,{" "}
-                    <code className="pill">outcome</code> /{" "}
-                    <code className="pill">income</code>,{" "}
-                    <code className="pill">outcomeAccountName</code> /{" "}
-                    <code className="pill">incomeAccountName</code> и валюты этих
-                    счетов. Строки без даты и без сумм пропускаются.
-                  </p>
-                  <p>
-                    <InfoTerm>Дополнить</InfoTerm> — возьмёт из файла только те
-                    строки, которых ещё нет. Своих номеров у операций в выгрузке
-                    нет, поэтому строка узнаётся по дате, месту в файле и
-                    получателю: повторная загрузка того же файла ничего не
-                    задвоит, а вот та же операция из ДРУГОЙ выгрузки приедет
-                    второй раз.
-                  </p>
-                  <p>
-                    <InfoTerm>Заменить</InfoTerm> — сотрёт загруженные операции и
-                    положит вместо них файл целиком. Настройки, правила и бюджеты
-                    останутся; локальные правки операций держатся за их номера,
-                    поэтому часть из них после замены может остаться без своей
-                    операции.
-                  </p>
-                  <p>
-                    Если подключена онлайн-синхронизация, класть CSV поверх неё не
-                    стоит — приложение переспросит перед загрузкой.
-                  </p>
-                </InfoPopover>
+          <section aria-label="Источник CSV" className="data-settings-grid">
+            <div className="data-source-info">
+              <div className="flex items-center gap-3">
+                <span aria-hidden="true" className="data-source-icon"><Upload className="h-5 w-5" /></span>
+                <div className="min-w-0">
+                  <h2 className="text-lg font-semibold">CSV-файл</h2>
+                  <p className="mt-0.5 text-xs text-muted">Выгрузка из Дзен-мани</p>
+                </div>
               </div>
+              <p className="break-words text-sm text-muted">
+                {meta?.source === "csv" && meta.fileName ? meta.fileName : "Файл обрабатывается в этом браузере."}
+              </p>
               {transactions.length > 0 && (
-                <div className="flex items-center gap-3 flex-wrap">
-                  <span className="text-xs text-muted">
-                    Записей в базе:{" "}
-                    <strong className="text-text tabular-nums">
-                      {formatNum(transactions.length)}
-                    </strong>
-                  </span>
+                <p className="border-t border-border pt-3 text-xs text-muted">
+                  Операций в сервисе <strong className="ml-1 font-medium tabular-nums text-text">{formatNum(transactions.length)}</strong>
+                </p>
+              )}
+            </div>
+            <div className="min-w-0 space-y-3">
+              <div className="flex min-h-10 flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-base font-semibold">Импорт из CSV</h2>
+                  <InfoPopover label="Как это работает">
+                    <p>
+                      Офлайн-путь для тех, кому не нужен токен: берём CSV-выгрузку
+                      из приложения Дзен-мани. Файл разбирается прямо в браузере и
+                      никуда не отправляется — ни к нам, ни в Дзен-мани.
+                    </p>
+                    <p>
+                      <InfoTerm>Что за файл.</InfoTerm> CSV с шапкой, разделитель —
+                      точка с запятой. Колонки читаются по названиям:{" "}
+                      <code className="pill">date</code>,{" "}
+                      <code className="pill">categoryName</code>,{" "}
+                      <code className="pill">payee</code>,{" "}
+                      <code className="pill">outcome</code> /{" "}
+                      <code className="pill">income</code>,{" "}
+                      <code className="pill">outcomeAccountName</code> /{" "}
+                      <code className="pill">incomeAccountName</code> и валюты этих
+                      счетов. Строки без даты и без сумм пропускаются.
+                    </p>
+                    <p>
+                      <InfoTerm>Дополнить</InfoTerm> — возьмёт из файла только те
+                      строки, которых ещё нет. Своих номеров у операций в выгрузке
+                      нет, поэтому строка узнаётся по дате, месту в файле и
+                      получателю: повторная загрузка того же файла ничего не
+                      задвоит, а вот та же операция из ДРУГОЙ выгрузки приедет
+                      второй раз.
+                    </p>
+                    <p>
+                      <InfoTerm>Заменить</InfoTerm> — сотрёт загруженные операции и
+                      положит вместо них файл целиком. Настройки, правила и бюджеты
+                      останутся; локальные правки операций держатся за их номера,
+                      поэтому часть из них после замены может остаться без своей
+                      операции.
+                    </p>
+                    <p>
+                      Если подключена онлайн-синхронизация, класть CSV поверх неё не
+                      стоит — приложение переспросит перед загрузкой.
+                    </p>
+                  </InfoPopover>
+                </div>
+                {transactions.length > 0 && (
                   <Segmented
                     size="sm"
                     label="Как загрузить файл"
@@ -840,42 +649,38 @@ export function ImportPage() {
                         value: "merge",
                         label: "Дополнить",
                         icon: Layers,
-                        title: "Добавить новые операции, дубликаты по id отбрасываются",
+                        title: "Добавить операции, которых ещё нет в сервисе",
                       },
                       {
                         value: "replace",
                         label: "Заменить",
                         icon: Replace,
-                        title: "Удалить все текущие данные и загрузить файл с нуля",
+                        title: "Заменить текущий список операций данными из файла",
                       },
                     ]}
                   />
-                </div>
-              )}
-            </div>
+                )}
+              </div>
 
-            {/* Dropzone — full-width bar styled like the API token
-                input. Click anywhere on the bar opens the file picker;
-                drag-and-drop still works on the whole surface. The
-                dashed border keeps the drop-target affordance. */}
-            <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDragOver(true);
-              }}
-              onDragLeave={() => setDragOver(false)}
-              onDrop={onDrop}
-              onClick={() => fileRef.current?.click()}
-              className={`cursor-pointer transition-colors w-full flex items-center justify-center gap-2 px-3 py-3 rounded-lg border-2 border-dashed text-sm ${
-                dragOver
-                  ? "border-accent bg-accent/5 text-accent"
-                  : "border-border hover:border-accent/50 hover:bg-panel2/40 text-muted"
-              }`}
-            >
-              <Upload className="w-4 h-4" />
-              <span className="font-medium">
-                {busy ? "Обрабатываю…" : "Перетащите CSV или кликните"}
-              </span>
+              <button type="button" disabled={busy}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragOver(true);
+                }}
+                onDragLeave={() => setDragOver(false)}
+                onDrop={onDrop}
+                onClick={() => fileRef.current?.click()}
+                className={`cursor-pointer transition-colors w-full flex items-center justify-center gap-2 px-4 py-8 rounded-xl border border-dashed text-sm ${
+                  dragOver
+                    ? "border-accent bg-accent/5 text-accent"
+                    : "border-border hover:border-accent/50 hover:bg-panel2/40 text-muted"
+                }`}
+              >
+                <Upload className="w-4 h-4" />
+                <span className="font-medium">
+                  {busy ? "Обрабатываю…" : "Выберите CSV-файл или перетащите его сюда"}
+                </span>
+              </button>
               <input
                 ref={fileRef}
                 type="file"
@@ -883,146 +688,131 @@ export function ImportPage() {
                 className="hidden"
                 onChange={(e) => {
                   const file = e.target.files?.[0];
+                  e.target.value = "";
                   if (file) handleFile(file);
                 }}
               />
             </div>
-
-            {/* CSV-specific status messages. Lifted into the CSV
-                panel so they stay contextual to the action that
-                produced them. */}
-            {error && (
-              <div className="mt-3 text-xs text-expense flex items-start gap-2">
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                <span>{error}</span>
-              </div>
-            )}
-            {success && (
-              <div className="mt-3 text-xs text-income flex items-start gap-2">
-                <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                <span>{success}</span>
-              </div>
-            )}
-          </div>
+          </section>
         )}
 
-        {/* Импорт из Excel — отдельной карточкой, а не внутри переключателя
-            источника: он ничего не заменяет, а добавляет новые операции. */}
-        <ImportXlsxCard />
-
-        {/* ── Current data footer ─────────────────────────────────
-            Shows what's already in the local IndexedDB plus the
-            primary actions (open the dashboard / clear local data).
-            Replaces the standalone "Текущая база" card. */}
-        {meta && transactions.length > 0 ? (
-          <div className="border-t border-border pt-4">
-            <div className="flex items-start justify-between flex-wrap gap-x-8 gap-y-3 text-sm">
-              <div>
-                <div className="label mb-1">Источник данных</div>
-                <div className="flex items-center gap-1.5 min-w-0">
-                  {meta.source === "api" ? (
-                    <>
-                      <Cloud className="w-3.5 h-3.5 text-accent shrink-0" />
-                      <span>Дзен-мани API</span>
-                    </>
-                  ) : (
-                    <>
-                      <Upload className="w-3.5 h-3.5 text-accent shrink-0" />
-                      <span>CSV-файл</span>
-                    </>
-                  )}
-                </div>
-              </div>
-              <div>
-                <div className="label mb-1">Импортировано</div>
-                <div>
-                  {meta.source === "csv" ? formatDate(meta.importedAt) : "—"}
-                </div>
-              </div>
-              <div>
-                <div className="label mb-1">Последняя синхронизация</div>
-                <div>
-                  {meta.source === "api" && zenLastSyncAt
-                    ? new Date(zenLastSyncAt).toLocaleString("ru-RU")
-                    : "—"}
-                </div>
-              </div>
-              <div>
-                <div className="label mb-1">Всего операций</div>
-                <div>{formatNum(transactions.length)}</div>
-              </div>
-              <div>
-                <div className="label mb-1">Период</div>
-                <div>
-                  {formatDate(
-                    transactions.reduce(
-                      (m, t) => (t.date < m ? t.date : m),
-                      transactions[0].date
-                    )
-                  )}
-                  {" — "}
-                  {formatDate(
-                    transactions.reduce(
-                      (m, t) => (t.date > m ? t.date : m),
-                      transactions[0].date
-                    )
-                  )}
-                </div>
-              </div>
-              <button
-                onClick={async () => {
-                  const ok = await confirm({
-                    title: "Очистить локальные данные?",
-                    message:
-                      "Удалятся ВСЕ локальные данные из этого браузера: операции, кэш, правки, черновики, исключения дубликатов, калибровка, бюджеты, правила и т. п. Подключение к Дзен-мани и настройки сохранятся, данные в облаке НЕ пострадают. Страница перезагрузится.",
-                    confirmLabel: "Очистить",
-                    tone: "danger",
-                  });
-                  if (!ok) return;
-                  // Allow-list: keep only the connection + preferences. Everything
-                  // else (incl. duplicate exclusions, categoryMeta, server
-                  // timestamp & cache) is wiped, so the next sync is a clean FULL
-                  // re-pull and nothing «resurrects».
-                  await db.clearAllExcept([
-                    "zenmoneyToken",
-                    "zenmoneyPushEnabled",
-                    "zenmoneyPushMode",
-                    "zenmoneySnapshotPolicy",
-                    "zenmoneyAutoSyncEnabled",
-                    "zenmoneyAutoSyncValue",
-                    "zenmoneyAutoSyncUnit",
-                    "displaySettings",
-                    "columnWidths",
-                    "diffModes",
-                    "dashboardLayout",
-                    "reportPeriod",
-                    "includeOffBalance",
-                    "backupInterval",
-                    "backupLastAt",
-                    "rates",
-                  ]);
-                  window.location.reload();
-                }}
-                className="btn-danger text-sm ml-auto self-center"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                Очистить локальные данные
-              </button>
-            </div>
-          </div>
-        ) : (
-          <div className="border-t border-border pt-4 text-xs text-muted">
-            База пуста — подключите Дзен-мани или загрузите CSV выше, чтобы
-            увидеть аналитику.
-          </div>
-        )}
       </section>
 
-      {/* Аккаунты — сразу под источником данных: это тот же вопрос «чьи
-          данные на экране», только на уровень выше. */}
-      <AccountsSettings />
+      <div className="card-tray card-pad min-w-0">
+        <section aria-labelledby="data-files-title" className="data-settings-grid pb-3">
+          <DataSectionSummary id="data-files-title" title="Файлы и хранение" icon={Files}>
+            <p>{transactions.length > 0
+              ? <>Локально · <span>{formatNum(transactions.length)} {pluralRu(transactions.length, ["операция", "операции", "операций"])}</span></>
+              : "Локальных операций пока нет"}</p>
+            <p>{lastBackupAt ? `Последняя копия · ${new Date(lastBackupAt).toLocaleString("ru-RU")}` : "Копий пока нет"}</p>
+          </DataSectionSummary>
+          <div className="data-settings-rows min-w-0">
+            <ImportXlsxCard />
+            {meta && transactions.length > 0 && (
+              <DataSettingsDisclosure
+                title="Локальные данные"
+                icon={Database}
+              >
+                <dl className="grid gap-3 text-sm sm:grid-cols-2">
+                  <div>
+                    <dt className="text-xs text-muted">Источник</dt>
+                    <dd>{meta.source === "api" ? "Дзен-мани" : "CSV-файл"}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-muted">Период операций</dt>
+                    <dd>
+                      {formatDate(transactions.reduce((m, t) => t.date < m ? t.date : m, transactions[0].date))}
+                      {" — "}
+                      {formatDate(transactions.reduce((m, t) => t.date > m ? t.date : m, transactions[0].date))}
+                    </dd>
+                  </div>
+                  {meta.source === "csv" && (
+                    <div>
+                      <dt className="text-xs text-muted">Дата импорта</dt>
+                      <dd>{formatDate(meta.importedAt)}</dd>
+                    </div>
+                  )}
+                </dl>
+                <button
+                  onClick={async () => {
+                    const ok = await confirm({
+                      title: "Очистить локальные данные?",
+                      message:
+                        "Удалятся ВСЕ локальные данные из этого браузера: операции, кэш, правки, черновики, исключения дубликатов, калибровка, бюджеты, правила и т. п. Подключение к Дзен-мани и настройки сохранятся, данные в облаке НЕ пострадают. Страница перезагрузится.",
+                      confirmLabel: "Очистить",
+                      tone: "danger",
+                    });
+                    if (!ok) return;
+                    // Allow-list: keep only the connection + preferences. Everything
+                    // else (incl. duplicate exclusions, categoryMeta, server
+                    // timestamp & cache) is wiped, so the next sync is a clean FULL
+                    // re-pull and nothing «resurrects».
+                    await db.clearAllExcept([
+                      "zenmoneyToken",
+                      "zenmoneyPushEnabled",
+                      "zenmoneyPushMode",
+                      "zenmoneySnapshotPolicy",
+                      "zenmoneyAutoSyncEnabled",
+                      "zenmoneyAutoSyncValue",
+                      "zenmoneyAutoSyncUnit",
+                      "displaySettings",
+                      "columnWidths",
+                      "diffModes",
+                      "dashboardLayout",
+                      "reportPeriod",
+                      "includeOffBalance",
+                      "backupInterval",
+                      "backupLastAt",
+                      "rates",
+                    ]);
+                    window.location.reload();
+                  }}
+                  className="btn-danger mt-4 text-sm"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Очистить локальные данные
+                </button>
+              </DataSettingsDisclosure>
+            )}
+            <BackupSettings currentUserId={currentUserId} />
+          </div>
+        </section>
 
-      </>)}
+        <section aria-labelledby="data-accounts-title" className="data-settings-grid border-t border-border py-3 last:pb-0">
+          <DataSectionSummary id="data-accounts-title" title="Аккаунты и устройства" icon={UsersRound}>
+            <p>Текущий аккаунт · <span className="font-medium text-text">{profileLabel(activeProfile)}</span></p>
+            <p>Настройки на всех устройствах · <span className="font-medium text-text">{!zenToken ? "Недоступны" : cloudSettingsEnabled ? "Включено" : "Выключено"}</span></p>
+            <p>Семейный доступ · <span className="font-medium text-text">{zenToken ? familyStatus : "Недоступен"}</span></p>
+          </DataSectionSummary>
+          <div className="data-settings-rows min-w-0">
+            <AccountsSettings />
+            {zenToken && (
+              <>
+                <UsersSettings users={zenUsers} />
+                <CloudSettingsCard />
+              </>
+            )}
+          </div>
+        </section>
+
+        {(zenToken || hasSyncHistory) && (
+          <section aria-labelledby="sync-debug-title" data-tour="sync-debug"
+            className="data-settings-grid !gap-y-0 border-t border-border pt-3 [&_.collapse-box]:grid-cols-1 md:[&_.collapse-box]:col-span-2 md:[&>.data-section-summary]:row-span-2">
+            <DataSectionSummary id="sync-debug-title" title="Отладка" icon={Stethoscope}>
+              {zenToken ? (
+                <p>{lastPushAt ? `Последняя отправка · ${new Date(lastPushAt).toLocaleString("ru-RU")}` : "Правки ещё не отправлялись"}</p>
+              ) : <p>Дзен-мани отключён</p>}
+            </DataSectionSummary>
+            <SyncLog embedded afterToggle={zenToken && (
+              <div className="data-settings-diagnostics mt-[var(--data-settings-row-gap)] min-w-0 md:col-start-2">
+                <SyncDiagnostics />
+              </div>
+            )} />
+          </section>
+        )}
+      </div>
+
+      </div>)}
 
       {settingsTab === "operations" && <OperationsSettings />}
 
@@ -1033,279 +823,6 @@ export function ImportPage() {
           data-scope toggles. Rendered before the main processing block below, so
           it sits first in the tab. */}
       {settingsTab === "processing" && <ProcessingSettings />}
-
-      {settingsTab === "backups" && (
-        <BackupSettings currentUserId={currentUserId} onOpenSource={() => setSettingsTab("source")} />
-      )}
-
-      {/* Люди на общем аккаунте (#92). Сама карточка прячется, когда человек
-          один, — на личном аккаунте настраивать нечего. */}
-      {settingsTab === "source" && zenToken && sourceTab === "api" && <UsersSettings />}
-
-      {/* Перенос своих настроек между устройствами через Дзен-мани — перед
-          отправкой правок: это тоже про то, что уходит в Дзен-мани. */}
-      {settingsTab === "source" && zenToken && sourceTab === "api" && <CloudSettingsCard />}
-
-      {/* Push в облако — Phase 1, opt-in via the toggle below.
-          Only visible when an API token is connected; the safety-net
-          snapshot (in the Бэкапы tab) is the prerequisite. */}
-      {settingsTab === "source" && zenToken && sourceTab === "api" && (
-        <div className="card-tray card-pad">
-            <SettingsSectionHeader
-              icon={CloudUpload}
-              title="Двусторонняя синхронизация с Дзен-мани"
-              className="mb-3"
-              right={
-                /* Общий знак вопроса, а не своя кнопка с панелью: самодельная
-                   была на 20px против 16 у всех прочих на настройках, со своим
-                   позиционированием и своим закрытием по клику мимо. Один
-                   компонент — один размер и одно поведение. */
-                <InfoPopover label="Как это работает">
-                  <p>
-                    По умолчанию сервис работает в <InfoTerm>режиме чтения</InfoTerm>:
-                    локальные правки остаются только в этом браузере. Выберите
-                    режим отправки, чтобы они уходили в облако.
-                  </p>
-                  <p>
-                    <InfoTerm>Что отправляется:</InfoTerm> дата, получатель,
-                    бренд, комментарий, сумма, валюта, категория, подкатегория,
-                    смена типа между Расход / Доход / Возврат и на/с «Перевод»,
-                    смена счёта (в том числе счетов перевода), мультивалютные
-                    операции.
-                  </p>
-                  <p>
-                    <InfoTerm>Безопасность:</InfoTerm> перед отправкой делается
-                    снимок аккаунта — он появится в{" "}
-                    <button
-                      type="button"
-                      onClick={() => setSettingsTab("backups")}
-                      className="text-accent hover:underline"
-                    >
-                      списке облачных снимков
-                    </button>
-                    , его можно скачать или восстановить.
-                  </p>
-                  <p>
-                    <InfoTerm>Конфликты:</InfoTerm> сервер решает их по правилу
-                    «последний выиграл» (поле <code>changed</code>): если ту же
-                    операцию изменили в облаке позже, ваша отправка для неё может
-                    проиграть. На этот случай и есть снимок.
-                  </p>
-                </InfoPopover>
-              }
-            />
-
-            {/* Controls row — mode + snapshot policy, both compact. The verbose
-                per-mode descriptions moved into tooltips; the prose into «?». */}
-            {/* Both settings live in one inset panel with the active choice
-                explained right under it — three loose label/control lines read
-                as unrelated scraps, and the modes' meaning was hover-only. */}
-            <div data-tour="push-mode" className="rounded-xl border border-border bg-panel2/30 p-4 mb-3 space-y-3">
-              <div>
-                <div className="flex items-center gap-3 flex-wrap">
-                  <span className="text-sm font-medium w-44 shrink-0">
-                    Отправка правок в облако
-                  </span>
-                  <Segmented
-                    size="sm"
-                    label="Отправка правок в облако"
-                    value={pushMode}
-                    onChange={setPushMode}
-                    options={[
-                      { value: "off", label: "Выключена" },
-                      { value: "manual", label: "Вручную" },
-                      { value: "auto", label: "Авто" },
-                      { value: "on-sync", label: "При синхронизации" },
-                    ]}
-                  />
-                  {/* Always present, so the row never changes shape — it just
-                      enables in «Вручную», where sending is a manual act. */}
-                  <button
-                    onClick={async () => {
-                      if (pendingAll === 0) return;
-                      const confirmed = await confirm({
-                        title: `Отправить ${pendingAll} ${pluralRu(pendingAll, ["изменение", "изменения", "изменений"])} в Дзен-мани?`,
-                        message:
-                          "Перед отправкой автоматически сохранится копия облачного состояния и пройдёт проверка на конфликты (операции, изменённые в облаке после вашей синхронизации, не перезатираются). Неподдерживаемые правки будут пропущены — вы увидите их список после операции.",
-                        confirmLabel: "Отправить",
-                        tone: "warning",
-                      });
-                      if (!confirmed) return;
-                      try {
-                        await pushPendingEdits();
-                      } catch {
-                        /* error already in store */
-                      }
-                    }}
-                    disabled={
-                      pushMode !== "manual" ||
-                      pushStatus === "syncing" ||
-                      pendingAll === 0 ||
-                      !zenToken
-                    }
-                    title={
-                      pushMode !== "manual"
-                        ? "Доступно в режиме «Вручную» — в остальных правки уходят сами"
-                        : pendingAll === 0
-                          ? "Нет накопленных правок"
-                          : "Отправить накопленные правки в Дзен-мани"
-                    }
-                    className="btn-primary text-xs sm:ml-auto"
-                  >
-                    {pushStatus === "syncing" ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <CloudUpload className="w-3.5 h-3.5" />
-                    )}
-                    {pushStatus === "syncing" ? "Отправляю…" : "Отправить в облако"}
-                  </button>
-                </div>
-                <p className="text-xs text-muted mt-1.5 sm:ml-[calc(11rem+0.75rem)]">
-                  {pushMode === "off"
-                    ? "Правки остаются только в этом браузере. Безопасный режим по умолчанию."
-                    : pushMode === "manual"
-                      ? "Правки копятся и уходят по кнопке «Отправить» — полный контроль."
-                      : pushMode === "auto"
-                        ? "Правка уезжает в облако через 2 секунды после изменения."
-                        : "Правки отправляются вместе с каждой синхронизацией — ручной и по расписанию."}
-                </p>
-              </div>
-
-              <div className="border-t border-border/60 pt-3">
-                <div className="flex items-center gap-3 flex-wrap">
-                  <span className="text-sm font-medium w-44 shrink-0">
-                    Копия облака перед отправкой
-                  </span>
-                  <Segmented
-                    size="sm"
-                    label="Копия облака перед отправкой"
-                    value={snapshotPolicy}
-                    onChange={setSnapshotPolicy}
-                    options={[
-                      { value: "always", label: "Каждый раз" },
-                      { value: "daily", label: "Раз в день" },
-                      { value: "never", label: "Никогда" },
-                    ]}
-                  />
-                </div>
-                <p className="text-xs text-muted mt-1.5 sm:ml-[calc(11rem+0.75rem)]">
-                  Сохраняем состояние облака до отправки — если что-то пойдёт не
-                  так, из копии можно восстановиться.{" "}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSettingsTab("backups");
-                    }}
-                    className="text-accent hover:underline inline-flex items-center gap-0.5"
-                  >
-                    Снимки во вкладке «Бэкапы»
-                    <ArrowRight className="w-3 h-3" />
-                  </button>
-                </p>
-              </div>
-            </div>
-
-
-            {/* Sync history, merged into this card. Rendered as an inset panel
-                (the same nested-block treatment the Бэкапы tab uses) so the
-                table reads as its own thing instead of blending into the
-                settings rows above. */}
-            <div className="rounded-xl border border-border bg-panel2/30 p-4 mt-4">
-              <SyncLog
-                embedded
-                status={
-                  <span className="flex flex-wrap items-center gap-x-4 gap-y-1">
-                    <span>
-                      В очереди:{" "}
-                      <strong className="text-text tabular-nums">
-                        {pendingAll}
-                      </strong>{" "}
-                      {pluralRu(pendingAll, [
-                        "изменение",
-                        "изменения",
-                        "изменений",
-                      ])}
-                      {pendingDraftCount > 0 && (
-                        <> (новых операций: {pendingDraftCount})</>
-                      )}
-                      {dictPendingCount > 0 && (
-                        <> (справочники: {dictPendingCount})</>
-                      )}
-                      {/* The rollback action lives with the number it acts on,
-                          inline — so it never adds a row to the layout. It covers
-                          operations only, hence the pendingTotal guard. */}
-                      {pendingTotal > 0 && (
-                        <>
-                          {" · "}
-                          <button
-                            onClick={() => setPendingModalOpen(true)}
-                            className="text-accent hover:underline"
-                            title="Просмотр и откат локальных изменений, ещё не отправленных в облако"
-                          >
-                            посмотреть и откатить
-                          </button>
-                        </>
-                      )}
-                      {/* Зависшие правки — в этой же строке, а не плашкой над
-                          журналом: плашка появлялась и меняла высоту карточки. */}
-                      {orphanEditIds.length > 0 && (
-                        <span className="text-warn">
-                          {" · "}
-                          {formatNum(orphanEditIds.length)}{" "}
-                          {pluralRu(orphanEditIds.length, ["правка зависла", "правки зависли", "правок зависли"])}
-                          <InfoPopover label="Что такое зависшие правки">
-                            <p>
-                              Подходящей операции в данных нет. Обычно остаётся после
-                              перехода с CSV на подключённый Дзен-мани (меняются id): такие правки не
-                              применяются и не уходят в облако, а повторная синхронизация их не убирает.
-                              Убрать их можно здесь — на облако это не влияет.
-                            </p>
-                          </InfoPopover>{" "}
-                          <button
-                            type="button"
-                            className="text-expense hover:underline"
-                            onClick={async () => {
-                              // Без вопроса: правки вернёт «Отменить» на плашке.
-                              const n = orphanEditIds.length;
-                              const undo = editUndo(orphanEditIds);
-                              await clearManyEdits(orphanEditIds);
-                              await useDataStore.getState().refresh();
-                              toast(`${pluralRu(n, ["Убрана", "Убраны", "Убрано"])} ${n} ${pluralRu(n, ["зависшая правка", "зависшие правки", "зависших правок"])}`, { undo });
-                            }}
-                          >
-                            Убрать
-                          </button>
-                        </span>
-                      )}
-                    </span>
-                    {pushStatus === "syncing" ? (
-                      <span className="inline-flex items-center gap-1.5">
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                        Отправка…
-                      </span>
-                    ) : (
-                      <span>
-                        Последняя отправка:{" "}
-                        {lastPushAt
-                          ? new Date(lastPushAt).toLocaleString("ru-RU")
-                          : "—"}
-                      </span>
-                    )}
-                  </span>
-                }
-              />
-            </div>
-
-            {/* Что с синхронизацией и отчёт для автора — под журналом. */}
-            <SyncDiagnostics />
-          </div>
-      )}
-
-      {/* The log belongs to syncing, so it only lives on the API source: with a
-          token it's folded into the sync card above; without one it stands
-          alone (past syncs are still worth seeing on the connect screen). In
-          CSV mode nothing syncs, so there's no log at all. */}
-      {settingsTab === "source" && sourceTab === "api" && !zenToken && <SyncLog />}
 
       {pendingModalOpen && (
         <PendingChangesModal onClose={() => setPendingModalOpen(false)} />

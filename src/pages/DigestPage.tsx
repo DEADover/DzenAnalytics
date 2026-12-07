@@ -64,7 +64,8 @@ import { Tooltip } from "../components/Tooltip";
 import type { ReportSpec } from "../hooks/usePeriodReport";
 import { buildObservations, type DigestObservation } from "../lib/digestObservations";
 import { GlobalFilters } from "../components/GlobalFilters";
-import { useFiltersStore, applyFilters, isNarrowed } from "../store/useFiltersStore";
+import { applyFilters, isNarrowed } from "../store/useFiltersStore";
+import { useFiltersWithAvailableAccounts } from "../hooks/useFiltersWithAvailableAccounts";
 
 
 type Tab = "week" | "month";
@@ -73,10 +74,11 @@ export function DigestPage() {
   // Digest summaries are pure income/expense analytics → strip turnover /
   // off-balance flows the user excluded (#14).
   const analytics = useAnalyticsTransactions();
+  const hasData = useDataStore((s) => s.transactions.length > 0);
   const monthStartDay = useReportPeriodStore((s) => s.monthStartDay);
   // Общие фильтры действуют все, кроме периода: период здесь выбирают в
   // списке, и «текущий месяц» из фильтра оставил бы от истории один месяц.
-  const filters = useFiltersStore();
+  const filters = useFiltersWithAvailableAccounts();
   const digestFilters = useMemo(
     () => ({ ...filters, preset: "all" as const, from: null, to: null }),
     [filters]
@@ -152,7 +154,7 @@ export function DigestPage() {
     [current, observations]
   );
 
-  if (analytics.length === 0) return <EmptyState />;
+  if (!hasData) return <EmptyState />;
 
   return (
     <div className="space-y-6">

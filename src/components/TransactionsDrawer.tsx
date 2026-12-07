@@ -39,6 +39,7 @@ import {
   OperationComment,
 } from "./operations/OperationCells";
 import { operationMarkClass, operationTime } from "../lib/operationMarks";
+import { adjacentOperation } from "../lib/operationOrder";
 import { useDisplayStore } from "../store/useDisplayStore";
 import { buildCsv, csvFileName, downloadCsv, sortRows, TONE_CLASS } from "./table/tableKit";
 import { OperationListRow } from "./operations/OperationList";
@@ -625,10 +626,11 @@ export function TransactionsDrawer() {
                 }
               : undefined
           }
-          onNavigate={(dir) => {
-            const i = sorted.findIndex((t) => t.id === editing.id);
-            const next = sorted[i + dir];
-            if (next) setEditing(next);
+          onNavigate={(direction) => {
+            const next = adjacentOperation(filtered, editing.id, direction);
+            if (!next) return false;
+            setEditing(next);
+            return true;
           }}
         />
       )}

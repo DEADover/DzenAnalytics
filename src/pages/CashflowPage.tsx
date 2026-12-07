@@ -34,7 +34,8 @@ import { useDisplayStore } from "../store/useDisplayStore";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import clsx from "clsx";
 import { useCategoryMetaStore } from "../store/useCategoryMetaStore";
-import { colorForCategory } from "../lib/categoryColor";
+import { colorForCategory, subcategoryColor } from "../lib/categoryColor";
+import type { CategoryMeta } from "../lib/zenmoneyMap";
 import { useFiltersStore, applyFilters, presetToRange } from "../store/useFiltersStore";
 import { useLocalPeriod } from "../hooks/useLocalPeriod";
 import { useDrillStore } from "../store/useDrillStore";
@@ -225,7 +226,7 @@ export function CashflowPage() {
   // «Зеркало»: доходы слоями вверх, расходы слоями вниз — один взгляд на то,
   // откуда пришли деньги, куда ушли и какая сторона в каком месяце перевесила.
   const mirror = useMemo(
-    () => buildMirrorData(filtered, { topIncome: 5, topExpense: 7, monthStartDay, buckets }),
+    () => buildMirrorData(filtered, { monthStartDay, buckets }),
     [filtered, monthStartDay, buckets]
   );
   // «Бары» по дням: доходы и расходы дня, линия — итог с начала периода.
@@ -439,7 +440,7 @@ export function CashflowPage() {
                 : "Столбцы — суммы, линия — чистый поток"
               : vizMode === "stream"
                 ? "Категории как реки расходов во времени"
-                : "Доходы — вверх от оси, расходы — вниз, слоями по категориям"
+                : "Доходы — вверх от оси, расходы — вниз, слоями по категориям и подкатегориям"
           }
           right={
             <>
@@ -633,6 +634,7 @@ export function CashflowPage() {
             <MirrorChart
               data={mirror.data}
               layers={mirror.layers}
+              categoryMeta={categoryMeta}
               base={base}
               onMonth={openBucket}
               bounds={periodBounds}
@@ -909,8 +911,8 @@ function SummarySplit({
   const wide = useMediaQuery("(min-width: 1024px)");
   const shown = open || !wide;
   return (
-    <div className="relative lg:overflow-x-clip">
-      <div className={clsx("min-w-0 [&_.recharts-tooltip-wrapper]:z-20", shown ? "lg:pr-[30rem]" : "lg:pr-8")}>
+    <div className="relative lg:overflow-x-clip lg:[--cashflow-side-width:max(32rem,calc(36*var(--tbl-font)))]">
+      <div className={clsx("min-w-0 [&_.recharts-tooltip-wrapper]:z-20", shown ? "lg:pr-[calc(var(--cashflow-side-width)+1rem)]" : "lg:pr-8")}>
         {children}
       </div>
       <MonthlySidePanel {...panel} shown={shown} onToggle={() => void setOpen(!open)} />
@@ -956,9 +958,9 @@ function MonthlySidePanel({
       aria-label={showForecast ? "Прогноз по месяцам" : "Помесячная сводка"}
       data-cashflow-side={shown ? "" : undefined}
       className={clsx(
-        "relative min-w-0 max-lg:mt-4 lg:absolute lg:inset-y-0 lg:right-0 lg:w-[29rem]",
+        "relative min-w-0 max-lg:mt-4 lg:absolute lg:inset-y-0 lg:right-0 lg:w-[var(--cashflow-side-width)]",
         "lg:transition-transform lg:duration-[var(--motion-slow)] lg:ease-[var(--ease-soft)] motion-reduce:transition-none",
-        !shown && "lg:translate-x-[calc(29rem-0.75rem)]"
+        !shown && "lg:translate-x-[calc(100%-0.75rem)]"
       )}
     >
       <button
@@ -1025,7 +1027,7 @@ function MonthlySidePanel({
                   type: "text",
                   label: "Месяц",
                   sortable: false,
-                  render: (p) => <span className="whitespace-nowrap">{monthLabel(p.ym)}</span>,
+                  render: (p) => <span className="whitespace-nowrap">{monthLabelFull(p.ym)}</span>,
                 },
                 {
                   key: "income",
@@ -1072,7 +1074,7 @@ function MonthlySidePanel({
                   label: "Месяц",
                   sortValue: (m) => m.ym,
                   exportValue: (m) => monthLabelFull(m.ym),
-                  render: (m) => <span className="whitespace-nowrap">{monthLabel(m.ym)}</span>,
+                  render: (m) => <span className="whitespace-nowrap">{monthLabelFull(m.ym)}</span>,
                 },
                 {
                   key: "income",
@@ -1127,11 +1129,6 @@ function MonthlySidePanel({
   );
 }
 
-/** Прозрачность слоя: ближний к оси — плотный, дальние — светлее. */
-function layerOpacity(i: number, n: number): number {
-  return n <= 1 ? 0.85 : 0.85 - (0.55 * i) / (n - 1);
-}
-
 /** «15 октября» по «ГГГГ-ММ-ДД». */
 function dayMonth(date: string): string {
   const [y, m, d] = date.split("-").map(Number);
@@ -1140,13 +1137,13 @@ function dayMonth(date: string): string {
 
 /**
  * «Зеркало»: доходы стопкой вверх от оси, расходы — вниз, поверх — итог месяца
- * линией. Слои одного цвета стороны разной плотности: плюс и минус читаются
- * сразу, а категория — по легенде (наведение на неё высвечивает слой) и
- * подсказке. Нажатие на месяц открывает его операции.
+ * линией. Цвет слоя берётся из справочника категорий. Наведение на легенду
+ * выделяет слой, нажатие на месяц открывает его операции.
  */
 function MirrorChart({
   data,
   layers,
+  categoryMeta,
   base,
   onMonth,
   bounds,
@@ -1156,6 +1153,7 @@ function MirrorChart({
 }: {
   data: MirrorPoint[];
   layers: MirrorLayer[];
+  categoryMeta: Record<string, CategoryMeta>;
   base: string;
   onMonth: (ym: string) => void;
   /** Границы периода графика: крайние месяцы могут попасть в него не целиком. */
@@ -1167,8 +1165,16 @@ function MirrorChart({
   daily?: boolean;
 }) {
   const [focus, setFocus] = useState<string | null>(null);
-  const income = layers.filter((l) => l.side === "income");
-  const expense = layers.filter((l) => l.side === "expense");
+  const [income, expense] = useMemo(() => {
+    const colored = layers.map((layer) => {
+      const parent = colorForCategory(layer.category, categoryMeta);
+      const color = layer.subcategory
+        ? subcategoryColor(layer.subcategory, categoryMeta) ?? `color-mix(in srgb, ${parent} 72%, rgb(var(--c-panel)))`
+        : parent;
+      return { ...layer, color };
+    });
+    return [colored.filter((l) => l.side === "income"), colored.filter((l) => l.side === "expense")];
+  }, [layers, categoryMeta]);
   // Стопка «по знаку» считает ноль плюсом: месяц без трат в категории
   // поднимал её слой к доходам, и переход к тратам рисовался дугой через ось.
   // Пустой расход — чуть ниже нуля, слой остаётся внизу.
@@ -1203,11 +1209,18 @@ function MirrorChart({
     return null;
   };
 
-  const colorOf = (l: MirrorLayer) => (l.side === "income" ? chartColor.income : chartColor.expense);
-  const opacityOf = (l: MirrorLayer) => {
-    const group = l.side === "income" ? income : expense;
-    const base0 = layerOpacity(group.indexOf(l), group.length);
-    return focus && focus !== l.key ? base0 * 0.18 : focus === l.key ? 0.9 : base0;
+  const tooltipRows = (group: typeof income, point: MirrorPoint) => {
+    const active = group.map((layer) => ({ layer, amount: Math.abs(Number(point[layer.key] ?? 0)) }))
+      .filter(({ amount }) => amount > 1e-6)
+      .sort((a, b) => b.amount - a.amount);
+    const rows = active.slice(0, 5).map(({ layer, amount }) => ({
+      label: layer.name, value: formatMoney(amount, base), swatchColor: layer.color,
+    }));
+    const rest = active.slice(5);
+    return rest.length ? [...rows, {
+      label: `Остальные (${rest.length})`,
+      value: formatMoney(rest.reduce((sum, { amount }) => sum + amount, 0), base),
+    }] : rows;
   };
   return (
     <div className="h-full flex flex-col">
@@ -1244,10 +1257,6 @@ function MirrorChart({
               content={({ active, payload }) => {
                 const p = payload?.[0]?.payload as MirrorPoint | undefined;
                 if (!active || !p) return null;
-                const row = (l: MirrorLayer) => {
-                  const v = Math.abs(Number(p[l.key] ?? 0));
-                  return v >= 0.5 ? [{ label: l.name, value: formatMoney(v, base), swatchColor: colorOf(l) }] : [];
-                };
                 const net = p.income - p.expense;
                 return (
                   <ChartTooltipCard>
@@ -1255,9 +1264,9 @@ function MirrorChart({
                       title={daily ? dayTitle(p.ym) : monthLabelFull(p.ym)}
                       facts={[
                         { label: "Доходы", value: formatMoney(p.income, base), tone: "income" as const, strong: true },
-                        ...income.flatMap(row),
+                        ...tooltipRows(income, p),
                         { label: "Расходы", value: formatMoney(p.expense, base), tone: "expense" as const, strong: true },
-                        ...expense.flatMap(row),
+                        ...tooltipRows(expense, p),
                         {
                           label: daily ? "Итог дня" : "Итог месяца",
                           value: formatMoney(net, base, { signed: true }),
@@ -1271,7 +1280,7 @@ function MirrorChart({
                 );
               }}
             />
-            {layers.map((l) => (
+            {[...income, ...expense].map((l) => (
               <Area
                 key={l.key}
                 type="monotone"
@@ -1280,8 +1289,8 @@ function MirrorChart({
                 stackId="mirror"
                 stroke="rgb(var(--c-panel))"
                 strokeWidth={1}
-                fill={colorOf(l)}
-                fillOpacity={opacityOf(l)}
+                fill={l.color}
+                fillOpacity={focus && focus !== l.key ? 0.17 : 1}
                 isAnimationActive={false}
               />
             ))}
@@ -1318,8 +1327,8 @@ function MirrorChart({
                 </span>
                 <span className="text-xs text-muted">за период</span>
               </div>
-              <div className="flex flex-wrap gap-1.5">
-                {group.map((l, i) => (
+              <div className="flex max-h-28 flex-wrap content-start gap-1.5 overflow-y-auto">
+                {group.map((l) => (
                   <span
                     key={l.key}
                     data-mirror-legend={l.key}
@@ -1331,7 +1340,7 @@ function MirrorChart({
                   >
                     <span
                       className="w-2.5 h-2.5 rounded-[3px] shrink-0"
-                      style={{ background: colorOf(l), opacity: layerOpacity(i, group.length) }}
+                      style={{ background: l.color }}
                     />
                     <span>{l.name}</span>
                     <span className="text-muted tabular-nums">{formatMoney(l.total, base, { compact: true })}</span>
