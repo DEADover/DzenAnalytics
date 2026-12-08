@@ -155,7 +155,7 @@ test("тип и архив меняются в карточке категори
   await page.setViewportSize({ width: 1440, height: 900 });
   await connectZen(page, "/settings?tab=operations");
   await setPushMode(page, "manual");
-  const row = page.getByText("Транспорт", { exact: true }).locator("xpath=../..");
+  const row = page.getByRole("main").getByText("Транспорт", { exact: true }).locator("xpath=../..");
   const edit = row.getByRole("button", { name: "Изменить категорию" });
   const dialog = page.getByRole("dialog");
   const status = dialog.getByRole("status");
@@ -196,6 +196,7 @@ test("тип и архив меняются в карточке категори
   await income.click();
   await archive.click();
   await save.click();
+  await expect(dialog).toHaveCount(0);
   await expect(row.getByText("Архив", { exact: true })).toBeVisible();
   await sendDirectoryChanges(page);
   await expect(emptyQueue).toHaveText("0");

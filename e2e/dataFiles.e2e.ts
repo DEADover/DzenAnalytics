@@ -61,6 +61,7 @@ test("импорт из Excel открывается в разделе файл�
 });
 
 test("импорт 6002 операций отправляется порциями и возобновляется после сбоя", async ({ page, zen }) => {
+  test.setTimeout(75_000);
   const count = 6002;
   const header = OPS_COLUMNS.map((value) => ({ value, type: String }));
   const rows = Array.from({ length: count }, (_, index) => {
@@ -163,6 +164,8 @@ test("импорт 6002 операций отправляется порциям
   await page.reload();
   await expect(page.locator('button[title^="Просмотреть изменения перед отправкой"]')).toHaveText(/5\s802/);
   await send();
+  // После повтора сервер последовательно принимает ещё 59 порций.
+  await expect.poll(() => zen.pushes.length, { timeout: 30_000 }).toBe(61);
   await expect(page.locator('button[title="Нет изменений, ожидающих отправки"]')).toHaveText("0");
   const retriedIds = zen.pushes.slice(2).flatMap((push) => (push.transaction ?? []).map((tx) => tx.id));
   expect(retriedIds.sort()).toEqual([...remaining].sort());
