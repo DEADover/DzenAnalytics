@@ -24,6 +24,11 @@ export type TagMode = "hashtags" | "categories";
 
 export const DEFAULT_TAG_MODE: TagMode = "hashtags";
 
+/** Подкатегории внутри ветки с решёткой тоже относятся к тегам. */
+export function isHashCategory(key: string): boolean {
+  return key.split(" / ").some((part) => part.trimStart().startsWith("#"));
+}
+
 /** Все категории операции: основная первой, дальше — вторые. */
 export function categoryKeysOf(
   t: Pick<Transaction, "categoryFull" | "extraCategories">
@@ -105,6 +110,19 @@ export function tagsOf(
 ): string[] {
   if (mode === "categories") return t.extraCategories ? [...t.extraCategories] : [];
   return extractHashtags(t.comment);
+}
+
+export function tagFilterKeysOf(
+  t: Pick<Transaction, "comment" | "categoryFull" | "extraCategories">,
+  mode: TagMode,
+  includePrimaryHashCategories: boolean
+): string[] {
+  const keys = tagsOf(t, mode);
+  // Категорию с # можно найти через «Теги», даже если она стоит первой.
+  if (mode === "categories" && includePrimaryHashCategories && isHashCategory(t.categoryFull)) {
+    keys.push(t.categoryFull);
+  }
+  return keys;
 }
 
 /**

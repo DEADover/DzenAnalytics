@@ -1633,6 +1633,7 @@ export interface TagEditPatch {
   parent?: string | null;
   showIncome?: boolean;
   showOutcome?: boolean;
+  archive?: boolean;
   icon?: string | null;
   color?: number | null;
   required?: boolean | null;
@@ -1640,7 +1641,7 @@ export interface TagEditPatch {
 
 /**
  * Build the `ZenTag[]` payload for pending category-tag edits (title, parent,
- * type, icon, colour, «обязательная»). Same strategy as transactions: take the
+ * type, archive status, icon, colour, «обязательная»). Same strategy as transactions: take the
  * ORIGINAL tag from cache and override ONLY the fields the patch carries, so we
  * never blank out fields we don't model locally (budget*, picture…).
  *
@@ -1687,6 +1688,10 @@ export function buildTagPush(
     }
     if (edit.showOutcome !== undefined && edit.showOutcome !== orig.showOutcome) {
       next.showOutcome = edit.showOutcome;
+      changed = true;
+    }
+    if (edit.archive !== undefined && edit.archive !== (orig.archive === true)) {
+      next.archive = edit.archive;
       changed = true;
     }
     if (edit.icon !== undefined && (edit.icon ?? null) !== (orig.icon ?? null)) {

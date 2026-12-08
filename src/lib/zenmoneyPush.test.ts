@@ -982,6 +982,23 @@ describe("buildTagPush", () => {
     } as unknown as ZenTag,
   ];
 
+  it("архивирует категорию и восстанавливает подкатегорию, сохраняя остальные поля", () => {
+    const root = { ...richTags[0]!, archive: false };
+    const child = { ...root, id: "child", title: "Кафе", parent: root.id, archive: true };
+    const alreadyArchived = { ...root, id: "old", archive: true };
+    const result = buildTagPush(
+      { [root.id]: { archive: true }, [child.id]: { archive: false }, old: { archive: true } },
+      [root, child, alreadyArchived],
+      123
+    );
+    expect(result.tags).toEqual([
+      { ...root, archive: true, changed: 123 },
+      { ...child, archive: false, changed: 123 },
+    ]);
+    expect(result.satisfied).toEqual(["old"]);
+    expect(result.skipped).toEqual([]);
+  });
+
   it("renames a tag, preserving every other field", () => {
     const { tags: out } = buildTagPush({ r1: { title: "Питание" } }, richTags, 9);
     expect(out).toHaveLength(1);

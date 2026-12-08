@@ -1,4 +1,5 @@
 import { useEffect, useState, useRef } from "react";
+import { Link } from "react-router-dom";
 import { Palette, ChevronsLeftRight, ChevronsRightLeft, Funnel, List, PanelTop, RotateCcw, Table2 } from "lucide-react";
 import { SettingsSectionHeader } from "../../components/SettingsSectionHeader";
 import { useColumnWidthsStore } from "../../store/useColumnWidthsStore";
@@ -13,6 +14,8 @@ import { pluralRu } from "../../lib/plural";
 import { useMembersStore } from "../../store/useMembersStore";
 import { formatNum, formatMoneyExample } from "../../lib/format";
 import { useFilterMemoryStore } from "../../store/useFilterMemoryStore";
+import { useFiltersStore } from "../../store/useFiltersStore";
+import { useTagModeStore } from "../../store/useTagModeStore";
 import { TABLE_FONT_LABELS, useDisplayStore, type TableFontLevel } from "../../store/useDisplayStore";
 import { useThemeStore } from "../../store/useThemeStore";
 import { useThemeModalStore } from "../../store/useThemeModalStore";
@@ -31,6 +34,9 @@ import {
   sliderToContentWidth,
 } from "../../lib/contentWidth";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
+
+const TAG_MODE_SETTINGS = "/settings?tab=processing#operation-tags";
+const HASH_CATEGORY_SETTING_LABEL = "Переносить категории с # в фильтр «Теги»";
 
 /**
  * Вкладка «Оформление» настроек: тема, плотность, шрифт таблиц, ширина сервиса и прочий вид. Вынесена из страницы настроек — у каждой вкладки свой файл.
@@ -82,6 +88,11 @@ export function InterfaceSettings() {
   const setFiltersMode = useDisplayStore((s) => s.setFiltersMode);
   const showTagFilter = useDisplayStore((s) => s.showTagFilter);
   const setShowTagFilter = useDisplayStore((s) => s.setShowTagFilter);
+  const separateHashCategories = useDisplayStore((s) => s.separateHashCategories);
+  const setSeparateHashCategories = useDisplayStore((s) => s.setSeparateHashCategories);
+  const secondCategoriesMode = useTagModeStore((s) => s.mode === "categories");
+  const tagHierarchyVisible = secondCategoriesMode && separateHashCategories;
+  const tagsSelected = useFiltersStore((s) => s.tags.size > 0);
   const hideThanks = useDisplayStore((s) => s.hideThanks);
   const quickSettingsOn = useDisplayStore((s) => s.quickSettings);
   const setQuickSettingsOn = useDisplayStore((s) => s.setQuickSettings);
@@ -720,24 +731,48 @@ export function InterfaceSettings() {
 
         <SettingRow
           title="Показывать фильтр «Теги»"
-          status={showTagFilter ? "Показывается в панели фильтров" : "Не показывается в панели фильтров"}
+          status={showTagFilter
+            ? "Показывается в панели фильтров"
+            : tagHierarchyVisible
+              ? "Показывается для категорий с #"
+              : tagsSelected ? "Показывается, пока выбраны теги" : "Скрыт"}
           help={
-            <>
-              <p>
-                При выборе нескольких тегов видны операции хотя бы с одним из них.
-                Источник тегов можно выбрать в разделе «Расчёты» → «Теги операций».
-              </p>
-              <p>
-                Если выключить настройку, поле «Теги» скроется после того, как
-                вы снимете все выбранные теги.
-              </p>
-            </>
+            <p>
+              Фильтр отбирает операции по хэштегам из комментариев или по вторым категориям.
+              Если выбрать несколько тегов, достаточно совпадения с одним из них.
+              Источник можно изменить в <Link to={TAG_MODE_SETTINGS} className="text-accent hover:underline">настройке «Теги операций»</Link>.
+            </p>
           }
           control={
             <Switch
               checked={showTagFilter}
               onChange={(on) => void setShowTagFilter(on)}
               label="Показывать фильтр «Теги»"
+            />
+          }
+        />
+
+        <SettingRow
+          title={HASH_CATEGORY_SETTING_LABEL}
+          status={secondCategoriesMode
+            ? separateHashCategories ? "Скрыты из «Категорий» и видны деревом в «Тегах»" : "Видны в фильтре «Категории»"
+            : <>
+                Выберите «Вторые категории» в настройке{" "}
+                <Link to={TAG_MODE_SETTINGS} className="text-accent hover:underline">«Теги операций»</Link>
+              </>}
+          help={
+            <p>
+              Категории с # в начале названия и их подкатегории скрываются из
+              фильтра «Категории». Фильтр «Теги» показывает их деревом и позволяет
+              выбрать целую ветку или отдельную подкатегорию.
+            </p>
+          }
+          control={
+            <Switch
+              checked={tagHierarchyVisible}
+              disabled={!secondCategoriesMode}
+              onChange={(on) => void setSeparateHashCategories(on)}
+              label={HASH_CATEGORY_SETTING_LABEL}
             />
           }
         />

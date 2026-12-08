@@ -187,6 +187,9 @@ export function ImportPage() {
     if (location.hash === "#data-source" && settingsTab === "source" && sourceTab === "api") {
       sourceRef.current?.scrollIntoView({ block: "start" });
     }
+    if (location.hash === "#operation-tags" && settingsTab === "processing") {
+      document.getElementById("operation-tags")?.scrollIntoView({ block: "center" });
+    }
   }, [location.hash, location.key, settingsTab, sourceTab]);
   const hasSyncHistory = useSyncLogStore((s) => s.entries.length > 0);
   useEffect(() => {

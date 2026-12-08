@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
-import { ArrowDown, ArrowUp, ChevronDown, Check } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowDown, ArrowUp, ChevronDown, Check } from "lucide-react";
 import clsx from "clsx";
-import type { CategoryTag } from "../store/useZenmoneyStore";
+import { categoryArchivePatch, type CategoryTag } from "../store/useZenmoneyStore";
 import { useTagEditsStore, type TagEdit } from "../store/useTagEditsStore";
 import { useCategoryMetaStore } from "../store/useCategoryMetaStore";
 import { useNewCategoriesStore, type NewCategory } from "../store/useNewCategoriesStore";
@@ -14,6 +14,7 @@ import { ZenIcon } from "./ZenIcon";
 import { IconPicker } from "./IconPicker";
 import { ColorPicker } from "./ColorPicker";
 import { CategoryDot } from "./CategoryDot";
+import { Badge } from "./Badge";
 import { Segmented } from "./Segmented";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "./Modal";
 import { popSurfaceProps, usePresence } from "../hooks/usePresence";
@@ -25,6 +26,8 @@ interface Props {
   // ── Edit an existing (cached) category ──
   /** The tag being edited, straight from the Zenmoney cache. */
   tag?: CategoryTag;
+  /** Latest cloud status, which may change while this editor is open. */
+  cachedArchive?: boolean;
   /** Its current pending overlay (may already hold edits). */
   pending?: TagEdit;
   /** True when the tag has sub-categories → it can't itself become a sub. */
@@ -53,6 +56,7 @@ export function CategoryEditModal({
   roots,
   onClose,
   tag,
+  cachedArchive = tag?.archive,
   pending,
   hasChildren: hasChildrenProp,
   create,
@@ -93,6 +97,10 @@ export function CategoryEditModal({
   const [icon, setIcon] = useState<string | null>(eff.icon);
   const [colorHex, setColorHex] = useState<string | null>(colorIntToHex(eff.color));
   const [obligatory, setObligatory] = useState(isObligatory(eff.required ?? null));
+  const [archiveChange, setArchiveChange] = useState<boolean>();
+  const savedArchive = pending?.archive ?? cachedArchive ?? false;
+  const archived = archiveChange ?? savedArchive;
+  const ArchiveIcon = archived ? ArchiveRestore : Archive;
 
   const selfId = tag?.id ?? draft?.id;
   const parentOptions = useMemo(
@@ -176,6 +184,9 @@ export function CategoryEditModal({
       color: (newColor ?? null) !== (t.color ?? null) ? newColor : undefined,
       required: requiredPatch,
     };
+    if (archiveChange !== undefined && archiveChange !== savedArchive) {
+      patch.archive = categoryArchivePatch(archiveChange, cachedArchive);
+    }
     await useTagEditsStore.getState().patch(t.id, patch);
 
     // Optimistic meta uses the CACHE identity (a rename remaps on the next sync).
@@ -202,7 +213,13 @@ export function CategoryEditModal({
         }
         overline={kindLabel}
         title={title || "Без названия"}
-      />
+      >
+        {tag && (
+          <span role="status" className="shrink-0">
+            <Badge tone={archived ? "neutral" : "income"}>{archived ? "Архив" : "Активная"}</Badge>
+          </span>
+        )}
+      </ModalHeader>
 
       <ModalBody>
         <div>
@@ -231,22 +248,25 @@ export function CategoryEditModal({
           </div>
         </div>
 
-        {/* Type — two independent pills (a tag can be both). */}
+        {/* Категория может быть одновременно доходной и расходной. */}
         <div>
           <div className="label mb-1">Тип</div>
-          <div className="flex gap-2">
-            <TypePill
-              label="Расходная"
-              icon={<ArrowDown className="w-3.5 h-3.5" />}
-              on={showOutcome}
-              onToggle={() => setShowOutcome((v) => !v)}
-            />
-            <TypePill
-              label="Доходная"
-              icon={<ArrowUp className="w-3.5 h-3.5" />}
-              on={showIncome}
-              onToggle={() => setShowIncome((v) => !v)}
-            />
+          <div role="group" aria-label="Тип" className="seg-track flex w-full max-sm:max-w-full max-sm:scroll-soft-x">
+            {[
+              { label: "Расходная", Icon: ArrowDown, active: showOutcome, setActive: setShowOutcome },
+              { label: "Доходная", Icon: ArrowUp, active: showIncome, setActive: setShowIncome },
+            ].map(({ label, Icon, active, setActive }) => (
+              <button
+                key={label}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setActive((value) => !value)}
+                className={clsx("seg-item seg-item-sm flex-1 min-w-0", active && "seg-on")}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0 hidden sm:block" aria-hidden="true" />
+                {label}
+              </button>
+            ))}
           </div>
           {!typeValid && (
             <p className="text-xs text-warn mt-1">Выберите хотя бы один тип.</p>
@@ -283,6 +303,19 @@ export function CategoryEditModal({
       </ModalBody>
 
       <ModalFooter>
+        {tag && (
+          <button
+            type="button"
+            onClick={() => {
+              const next = !archived;
+              setArchiveChange(next === savedArchive ? undefined : next);
+            }}
+            className="btn-ghost text-sm mr-auto"
+          >
+            <ArchiveIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
+            {archived ? "Восстановить" : "В архив"}
+          </button>
+        )}
         {draft && (
           <button
             type="button"
@@ -308,36 +341,6 @@ export function CategoryEditModal({
         </button>
       </ModalFooter>
     </Modal>
-  );
-}
-
-function TypePill({
-  label,
-  icon,
-  on,
-  onToggle,
-}: {
-  label: string;
-  icon: React.ReactNode;
-  on: boolean;
-  onToggle: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onToggle}
-      role="switch"
-      aria-checked={on}
-      className={clsx(
-        "flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-sm transition-colors",
-        on
-          ? "border-accent bg-accent/10 text-text"
-          : "border-border text-muted hover:text-text hover:bg-panel2/60"
-      )}
-    >
-      <span className={on ? "text-accent" : ""}>{icon}</span>
-      {label}
-    </button>
   );
 }
 

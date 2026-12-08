@@ -11,6 +11,7 @@ import { InfoPopover } from "./InfoPopover";
  * уходят в подсказку и открываются, когда действительно нужны.
  */
 export function SettingRow({
+  id,
   title,
   status,
   statusTone,
@@ -21,6 +22,8 @@ export function SettingRow({
   tourId,
   children,
 }: {
+  /** Якорь для прямой ссылки на настройку. */
+  id?: string;
   title: string;
   /** Метка после названия — например, «Бета» у пробной функции. */
   badge?: ReactNode;
@@ -47,7 +50,7 @@ export function SettingRow({
   children?: ReactNode;
 }) {
   return (
-    <div data-tour={tourId} className={`${dense ? "py-1.5" : "py-3"} border-b border-border/60 last:border-b-0`}>
+    <div id={id} data-tour={tourId} className={`${dense ? "py-1.5" : "py-3"} border-b border-border/60 last:border-b-0`}>
       {/* Подпись слева, контрол у правого края. Колонку фиксированной ширины
           отсюда убрали: она ставила контролы на одну отметку, но правый край
           карточки при этом пустовал, и строка не читалась строкой. Пустота

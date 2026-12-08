@@ -4,7 +4,7 @@ import { MEMBER_SHARED } from "../lib/zenUsers";
 import { currentPeriod, periodRange } from "../lib/period";
 import { NO_CATEGORY } from "../lib/zenmoneyMap";
 import { useDisplayStore } from "./useDisplayStore";
-import { emptyFilterValues } from "./filterSnapshot";
+import { emptyFilterValues, restoreFilters, snapshotFilters } from "./filterSnapshot";
 import { tx } from "../test/fixtures";
 
 // applyFilters wants a full FiltersState (with action methods). We only
@@ -50,6 +50,61 @@ describe("applyFilters — теги операций (#157)", () => {
         tagFilterMode: "categories",
       })))).toEqual(["second"]);
     }
+  });
+});
+
+describe("applyFilters — категории с # в фильтре тегов", () => {
+  const txs = [
+    tx({ id: "ticket", category: "Транспорт", extraCategories: ["#Поездка / #Билеты"] }),
+    tx({ id: "hotel", category: "#Поездка", subcategory: "#Отели", categoryFull: "#Поездка / #Отели" }),
+    tx({ id: "food", extraCategories: ["Еда / #Вернуть"] }),
+    tx({ id: "plain" }),
+    tx({ id: "home", category: "Дом" }),
+  ];
+
+  it("в тегах находит полные пути как основных, так и дополнительных категорий", () => {
+    const tags = new Set(["#Поездка / #Отели", "#Поездка / #Билеты"]);
+    const picked = filt({ separateHashCategories: true, tagFilterMode: "categories", includePrimaryHashCategories: true, tags });
+    expect(ids(applyFilters(txs, picked))).toEqual(["hotel", "ticket"]);
+    expect(ids(applyFilters(txs, { ...picked, tags: new Set(["#Поездка / #Отели"]) }))).toEqual(["hotel"]);
+    expect(ids(applyFilters(txs, { ...picked, categories: new Set(["Транспорт"]) }))).toEqual(["ticket"]);
+    const restored = restoreFilters(JSON.parse(JSON.stringify(snapshotFilters(picked))))!;
+    expect(ids(applyFilters(txs, filt({ ...restored, separateHashCategories: false })))).toEqual(["hotel", "ticket"]);
+  });
+
+  it("убранные из выбора категории не считаются снятыми галочками", () => {
+    const categories = new Set(["Транспорт", "Еда"]);
+    const picked = filt({ separateHashCategories: true, categories, categoryFilterScope: "withoutHashCategories" });
+    expect(ids(applyFilters(txs, picked))).toEqual(["food", "hotel", "plain", "ticket"]);
+    const restored = restoreFilters(JSON.parse(JSON.stringify(snapshotFilters(picked))))!;
+    expect(ids(applyFilters(txs, filt(restored)))).toEqual(["food", "hotel", "plain", "ticket"]);
+  });
+
+  it("сохраняет прежний отбор, если в категориях уже выбраны теги с #", () => {
+    const picked = filt({ categories: new Set(["#Поездка / #Отели", "#Поездка / #Билеты"]) });
+    expect(ids(applyFilters(txs, picked))).toEqual(["hotel", "ticket"]);
+    expect(applyFilters(txs, { ...picked, separateHashCategories: true })).toEqual(applyFilters(txs, picked));
+  });
+
+  it("старый смешанный набор категорий продолжает исключать снятые категории", () => {
+    const picked = filt({ categories: new Set(["Транспорт", "Еда", "Дом", "#Поездка / #Отели"]) });
+    expect(ids(applyFilters(txs, picked))).toEqual(["home", "hotel", "plain"]);
+    expect(applyFilters(txs, { ...picked, separateHashCategories: true })).toEqual(applyFilters(txs, picked));
+  });
+
+  it("в старом снимке сохраняет исключение тега с #, отсутствующего в выбранных категориях", () => {
+    const ordinary = txs.filter((t) => t.id !== "hotel" && t.id !== "food");
+    const persisted = restoreFilters({ categories: ["Транспорт", "Еда", "Дом"] })!;
+    const picked = filt({ ...persisted, separateHashCategories: true });
+    expect(ids(applyFilters(ordinary, picked))).toEqual(["home", "plain"]);
+    expect(ids(applyFilters(ordinary, { ...picked, separateHashCategories: false }))).toEqual(["home", "plain"]);
+  });
+
+  it("сохраняет прежние результаты при одновременном отборе по категориям и тегам", () => {
+    const keys = new Set(["#Поездка / #Отели", "#Поездка / #Билеты"]);
+    const picked = filt({ categories: keys, tags: keys, tagFilterMode: "categories" });
+    expect(ids(applyFilters(txs, picked))).toEqual(["ticket"]);
+    expect(applyFilters(txs, { ...picked, separateHashCategories: true })).toEqual(applyFilters(txs, picked));
   });
 });
 
@@ -453,6 +508,23 @@ describe("useFiltersStore reducers", () => {
     expect(useFiltersStore.getState().categories.has("Еда")).toBe(true);
     useFiltersStore.getState().toggleSet("categories", "Еда");
     expect(useFiltersStore.getState().categories.has("Еда")).toBe(false);
+  });
+
+  it("фиксирует список категорий при выборе и сбрасывает его вместе с галочками", () => {
+    const previous = useFiltersStore.getState();
+    const categories = new Set(["Еда"]);
+    try {
+      useFiltersStore.setState({ separateHashCategories: false });
+      previous.setSet("categories", categories);
+      useFiltersStore.setState({ separateHashCategories: true });
+      expect(snapshotFilters(useFiltersStore.getState()).categoryFilterScope).toBe("all");
+      previous.setSet("categories", categories);
+      expect(snapshotFilters(useFiltersStore.getState()).categoryFilterScope).toBe("withoutHashCategories");
+      previous.resetSet("categories");
+      expect(useFiltersStore.getState()).toMatchObject({ categories: new Set(), categoryFilterScope: "all" });
+    } finally {
+      useFiltersStore.setState(previous);
+    }
   });
 
   it("resetSet clears a whole dimension", () => {

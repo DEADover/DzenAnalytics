@@ -67,6 +67,7 @@ export function CategoryFilterPicker({
   icon: Icon,
   available,
   availableLabel = "Только категории выбранных счетов",
+  usesHiddenCategories = false,
 }: {
   nodes: CategoryNode[];
   selected: Set<string>;
@@ -82,6 +83,8 @@ export function CategoryFilterPicker({
   available?: ReadonlySet<string> | null;
   /** Подпись строки о сужении. */
   availableLabel?: string;
+  /** Сохранённый отбор учитывает категории, скрытые настройкой фильтров. */
+  usesHiddenCategories?: boolean;
   /** Значок сущности на кнопке — как у соседних выборов в ряду фильтров. */
   icon?: LucideIcon;
   /** Extra classes for the outer wrapper (e.g. `flex-1` to fill a row). */
@@ -136,7 +139,7 @@ export function CategoryFilterPicker({
         ? new Set<string>()
         : new Set([...selected].filter((x) => x !== FILTER_NONE));
   const commit = (eff: Set<string>) => {
-    if (eff.size >= allLeaves.length) onChange(new Set()); // everything → ALL
+    if (eff.size === allLeaves.length && allLeaves.every((leaf) => eff.has(leaf))) onChange(new Set()); // everything → ALL
     else if (eff.size === 0) onChange(new Set([FILTER_NONE]));
     else onChange(eff);
   };
@@ -179,9 +182,11 @@ export function CategoryFilterPicker({
 
   const summary = isNone
     ? "Ничего"
-    : isAll
-      ? `Все (${total})` // total incl. sub-categories
-      : `${selected.size} из ${total}`;
+    : usesHiddenCategories
+      ? "С тегами"
+      : isAll
+        ? `Все (${total})` // total incl. sub-categories
+        : `${selected.size} из ${total}`;
 
   // Dropdown header — break it down: «N категорий и M подкатегорий».
   const totalLabel =
@@ -313,6 +318,11 @@ export function CategoryFilterPicker({
                   {isAll ? "Снять все" : "Выбрать все"}
                 </button>
               </div>
+              {usesHiddenCategories && (
+                <p className="px-3 py-1.5 border-b border-border/60 text-xs text-muted">
+                  Отбор учитывает скрытые категории с #
+                </p>
+              )}
               <SearchInput
                 variant="menu"
                 size="sm"

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useCallback } from "react";
+import { useEffect, useMemo, useRef, useState, useCallback, useSyncExternalStore } from "react";
 import { useZenUsers } from "../hooks/useZenUsers";
 import { createPortal } from "react-dom";
 import { Popover } from "./Popover";
@@ -34,20 +34,22 @@ import { useOffBalanceExcluded } from "../hooks/useInBalanceTransactions";
 import { useDataStore } from "../store/useDataStore";
 import { useOffBalanceStore } from "../store/useOffBalanceStore";
 import { useTagModeStore } from "../store/useTagModeStore";
-import { tagLabel, tagsOf } from "../lib/operationTags";
+import { categoryKeysOf, tagLabel, tagFilterKeysOf } from "../lib/operationTags";
+import { isNestedTag, nestedTagLabel, tagFilterTree } from "../lib/tagFilterOptions";
+import { getZenCache, peekZenCache, subscribeZenCache } from "../lib/zenCacheMemo";
 import { memoLast } from "../lib/memoLast";
 import { useCategoryFilterNodes } from "../hooks/useCategoryFilterNodes";
 import type { AccountDirectory } from "../lib/accountDirectory";
 import { accountOptions } from "../lib/accountOptions";
 import {
   FILTER_NONE,
+  usesHiddenCategories,
   onPickedAccounts,
   presetToRange,
   isWindowPreset,
   useFiltersStore,
   type DatePreset,
 } from "../store/useFiltersStore";
-import { categoryKeysOf } from "../lib/operationTags";
 import { useReportPeriodStore } from "../store/useReportPeriodStore";
 import { currentPeriod, periodRange, quarterOf, localToday } from "../lib/period";
 import { formatDate } from "../lib/format";
@@ -176,6 +178,7 @@ const defaultAccountKeysOf = memoLast((accounts: string[], excluded: Set<string>
 );
 
 const memberIdsOf = memoLast((transactions: Transaction[]) => membersInData(transactions));
+const cachedZenTags = () => peekZenCache()?.tags;
 
 // «Общие» — отдельным пунктом: операция на общем счёте не принадлежит
 // никому, и выбрасывать её из выбора нельзя. Пункт добавляем только если
@@ -262,22 +265,31 @@ export function GlobalFilters({
   // Фильтр сравнивает суммы в базовой валюте, поэтому и подпись — по ней.
   const base = useDataStore((s) => s.rates.base);
   const f = useFiltersStore();
-  const showTagFilter = useDisplayStore((s) => s.showTagFilter) || f.tags.size > 0;
+  const { separateHashCategories } = f;
+  const showTagFilter = useDisplayStore((s) => s.showTagFilter) || separateHashCategories || f.tags.size > 0;
   const preferredTagMode = useTagModeStore((s) => s.mode);
   const tagMode = f.tagFilterMode ?? preferredTagMode;
+  const showTagHierarchy = separateHashCategories && tagMode === "categories";
+  const includePrimaryHashCategories = showTagHierarchy || f.includePrimaryHashCategories;
+  const zenTags = useSyncExternalStore(subscribeZenCache, cachedZenTags, cachedZenTags);
+  useEffect(() => {
+    if (showTagHierarchy) void getZenCache();
+  }, [showTagHierarchy]);
   const availableTags = useMemo(() => {
     const tags = new Set<string>();
     if (showTagFilter) {
       for (const transaction of transactions) {
-        for (const tag of tagsOf(transaction, tagMode)) tags.add(tag);
+        for (const tag of tagFilterKeysOf(transaction, tagMode, includePrimaryHashCategories)) tags.add(tag);
       }
     }
     return tags;
-  }, [showTagFilter, tagMode, transactions]);
-  const tagOptions = useMemo(
-    () => [...new Set([...availableTags, ...f.tags])].sort((a, b) => a.localeCompare(b, "ru")),
-    [availableTags, f.tags]
-  );
+  }, [showTagFilter, tagMode, includePrimaryHashCategories, transactions]);
+  const tagOptions = useMemo(() => {
+    const keys = new Set([...availableTags, ...f.tags]);
+    return showTagHierarchy
+      ? tagFilterTree(keys, zenTags)
+      : [...keys].sort((a, b) => a.localeCompare(b, "ru"));
+  }, [availableTags, f.tags, showTagHierarchy, zenTags]);
   const resetFilters = useSavedViewsStore((s) => s.resetAll);
   const savedFilterActive = useSavedViewsStore((s) => s.activeId !== null);
   const [search, setSearchSoon] = useDebouncedField(f.search, f.setSearch);
@@ -367,7 +379,7 @@ export function GlobalFilters({
 
   // Parent categories each with their observed sub-categories — for the cascade
   // category filter (parent on the left, subs on the right).
-  const categoryNodes = useCategoryFilterNodes(transactions);
+  const categoryNodes = useCategoryFilterNodes(transactions, separateHashCategories);
 
   // Люди на аккаунте (#92). Считаем по самим операциям, а не по списку
   // аккаунта: на общем аккаунте человек мог не завести ни одной операции, и
@@ -949,6 +961,7 @@ export function GlobalFilters({
           nodes={categoryNodes}
           available={categoriesOnAccounts}
           selected={f.categories}
+          usesHiddenCategories={usesHiddenCategories(f)}
           onChange={(s) => f.setSet("categories", s)}
         />
 
@@ -994,7 +1007,12 @@ export function GlobalFilters({
             selected={f.tags}
             onChange={(tags) => f.setTagFilter(tags, tagMode)}
             labelOf={(tag) => tagLabel(tag, tagMode)}
-            menuDescription={tagMode === "hashtags" ? "Хэштеги из комментариев" : "Вторые категории"}
+            nestedOf={showTagHierarchy ? isNestedTag : undefined}
+            nestedLabelOf={showTagHierarchy ? nestedTagLabel : undefined}
+            nestedUnitForms={["подтег", "подтега", "подтегов"]}
+            menuDescription={tagMode === "hashtags"
+              ? "Хэштеги из комментариев"
+              : includePrimaryHashCategories ? "Вторые категории и категории с #" : "Вторые категории"}
             unitForms={["тег", "тега", "тегов"]}
             searchPlaceholder="Поиск тега"
             compactSummary

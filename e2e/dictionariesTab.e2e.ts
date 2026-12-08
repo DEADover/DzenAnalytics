@@ -4,7 +4,260 @@
  * просила своё чтение — и список перерисовывался больше тысячи раз подряд),
  * а сам список вставляется, когда доиграло переключение вкладки.
  */
-import { test, expect, connectZen } from "./harness";
+import type { Page } from "@playwright/test";
+import { test, expect, connectZen, setPushMode } from "./harness";
+
+async function sendDirectoryChanges(page: Page) {
+  await page.locator('button[title="Отправить изменения в Дзен-мани"]').click();
+  await page.getByRole("dialog").getByRole("button", { name: "Отправить", exact: true }).click();
+}
+
+test("в справочнике виден статус каждой категории и подкатегории", async ({ page, zen }) => {
+  zen.patchFull = (diff) => {
+    const tag = diff.tag[0]!;
+    return {
+      ...diff,
+      tag: [
+        ...diff.tag.map((t) => t.id === "tag-taxi" ? { ...t, archive: true } : t),
+        { ...tag, id: "education", title: "Образование", parent: null, archive: true },
+        { ...tag, id: "courses", title: "Курсы", parent: "education", archive: false },
+      ],
+    };
+  };
+  await connectZen(page, "/settings?tab=operations");
+  const header = page.locator(".list-head").getByText("Статус", { exact: true });
+  await expect(header).toBeVisible();
+  const headerBox = (await header.boundingBox())!;
+  for (const [title, status] of [
+    ["Транспорт", "Активная"],
+    ["Такси", "Архив"],
+    ["Образование", "Архив"],
+    ["Курсы", "Активная"],
+  ]) {
+    const row = page.getByText(title, { exact: true }).locator("xpath=../..");
+    const badge = row.getByText(status, { exact: true });
+    await expect(badge).toBeVisible();
+    expect(await badge.evaluate((el) => el.classList.contains("rounded-full"))).toBe(true);
+    expect(Math.abs((await badge.boundingBox())!.x - headerBox.x)).toBeLessThan(1);
+  }
+  await expect(page.locator("[data-no-category]").getByText(/^(Активная|Архив)$/)).toHaveCount(0);
+  if (process.env.E2E_SHOTS) {
+    await page.screenshot({ path: `${process.env.E2E_SHOTS}/category-dictionary-status.png`, animations: "disabled" });
+  }
+});
+
+test("архив и восстановление отправляются для категории и подкатегории", async ({ page, zen }) => {
+  const respond = zen.respond.bind(zen);
+  zen.respond = (body, token) => {
+    const response = respond(body, token);
+    return body.tag?.length ? { ...response, serverTimestamp: body.serverTimestamp } : response;
+  };
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await connectZen(page, "/settings?tab=operations");
+  await setPushMode(page, "manual");
+  const search = page.getByRole("textbox", { name: "Поиск категории…" });
+  const help = search.locator("..").getByRole("button", { name: "Как это работает" });
+  await search.fill("Транспорт");
+  await expect(help).toBeVisible();
+  const field = (await search.boundingBox())!;
+  const hint = (await help.boundingBox())!;
+  const clear = (await page.getByRole("button", { name: "Очистить поиск" }).boundingBox())!;
+  expect(hint.x).toBeGreaterThanOrEqual(clear.x + clear.width);
+  expect(hint.x + hint.width).toBeLessThan(field.x + field.width);
+  await help.click();
+  await expect(page.getByText("Кнопка архива меняет статус", { exact: false })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  const root = page.getByText("Транспорт", { exact: true }).locator("xpath=../..");
+  const child = page.getByText("Такси", { exact: true }).locator("xpath=../..");
+  const history = child.getByRole("button", { name: /^\d+$/ });
+  const count = await history.innerText();
+  const restoreRoot = root.getByRole("button", { name: "Восстановить категорию из архива" });
+  const restoreChild = child.getByRole("button", { name: "Восстановить подкатегорию из архива" });
+  const archiveRoot = root.getByRole("button", { name: "Архивировать категорию" });
+  const emptyQueue = page.locator('button[title="Нет изменений, ожидающих отправки"]');
+
+  await archiveRoot.click();
+  await restoreRoot.click();
+  await expect(emptyQueue).toHaveText("0");
+
+  await archiveRoot.click();
+  await expect(root.getByText("Архив", { exact: true })).toBeVisible();
+  await expect(child.getByText("Активная", { exact: true })).toBeVisible();
+  await child.getByRole("button", { name: "Архивировать подкатегорию" }).click();
+  await expect(child.getByText("Архив", { exact: true })).toBeVisible();
+  const review = page.locator('button[title^="Просмотреть изменения перед отправкой"]');
+  await expect(review).toHaveText("2");
+  await review.click();
+  await expect(page.getByRole("dialog").getByText("Статус", { exact: true })).toHaveCount(2);
+  await page.keyboard.press("Escape");
+
+  await sendDirectoryChanges(page);
+  await expect(emptyQueue).toHaveText("0");
+  await expect(restoreRoot).toBeVisible();
+  await expect(restoreChild).toBeVisible();
+  expect(zen.pushes).toHaveLength(1);
+  expect(zen.pushes[0].tag).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: "tag-transport", archive: true, parent: null }),
+    expect.objectContaining({ id: "tag-taxi", archive: true, parent: "tag-transport" }),
+  ]));
+  expect(zen.pushes[0].transaction ?? []).toEqual([]);
+  expect(zen.pushes[0].deletion ?? []).toEqual([]);
+
+  await page.reload();
+  await expect(restoreRoot).toBeVisible();
+  await expect(restoreChild).toBeVisible();
+  await expect(history).toHaveText(count);
+  if (process.env.E2E_SHOTS) {
+    await page.mouse.move(10, 10);
+    await page.screenshot({ path: `${process.env.E2E_SHOTS}/category-archive-actions.png`, animations: "disabled" });
+  }
+
+  await restoreRoot.click();
+  await restoreChild.click();
+  await sendDirectoryChanges(page);
+  await expect(emptyQueue).toHaveText("0");
+  await expect(root.getByText("Активная", { exact: true })).toBeVisible();
+  await expect(child.getByText("Активная", { exact: true })).toBeVisible();
+  expect(zen.pushes).toHaveLength(2);
+  expect(zen.pushes[1].tag).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: "tag-transport", archive: false }),
+    expect.objectContaining({ id: "tag-taxi", archive: false }),
+  ]));
+  await page.reload();
+  await expect(root.getByText("Активная", { exact: true })).toBeVisible();
+  await expect(child.getByText("Активная", { exact: true })).toBeVisible();
+  await expect(history).toHaveText(count);
+});
+
+test("статус категории остаётся в очереди, если Дзен-мани его не подтвердил", async ({ page, zen }) => {
+  const respond = zen.respond.bind(zen);
+  zen.respond = (body, token) => {
+    const response = respond(body, token);
+    if (zen.pushes.length === 1 && body.tag?.length) return { ...response, tag: [] };
+    return response;
+  };
+  await connectZen(page, "/settings?tab=operations");
+  await setPushMode(page, "manual");
+  const row = page.getByText("Такси", { exact: true }).locator("xpath=../..");
+  await row.getByRole("button", { name: "Архивировать подкатегорию" }).click();
+  await sendDirectoryChanges(page);
+  await expect.poll(() => zen.pushes.length).toBe(1);
+  const push = page.locator('button[title="Отправить изменения в Дзен-мани"]');
+  await expect(push).toBeEnabled();
+  await expect(page.locator('button[title^="Просмотреть изменения перед отправкой"]')).toHaveText("1");
+  await sendDirectoryChanges(page);
+  await expect(page.locator('button[title="Нет изменений, ожидающих отправки"]')).toHaveText("0");
+  expect(zen.pushes[1].tag).toEqual([expect.objectContaining({ id: "tag-taxi", archive: true })]);
+});
+
+test("тип и архив меняются в карточке категории только при сохранении", async ({ page, zen }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await connectZen(page, "/settings?tab=operations");
+  await setPushMode(page, "manual");
+  const row = page.getByText("Транспорт", { exact: true }).locator("xpath=../..");
+  const edit = row.getByRole("button", { name: "Изменить категорию" });
+  const dialog = page.getByRole("dialog");
+  const status = dialog.getByRole("status");
+  const archive = dialog.getByRole("button", { name: "В архив" });
+  const restore = dialog.getByRole("button", { name: "Восстановить" });
+  const save = dialog.getByRole("button", { name: "Сохранить" });
+  const type = dialog.getByRole("group", { name: "Тип", exact: true });
+  const obligation = dialog.getByRole("group", { name: "Обязательность", exact: true });
+  const expense = type.getByRole("button", { name: "Расходная" });
+  const income = type.getByRole("button", { name: "Доходная" });
+  const emptyQueue = page.locator('button[title="Нет изменений, ожидающих отправки"]');
+
+  await edit.click();
+  await expect(status).toHaveText("Активная");
+  await expect(expense).toHaveAttribute("aria-pressed", "true");
+  await expect(income).toHaveAttribute("aria-pressed", "false");
+  const typeSize = await type.evaluate((el: HTMLElement) => [el.offsetWidth, el.offsetHeight]);
+  const obligationSize = await obligation.evaluate((el: HTMLElement) => [el.offsetWidth, el.offsetHeight]);
+  expect(typeSize).toEqual(obligationSize);
+  if (process.env.E2E_SHOTS) {
+    await dialog.screenshot({ path: `${process.env.E2E_SHOTS}/category-editor-active.png`, animations: "disabled" });
+  }
+  await expense.click();
+  await expect(save).toBeDisabled();
+  await expense.click();
+  await income.click();
+  await expect(expense).toHaveAttribute("aria-pressed", "true");
+  await expect(income).toHaveAttribute("aria-pressed", "true");
+  await archive.click();
+  await expect(status).toHaveText("Архив");
+  await dialog.getByRole("button", { name: "Отмена" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(row.getByText("Активная", { exact: true })).toBeVisible();
+  await expect(emptyQueue).toHaveText("0");
+
+  await edit.click();
+  await expect(income).toHaveAttribute("aria-pressed", "false");
+  await income.click();
+  await archive.click();
+  await save.click();
+  await expect(row.getByText("Архив", { exact: true })).toBeVisible();
+  await sendDirectoryChanges(page);
+  await expect(emptyQueue).toHaveText("0");
+  expect(zen.pushes[0].tag).toEqual([
+    expect.objectContaining({ id: "tag-transport", archive: true, showIncome: true, showOutcome: true }),
+  ]);
+  expect(zen.pushes[0].transaction ?? []).toEqual([]);
+
+  await page.reload();
+  await edit.click();
+  await expect(status).toHaveText("Архив");
+  await expect(restore).toBeVisible();
+  await expect(expense).toHaveAttribute("aria-pressed", "true");
+  await expect(income).toHaveAttribute("aria-pressed", "true");
+  if (process.env.E2E_SHOTS) {
+    await dialog.screenshot({ path: `${process.env.E2E_SHOTS}/category-editor-archived.png`, animations: "disabled" });
+  }
+  await restore.click();
+  await save.click();
+  await sendDirectoryChanges(page);
+  await expect(emptyQueue).toHaveText("0");
+  expect(zen.pushes[1].tag).toEqual([
+    expect.objectContaining({ id: "tag-transport", archive: false, showIncome: true, showOutcome: true }),
+  ]);
+});
+
+test("клик в карточке за пределами выбора значка закрывает только список", async ({ page }) => {
+  await connectZen(page, "/settings?tab=operations");
+  const row = page.getByText("Транспорт", { exact: true }).locator("xpath=../..");
+  await row.getByRole("button", { name: "Изменить категорию" }).click();
+  const dialog = page.getByRole("dialog");
+  const trigger = dialog.getByRole("button", { name: "Выбрать значок" });
+  const search = dialog.getByRole("textbox", { name: /Имя значка по-английски/ });
+  const name = dialog.getByRole("textbox", { name: "Название", exact: true });
+
+  await trigger.click();
+  await expect(search).toBeVisible();
+  if (process.env.E2E_SHOTS) {
+    await dialog.screenshot({ path: `${process.env.E2E_SHOTS}/category-icon-picker-open.png`, animations: "disabled" });
+  }
+  await search.click();
+  await search.fill("car");
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+
+  await name.click();
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  await expect(search).toHaveCount(0);
+  await expect(name).toBeFocused();
+  if (process.env.E2E_SHOTS) {
+    await dialog.screenshot({ path: `${process.env.E2E_SHOTS}/category-icon-picker-dismissed.png`, animations: "disabled" });
+  }
+
+  await trigger.click();
+  await dialog.getByText("Значок", { exact: true }).click();
+  await expect(search).toHaveCount(0);
+  await expect(dialog).toBeVisible();
+
+  await trigger.click();
+  await dialog.getByRole("button", { name: /^\d+_/ }).first().click();
+  await expect(search).toHaveCount(0);
+  await expect(dialog).toBeVisible();
+});
 
 test("«Справочники»: настройки категорий обновляются один раз, список появляется", async ({ page, zen }) => {
   zen.patchFull = (diff) => {

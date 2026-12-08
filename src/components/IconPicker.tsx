@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import clsx from "clsx";
 import { ZEN_ICON_IDS } from "../lib/zenIconLucide";
@@ -26,7 +26,16 @@ export function IconPicker({ value, color, onChange }: Props) {
   const [open, setOpen] = useState(false);
   const { mounted, closing, openKey } = usePresence(open);
   const [query, setQuery] = useState("");
+  const pickerRef = useRef<HTMLDivElement>(null);
 
+  useEffect(() => {
+    if (!open) return;
+    function dismissOutside(event: PointerEvent) {
+      if (event.target instanceof Node && !pickerRef.current?.contains(event.target)) setOpen(false);
+    }
+    document.addEventListener("pointerdown", dismissOutside, true);
+    return () => document.removeEventListener("pointerdown", dismissOutside, true);
+  }, [open]);
 
   const ids = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -38,7 +47,7 @@ export function IconPicker({ value, color, onChange }: Props) {
   }, [query]);
 
   return (
-    <div className="relative">
+    <div ref={pickerRef} className="relative">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}

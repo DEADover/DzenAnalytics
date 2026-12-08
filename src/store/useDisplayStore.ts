@@ -193,6 +193,7 @@ interface DisplayState {
   rowClickSelect: boolean;
   filtersMode: FiltersMode;
   showTagFilter: boolean;
+  separateHashCategories: boolean;
   /**
    * Какой месяц подставляет кнопка месяца в фильтре: отчётный (со своего
    * первого дня) или календарный. Живёт здесь, а не в самом фильтре: это
@@ -244,6 +245,7 @@ interface DisplayState {
   setAmountInBase: (on: boolean) => Promise<void>;
   setFiltersMode: (mode: FiltersMode) => Promise<void>;
   setShowTagFilter: (on: boolean) => Promise<void>;
+  setSeparateHashCategories: (on: boolean) => Promise<void>;
   setMonthKind: (kind: MonthKind) => Promise<void>;
   setWindowKind: (kind: WindowKind) => Promise<void>;
   setContentWidth: (width: number) => Promise<void>;
@@ -275,6 +277,7 @@ type StoredDisplaySettings = {
   rowClickSelect?: boolean;
   filtersMode?: string;
   showTagFilter?: boolean;
+  separateHashCategories?: boolean;
   monthKind?: string;
   windowKind?: string;
   contentWidth?: number;
@@ -308,6 +311,7 @@ export const useDisplayStore = create<DisplayState>((set, get) => ({
   rowClickSelect: true,
   filtersMode: "page",
   showTagFilter: false,
+  separateHashCategories: false,
   monthKind: "period",
   windowKind: "30d",
   contentWidth: 0,
@@ -349,6 +353,7 @@ export const useDisplayStore = create<DisplayState>((set, get) => ({
       // По умолчанию фильтры стоят на странице; панель по кнопке — выбор человека.
       filtersMode: stored?.filtersMode === "button" ? "button" : "page",
       showTagFilter: stored?.showTagFilter === true,
+      separateHashCategories: stored?.separateHashCategories === true,
       monthKind: stored?.monthKind === "month" ? "month" : "period",
       windowKind: isWindowKind(stored?.windowKind) ? stored.windowKind : "30d",
       contentWidth,
@@ -471,6 +476,10 @@ export const useDisplayStore = create<DisplayState>((set, get) => ({
   setShowTagFilter: async (showTagFilter) => {
     set({ showTagFilter });
     await saveDisplayPatch({ showTagFilter });
+  },
+  setSeparateHashCategories: async (separateHashCategories) => {
+    set({ separateHashCategories });
+    await saveDisplayPatch({ separateHashCategories });
   },
 
   setMonthKind: async (monthKind) => {

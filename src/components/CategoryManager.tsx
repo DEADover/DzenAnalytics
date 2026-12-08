@@ -1,5 +1,5 @@
 import { useDisplayStore } from "../store/useDisplayStore";
-import { tableRowMenu } from "../store/useTableRowMenu";
+import { tableRowMenu, type RowAction } from "../store/useTableRowMenu";
 // Editor for a category's «обязательная» (`tag.required`) flag — the field
 // Zenmoney uses to mark mandatory expenses, and the source the 50/30/20 page
 // reads to split needs vs wants. Edits are optimistic locally (the split
@@ -13,9 +13,12 @@ import { tableRowMenu } from "../store/useTableRowMenu";
 
 import { useEffect, useMemo, useState } from "react";
 import { categoryKeysOf, categoryRootsOf, hasCategory } from "../lib/operationTags";
+import { subscribeZenCache } from "../lib/zenCacheMemo";
 import { useLazyList } from "../hooks/useLazyList";
 import { Link } from "react-router-dom";
 import {
+  Archive,
+  ArchiveRestore,
   List,
   RotateCcw,
   Eye,
@@ -28,8 +31,8 @@ import {
 } from "lucide-react";
 import clsx from "clsx";
 import {
+  categoryArchivePatch,
   getCategoryTagsFromCache,
-  useZenmoneyStore,
   type CategoryTag,
 } from "../store/useZenmoneyStore";
 import { useTagEditsStore } from "../store/useTagEditsStore";
@@ -58,6 +61,37 @@ import { Badge } from "./Badge";
 import { queryMatcher } from "../lib/keyboardLayout";
 import { scaledWidth } from "./table/tableKit";
 
+const STATUS_COLUMN = "hidden sm:flex shrink-0 items-center";
+const STATUS_COLUMN_STYLE = { width: scaledWidth("7rem") };
+const ACTIONS_COLUMN_STYLE = { width: scaledWidth("6.75rem") };
+
+function CategoryStatus({ archive }: { archive?: boolean }) {
+  return (
+    <span className={STATUS_COLUMN} style={STATUS_COLUMN_STYLE}>
+      {archive === undefined ? (
+        <span className="text-muted">—</span>
+      ) : (
+        <Badge tone={archive ? "neutral" : "income"}>{archive ? "Архив" : "Активная"}</Badge>
+      )}
+    </span>
+  );
+}
+
+function CategoryArchiveButton({ action }: { action: RowAction }) {
+  if (action.disabled) return null;
+  return (
+    <button
+      type="button"
+      onClick={(event) => action.run(event.currentTarget)}
+      title={action.label}
+      aria-label={action.label}
+      className="btn-icon"
+    >
+      <action.icon className="w-4 h-4" />
+    </button>
+  );
+}
+
 /** What the edit/create modal is currently doing. */
 type ModalState =
   | { kind: "create"; parent: string | null }
@@ -73,7 +107,6 @@ function isObligatory(required: boolean | null): boolean {
 
 export function CategoryManager() {
   const hideActions = useDisplayStore((s) => s.hideActionsColumn);
-  const serverTimestamp = useZenmoneyStore((s) => s.serverTimestamp);
 
   const tagEdits = useTagEditsStore((s) => s.edits);
   const transactions = useDataStore((s) => s.transactions);
@@ -87,7 +120,6 @@ export function CategoryManager() {
   const [query, setQuery] = useState("");
   // The edit/create modal (name/type/parent/colour/icon/обязательность).
   const [modal, setModal] = useState<ModalState>(null);
-  // «?» info popover next to the toolbar.
   const [sort, setSort] = useState<SortMode>("title");
   // Category colours (for the parent→child rail), keyed by title.
   const meta = useCategoryMetaStore((s) => s.meta);
@@ -132,17 +164,22 @@ export function CategoryManager() {
   const noCategoryExcluded = excluded.has(NO_CATEGORY);
   const noCategoryCount = countByFull.get(NO_CATEGORY) ?? 0;
 
-  // (Re)load the category tags from cache. Re-runs after a sync (serverTimestamp
-  // bumps) so freshly-pulled `required` values show up.
+  // A pull and the following push can share the same server timestamp.
+  // Refresh from the cache itself so the status survives clearing the overlay.
   useEffect(() => {
     let alive = true;
-    getCategoryTagsFromCache().then((t) => {
-      if (alive) setTags(t);
-    });
+    const refresh = () => {
+      void getCategoryTagsFromCache().then((next) => {
+        if (alive) setTags(next);
+      });
+    };
+    const unsubscribe = subscribeZenCache(refresh);
+    refresh();
     return () => {
       alive = false;
+      unsubscribe();
     };
-  }, [serverTimestamp]);
+  }, []);
 
   // Unpushed new categories, shown alongside the cached ones (with a «новая»
   // badge). Merged into the flattened list so a new sub appears under its parent.
@@ -152,6 +189,7 @@ export function CategoryManager() {
     const asTag: CategoryTag[] = newCats.map((c) => ({
       id: c.id,
       title: c.title,
+      archive: false,
       parent: c.parent,
       required: c.required,
       showIncome: c.showIncome,
@@ -347,6 +385,18 @@ export function CategoryManager() {
     }
   }
 
+  function archiveAction(tag: CategoryTag, archive: boolean, deleted: boolean): RowAction {
+    const name = tag.parent ? "подкатегорию" : "категорию";
+    return {
+      label: archive ? `Восстановить ${name} из архива` : `Архивировать ${name}`,
+      icon: archive ? ArchiveRestore : Archive,
+      disabled: deleted || newIds.has(tag.id),
+      run: () => void useTagEditsStore.getState().patch(tag.id, {
+        archive: categoryArchivePatch(!archive, tag.archive),
+      }),
+    };
+  }
+
   // CSV mode — no Zenmoney cache, nothing to edit / sync.
   if (tags === null) {
     return (
@@ -370,48 +420,53 @@ export function CategoryManager() {
           onChange={setQuery}
           placeholder="Поиск категории…"
           className="flex-1 min-w-[200px]"
+          endAction={
+            <InfoPopover label="Как это работает">
+              <p>
+                Кнопка <strong className="text-text">карандаша</strong> (или
+                двойной клик по строке) открывает редактирование: <strong className="text-text">название</strong>,{" "}
+                <strong className="text-text">тип</strong> (расходная/доходная),{" "}
+                <strong className="text-text">родительская категория</strong>,{" "}
+                <strong className="text-text">цвет</strong>,{" "}
+                <strong className="text-text">значок</strong> и{" "}
+                <strong className="text-text">обязательность</strong>. Кнопка{" "}
+                <strong className="text-text">«Добавить»</strong> создаёт новую
+                категорию или подкатегорию. Всё копится локально и уходит в
+                Дзен-мани при отправке правок.
+              </p>
+              <p>
+                Кнопка архива меняет статус категории или подкатегории.
+                Операции остаются в истории, а статус отправляется в Дзен-мани вместе с правками.
+              </p>
+              <p>
+                <strong className="text-text">Корзина</strong> удаляет категорию.
+                Перед этим спросим, куда перенести её операции — в другую
+                категорию или оставить без категории. Удаление корневой
+                категории забирает с собой и подкатегории: в Дзен-мани
+                подкатегория не может остаться без родителя.
+              </p>
+              <p>
+                <strong className="text-text">«Обязательность»</strong> — справочный
+                столбец: по умолчанию категории обязательные, необязательными вы
+                помечаете исключения (кафе, развлечения). Используется в правиле{" "}
+                <Link to="/50-30-20" className="text-accent hover:underline">
+                  50/30/20
+                </Link>{" "}
+                и в оценке финансового здоровья.
+              </p>
+              <p>
+                <strong className="text-text">«В аналитике»</strong> позволяет
+                <strong className="text-text"> исключить</strong> категорию из
+                сводных виджетов (Цели и FIRE, Здоровье, Что-если, Год в цифрах,
+                Дайджест) — удобно для оборотов, взаимозачётов и возмещений.
+                Исключение корневой категории охватывает и подкатегории. Первая
+                строка, <strong className="text-text">«Без категории»</strong>, —
+                операции, которым категорию ещё не назначили: их тоже можно
+                исключить. Настройка локальная, в облако не уходит.
+              </p>
+            </InfoPopover>
+          }
         />
-
-        <InfoPopover label="Как это работает">
-                <p>
-                  Кнопка <strong className="text-text">карандаша</strong> (или
-                  двойной клик по строке) открывает редактирование: <strong className="text-text">название</strong>,{" "}
-                  <strong className="text-text">тип</strong> (расходная/доходная),{" "}
-                  <strong className="text-text">родительская категория</strong>,{" "}
-                  <strong className="text-text">цвет</strong>,{" "}
-                  <strong className="text-text">значок</strong> и{" "}
-                  <strong className="text-text">обязательность</strong>. Кнопка{" "}
-                  <strong className="text-text">«Добавить»</strong> создаёт новую
-                  категорию или подкатегорию. Всё копится локально и уходит в
-                  Дзен-мани при отправке правок.
-                </p>
-                <p>
-                  <strong className="text-text">Корзина</strong> удаляет категорию.
-                  Перед этим спросим, куда перенести её операции — в другую
-                  категорию или оставить без категории. Удаление корневой
-                  категории забирает с собой и подкатегории: в Дзен-мани
-                  подкатегория не может остаться без родителя.
-                </p>
-                <p>
-                  <strong className="text-text">«Обязательность»</strong> — справочный
-                  столбец: по умолчанию категории обязательные, необязательными вы
-                  помечаете исключения (кафе, развлечения). Используется в правиле{" "}
-                  <Link to="/50-30-20" className="text-accent hover:underline">
-                    50/30/20
-                  </Link>{" "}
-                  и в оценке финансового здоровья.
-                </p>
-                <p>
-                  <strong className="text-text">«В аналитике»</strong> позволяет
-                  <strong className="text-text"> исключить</strong> категорию из
-                  сводных виджетов (Цели и FIRE, Здоровье, Что-если, Год в цифрах,
-                  Дайджест) — удобно для оборотов, взаимозачётов и возмещений.
-                  Исключение корневой категории охватывает и подкатегории. Первая
-                  строка, <strong className="text-text">«Без категории»</strong>, —
-                  операции, которым категорию ещё не назначили: их тоже можно
-                  исключить. Настройка локальная, в облако не уходит.
-                </p>
-              </InfoPopover>
 
         {pendingCount > 0 && (
           <span className="text-xs text-warn tabular-nums shrink-0">
@@ -450,11 +505,12 @@ export function CategoryManager() {
             <span className="hidden sm:block shrink-0 text-center" style={{ width: scaledWidth("6rem") }}>Расходная</span>
             <span className="hidden sm:block shrink-0 text-center" style={{ width: scaledWidth("6rem") }}>Доходная</span>
             <span className="hidden md:block shrink-0" style={{ width: scaledWidth("9rem") }}>Обязательность</span>
+            <span className={STATUS_COLUMN} style={STATUS_COLUMN_STYLE}>Статус</span>
             <span className="hidden lg:flex shrink-0 items-center justify-end" style={{ width: scaledWidth("7rem") }}>
               <CountSortHeader sort={sort} onChange={setSort} />
             </span>
             <span className="shrink-0 text-center whitespace-nowrap" style={{ width: scaledWidth("7rem") }}>В аналитике</span>
-            {!hideActions && <span className="shrink-0 text-center whitespace-nowrap" style={{ width: scaledWidth("5rem") }}>Действия</span>}
+            {!hideActions && <span className="shrink-0 text-center whitespace-nowrap" style={ACTIONS_COLUMN_STYLE}>Действия</span>}
           </div>
 
           {groups.length === 0 && !showNoCategory ? (
@@ -480,6 +536,7 @@ export function CategoryManager() {
                   <span className="hidden md:block shrink-0 text-muted" style={{ width: scaledWidth("9rem") }}>
                     —
                   </span>
+                  <CategoryStatus />
                   <span className="hidden lg:flex shrink-0 items-center justify-end" style={{ width: scaledWidth("7rem") }}>
                     {noCategoryCount ? (
                       <button
@@ -507,13 +564,14 @@ export function CategoryManager() {
                         : "Исключить операции без категории из аналитики"
                     }
                   />
-                  {!hideActions && <span className="shrink-0" style={{ width: scaledWidth("5rem") }} />}
+                  {!hideActions && <span className="shrink-0" style={ACTIONS_COLUMN_STYLE} />}
                 </div>
               )}
               {visibleGroups.map(({ root, children }) => {
                 const hasKids = children.length > 0;
                 const rail = colorForCategory(root.title, meta);
                 const rEdit = tagEdits[root.id];
+                const rArchive = rEdit?.archive ?? root.archive;
                 const rObl = isObligatory(
                   rEdit?.required !== undefined ? rEdit.required : root.required ?? null
                 );
@@ -523,6 +581,7 @@ export function CategoryManager() {
                 const rIncome = rEdit?.showIncome ?? root.showIncome;
                 const rIsNew = newIds.has(root.id);
                 const rDeleted = tagDeletions[root.id] !== undefined;
+                const rArchiveAction = archiveAction(root, rArchive === true, rDeleted);
                 return (
                   <div key={root.id}>
                     <div
@@ -530,6 +589,7 @@ export function CategoryManager() {
                         { label: "Изменить категорию", icon: Pencil, disabled: rDeleted, run: () => openEdit(root) },
                         { label: "Показать операции", icon: List, disabled: !rCount, run: () => openBranch(root.title) },
                         { label: rExcluded ? "Вернуть категорию в аналитику" : "Исключить категорию из аналитики", icon: rExcluded ? Eye : EyeOff, run: () => toggleExcluded(root.title) },
+                        rArchiveAction,
                         rDeleted
                           ? { label: "Отменить удаление категории", icon: Undo2, run: () => void useTagDeletionsStore.getState().restore(root.id) }
                           : { label: "Удалить категорию", icon: Trash2, danger: true, run: () => void onDelete(root) },
@@ -569,6 +629,7 @@ export function CategoryManager() {
                       <span className="hidden md:block shrink-0 text-muted truncate" style={{ width: scaledWidth("9rem") }}>
                         {rObl ? "Обязательная" : "Необязательная"}
                       </span>
+                      <CategoryStatus archive={rArchive} />
                       <span className="hidden lg:flex shrink-0 items-center justify-end" style={{ width: scaledWidth("7rem") }}>
                         {rCount ? (
                           <button
@@ -596,10 +657,7 @@ export function CategoryManager() {
                         }
                         label={rExcluded ? "Вернуть категорию в аналитику" : "Исключить категорию из аналитики"}
                       />
-                      {/* Both row actions share ONE cell so the pair sits under
-                          the «Действия» header as a block and the two icons stay
-                          next to each other instead of drifting apart. */}
-                      {!hideActions && <span className="shrink-0 flex items-center justify-center gap-0.5" style={{ width: scaledWidth("5rem") }}>
+                      {!hideActions && <span className="shrink-0 flex items-center justify-center gap-0.5" style={ACTIONS_COLUMN_STYLE}>
                         <button
                           onClick={() => openEdit(root)}
                           disabled={rDeleted}
@@ -609,6 +667,7 @@ export function CategoryManager() {
                         >
                           <Pencil className="w-4 h-4" />
                         </button>
+                        <CategoryArchiveButton action={rArchiveAction} />
                         {rDeleted ? (
                           <button
                             onClick={() => useTagDeletionsStore.getState().restore(root.id)}
@@ -634,6 +693,7 @@ export function CategoryManager() {
                       <div className="mb-2" style={{ marginLeft: "19px", borderLeft: `3px solid ${rail}` }}>
                         {children.map((c) => {
                           const cEdit = tagEdits[c.id];
+                          const cArchive = cEdit?.archive ?? c.archive;
                           const cObl = isObligatory(
                             cEdit?.required !== undefined ? cEdit.required : c.required ?? null
                           );
@@ -650,6 +710,7 @@ export function CategoryManager() {
                           // A subcategory is struck through both when deleted on
                           // its own and when its root is going away with it.
                           const cDeleted = rDeleted || tagDeletions[c.id] !== undefined;
+                          const cArchiveAction = archiveAction(c, cArchive === true, cDeleted);
                           return (
                             <div
                               key={c.id}
@@ -659,6 +720,7 @@ export function CategoryManager() {
                                 { label: cExcluded ? "Вернуть подкатегорию в аналитику" : "Исключить подкатегорию из аналитики",
                                   icon: cExcluded ? Eye : EyeOff,
                                   disabled: rExcluded, run: () => toggleExcluded(cKey) },
+                                cArchiveAction,
                                 tagDeletions[c.id] !== undefined
                                   ? { label: "Отменить удаление подкатегории", icon: Undo2, run: () => void useTagDeletionsStore.getState().restore(c.id) }
                                   : { label: "Удалить подкатегорию", icon: Trash2, danger: true, disabled: rDeleted, run: () => void onDelete(c) },
@@ -708,6 +770,7 @@ export function CategoryManager() {
                               <span className="hidden md:block shrink-0 text-muted truncate" style={{ width: scaledWidth("9rem") }}>
                                 {cObl ? "Обязательная" : "Необязательная"}
                               </span>
+                              <CategoryStatus archive={cArchive} />
                               <span className="hidden lg:flex shrink-0 items-center justify-end" style={{ width: scaledWidth("7rem") }}>
                                 {cCount ? (
                                   <button
@@ -738,7 +801,7 @@ export function CategoryManager() {
                                     : "Исключить подкатегорию из аналитики"
                                 }
                               />
-                              {!hideActions && <span className="shrink-0 flex items-center justify-center gap-0.5" style={{ width: scaledWidth("5rem") }}>
+                              {!hideActions && <span className="shrink-0 flex items-center justify-center gap-0.5" style={ACTIONS_COLUMN_STYLE}>
                                 <button
                                   onClick={() => openEdit(c)}
                                   disabled={cDeleted}
@@ -748,6 +811,7 @@ export function CategoryManager() {
                                 >
                                   <Pencil className="w-4 h-4" />
                                 </button>
+                                <CategoryArchiveButton action={cArchiveAction} />
                                 {tagDeletions[c.id] !== undefined ? (
                                   <button
                                     onClick={() => useTagDeletionsStore.getState().restore(c.id)}
@@ -799,6 +863,7 @@ export function CategoryManager() {
         <CategoryEditModal
           roots={allTags.filter((t) => !t.parent)}
           tag={modal.tag}
+          cachedArchive={allTags.find((t) => t.id === modal.tag.id)?.archive}
           pending={tagEdits[modal.tag.id]}
           hasChildren={allTags.some((t) => t.parent === modal.tag.id)}
           onClose={() => setModal(null)}

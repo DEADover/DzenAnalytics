@@ -41,6 +41,7 @@ export function MultiSelect({
   renderIcon,
   labelOf,
   nestedOf,
+  nestedLabelOf,
   nestedUnitForms,
   unitForms,
   hideMenuCount = false,
@@ -79,6 +80,8 @@ export function MultiSelect({
    * По умолчанию подпись и есть значение.
    */
   labelOf?: (opt: string) => string;
+  /** Короткая подпись вложенной строки. Поиск показывает полный путь. */
+  nestedLabelOf?: (opt: string) => string;
   /**
    * Вариант — ветка предыдущего: рисуется с отступом и уголком.
    *
@@ -335,15 +338,15 @@ export function MultiSelect({
    * счетов.
    */
   const totalCount = useMemo(
-    () => (nestedOf ? options.filter((o) => !nestedOf(o)).length : options.length),
-    [options, nestedOf]
+    () => (nestedOf && !explicitSelection ? options.filter((o) => !nestedOf(o)).length : options.length),
+    [options, nestedOf, explicitSelection]
   );
   const selectedCount = useMemo(() => {
-    if (!nestedOf) return selected.size;
+    if (!nestedOf || explicitSelection) return selected.size;
     let n = 0;
     for (const key of selected) if (!nestedOf(key)) n++;
     return n;
-  }, [selected, nestedOf]);
+  }, [selected, nestedOf, explicitSelection]);
 
   // Выделяем кнопку, когда выбор сужен. Пустой выбор со своей подписью —
   // обычное состояние, а не фильтр, и акцент ему ни к чему.
@@ -676,7 +679,9 @@ export function MultiSelect({
                         {renderIcon && (
                           <span className="shrink-0">{renderIcon(opt)}</span>
                         )}
-                        <span className="truncate">{text(opt)}</span>
+                        <span className="truncate">
+                          {!q && nestedOf?.(opt) && nestedLabelOf ? nestedLabelOf(opt) : text(opt)}
+                        </span>
                         {/* Переключатель веток. Во время поиска его нет: там
                             найденное показано целиком, и сворачивать нечего.
                             `preventDefault` держит его отдельно от галочки —

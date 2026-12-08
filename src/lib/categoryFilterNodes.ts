@@ -10,6 +10,7 @@ import type { CategoryNode } from "../components/CategoryFilterPicker";
 import { memoLast } from "./memoLast";
 import type { ZenTag } from "./zenmoney";
 import { NO_CATEGORY } from "./zenmoneyMap";
+import { isHashCategory } from "./operationTags";
 
 /** Служебные категории, которые держим наверху списка без заголовка группы. */
 const PINNED_CATEGORIES = ["Корректировка"];
@@ -28,7 +29,7 @@ export const tagKindsOf = memoLast((tags: readonly ZenTag[]): TagKinds => {
 
 // Parent categories each with their observed sub-categories — for the cascade
 // category filter (parent on the left, subs on the right).
-export const categoryNodesOf = memoLast((transactions: Transaction[], tagKinds: TagKinds): CategoryNode[] => {
+export const categoryNodesOf = memoLast((transactions: Transaction[], tagKinds: TagKinds, separateHashCategories = false): CategoryNode[] => {
     const map = new Map<
       string,
       { subs: Set<string>; hasBare: boolean; seenIncome: boolean; seenExpense: boolean }
@@ -39,8 +40,11 @@ export const categoryNodesOf = memoLast((transactions: Transaction[], tagKinds: 
     const leaves: [Transaction["kind"], string, string | null][] = [];
     for (const t of transactions) {
       if (!t.category) continue;
-      leaves.push([t.kind, t.category, t.subcategory]);
+      if (!separateHashCategories || !isHashCategory(t.categoryFull)) {
+        leaves.push([t.kind, t.category, t.subcategory]);
+      }
       for (const full of t.extraCategories ?? []) {
+        if (separateHashCategories && isHashCategory(full)) continue;
         const [category, ...rest] = full.split(/\s*\/\s*/);
         if (category) leaves.push([t.kind, category, rest.join(" / ") || null]);
       }

@@ -507,6 +507,7 @@ export async function getCounterpartiesFromCache(): Promise<Counterparty[] | nul
 export interface CategoryTag {
   id: string;
   title: string;
+  archive: boolean;
   /** Parent tag id, or null for a top-level category. */
   parent: string | null;
   /** Zenmoney «обязательная» flag (null = not set). */
@@ -702,6 +703,7 @@ export async function getCategoryTagsFromCache(): Promise<CategoryTag[] | null> 
     .map((t) => ({
       id: t.id,
       title: t.title,
+      archive: t.archive === true,
       parent: t.parent ?? null,
       required: t.required ?? null,
       showIncome: !!t.showIncome,
@@ -710,6 +712,12 @@ export async function getCategoryTagsFromCache(): Promise<CategoryTag[] | null> 
       color: t.color ?? null,
     }))
     .sort((a, b) => a.title.localeCompare(b.title, "ru"));
+}
+
+export function categoryArchivePatch(archive: boolean, cachedArchive?: boolean): boolean | undefined {
+  // An explicit reversal must survive an in-flight push of the previous status.
+  const matchesCache = archive === (cachedArchive === true);
+  return matchesCache && useZenmoneyStore.getState().pushStatus !== "syncing" ? undefined : archive;
 }
 
 /**
@@ -1567,7 +1575,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       alreadySent = draftPush.alreadySentIds.length;
       await settleDrafts(draftPush.alreadySentIds);
       skipped.push(...draftPush.skipped);
-      // Pending category-tag edits (the «обязательная» flag). Built against
+      // Pending category-tag edits. Built against
       // the fresh cache; no-ops and unresolvable ids are skipped.
       const tagEdits = await loadTagEdits();
       const tagPush = buildTagPush(
@@ -1626,6 +1634,8 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         Math.floor(Date.now() / 1000)
       );
       skipped.push(...tagDel.skipped);
+      const deletedTagIds = new Set(tagDel.deletions.map((row) => String(row.id)));
+      const tagUpdates = tagPush.tags.filter((tag) => !deletedTagIds.has(String(tag.id)));
       // Просроченные запланированные операции, снятые вручную (issue #71):
       // у разового плана удаляется сам план, у повторяющегося — одна его дата.
       const plannedQueue = Object.values(await loadPlannedDeletions());
@@ -1725,12 +1735,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       const settleSatisfied = async () => {
         const goneIds = built.gone.filter((id) => !(id in draftsSent));
         if (goneIds.length > 0) await useEditsStore.getState().clearMany(goneIds);
-        const tagDone = unchangedSince(
-          tagPush.satisfied,
-          tagEdits,
-          useTagEditsStore.getState().edits
-        );
-        if (tagDone.length > 0) await useTagEditsStore.getState().clearMany(tagDone);
+        await useTagEditsStore.getState().clearMany(tagPush.satisfied, tagEdits);
         const accDone = unchangedSince(
           accPush.satisfied,
           accEdits,
@@ -1744,7 +1749,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         deletions.length === 0 &&
         resurrections.length === 0 &&
         draftTxs.length === 0 &&
-        tagPush.tags.length === 0 &&
+        tagUpdates.length === 0 &&
         accPush.accounts.length === 0 &&
         newCatTags.length === 0 &&
         merchantUpserts.length === 0 &&
@@ -1813,7 +1818,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
           tagReplacements: tagDel.replacements,
           merchantSurvivors: cpMerge.survivors,
         }),
-        tag: [...tagPush.tags, ...newCatTags],
+        tag: [...tagUpdates, ...newCatTags],
         budget: budgetPush.budgets,
         merchant: merchantUpserts,
         account: accPush.accounts,
@@ -1960,18 +1965,21 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         skipped: nextCache.transactions.length - mapped.transactions.length,
         source: "api",
       };
-      // Tag edits that were sent now live in cloud truth + our cache — drop
-      // them from the overlay (same reasoning as transaction edits). Any
-      // unresolved/no-op ones that remain are overlaid below so the UI keeps
-      // showing the intended value until a re-sync resolves them.
-      const sentTagIds = unchangedSince(
-        tagPush.tags.map((t) => String(t.id)).filter((id) => sentTags.has(id)),
-        tagEdits,
-        useTagEditsStore.getState().edits
-      );
-      if (sentTagIds.length > 0) {
-        await useTagEditsStore.getState().clearMany(sentTagIds);
+      // An archive edit stays pending until the merged cloud data confirms it.
+      const archiveByTagId = new Map(nextCache.tags.map((tag) => [String(tag.id), tag.archive]));
+      const confirmedTagIds: string[] = [];
+      for (const tag of tagUpdates) {
+        const id = String(tag.id);
+        if (!sentTags.has(id)) continue;
+        const archive = tagEdits[id]?.archive;
+        if (archive !== undefined && archiveByTagId.get(id) !== archive) {
+          skipped.push({ id, reason: "Дзен-мани не подтвердил статус категории" });
+        } else {
+          confirmedTagIds.push(id);
+        }
       }
+      const sentTagDeletions = tagDel.deletions.filter(deletionSent).map((row) => String(row.id));
+      await useTagEditsStore.getState().clearMany([...confirmedTagIds, ...sentTagDeletions], tagEdits);
       // Правки счетов, доехавшие до облака, больше не нужны в накладке.
       const sentAccountIds = unchangedSince(
         [...sentAccounts],
@@ -2011,10 +2019,8 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         });
       }
       // Deleted categories that landed — drop them from the queue.
-      if (tagDel.deletions.length > 0) {
-        await useTagDeletionsStore
-          .getState()
-          .clearPushed(tagDel.deletions.filter(deletionSent).map((d) => String(d.id)));
+      if (sentTagDeletions.length > 0) {
+        await useTagDeletionsStore.getState().clearPushed(sentTagDeletions);
       }
       // Удалённые просроченные планы — снимаем с очереди.
       if (plannedDoneIds.length > 0 && plannedDel.every(deletionSent)) {
@@ -2082,8 +2088,8 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         parts.push(`Удалено: ${formatNum(deletions.length)}`);
       if (resurrections.length > 0)
         parts.push(`Восстановлено в облаке: ${formatNum(resurrections.length)}`);
-      if (tagPush.tags.length > 0)
-        parts.push(`Категорий обновлено: ${formatNum(tagPush.tags.length)}`);
+      if (confirmedTagIds.length > 0)
+        parts.push(`Категорий обновлено: ${formatNum(confirmedTagIds.length)}`);
       if (newCatTags.length > 0)
         parts.push(`Категорий создано: ${formatNum(newCatTags.length)}`);
       if (accPush.accounts.length > 0)

@@ -310,6 +310,12 @@ export function PendingChangesModal({ onClose }: { onClose: () => void }) {
         diff.push({ label: "Расходная", from: yesNo(was?.showOutcome), to: yesNo(patch.showOutcome) });
       if (patch.showIncome !== undefined)
         diff.push({ label: "Доходная", from: yesNo(was?.showIncome), to: yesNo(patch.showIncome) });
+      if (patch.archive !== undefined)
+        diff.push({
+          label: "Статус",
+          from: was ? (was.archive ? "Архив" : "Активная") : "—",
+          to: patch.archive ? "Архив" : "Активная",
+        });
       if (patch.required !== undefined)
         diff.push({
           label: "Обязательность",

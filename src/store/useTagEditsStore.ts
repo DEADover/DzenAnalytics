@@ -1,12 +1,13 @@
 // Pending edits to category tags. Started life as the «обязательная»
 // (`required`) flag only; now carries the full editable set — title, parent
-// (hierarchy), type (showIncome/showOutcome), icon and color. Keyed by Zenmoney
+// (hierarchy), type (showIncome/showOutcome), archive, icon and color. Keyed by Zenmoney
 // tag id. Works like useEditsStore but for tags: the overlay survives a re-sync
 // (re-applied onto categoryMeta / the tag list) and is flushed to the cloud
 // through the normal Push flow, then cleared.
 
 import { create } from "zustand";
 import * as db from "../lib/db";
+import { unchangedSince } from "../lib/pushQueue";
 import { serialQueue } from "../lib/serialQueue";
 
 /**
@@ -22,6 +23,7 @@ export interface TagEdit {
   parent?: string | null;
   showIncome?: boolean;
   showOutcome?: boolean;
+  archive?: boolean;
   /** Raw Zenmoney icon id, e.g. "5001_coat". */
   icon?: string | null;
   /** Packed RGB int (Zenmoney's own format), or null for no colour. */
@@ -43,7 +45,8 @@ interface State {
   /** Convenience wrapper kept for the inline obligation toggle. Passing
    *  `undefined` clears just the required field, leaving other pending edits. */
   setRequired: (tagId: string, required: boolean | null | undefined) => Promise<void>;
-  clearMany: (ids: string[]) => Promise<void>;
+  /** After a push, clear only the patches matching the sent snapshot. */
+  clearMany: (ids: string[], sent?: Record<string, TagEdit>) => Promise<void>;
   clearAll: () => Promise<void>;
 }
 
@@ -76,11 +79,11 @@ export const useTagEditsStore = create<State>((set, get) => ({
     await get().patch(tagId, { required });
   },
 
-  clearMany: (ids) => queue(async () => {
+  clearMany: (ids, sent) => queue(async () => {
     if (ids.length === 0) return;
     const next = { ...get().edits };
     let changed = false;
-    for (const id of ids) {
+    for (const id of sent ? unchangedSince(ids, sent, next) : ids) {
       if (id in next) {
         delete next[id];
         changed = true;

@@ -1,10 +1,11 @@
 import { txAccountKey, txInKey, txOutKey } from "../lib/accountKey";
 import { create } from "zustand";
 import { useDisplayStore } from "./useDisplayStore";
+import { useTagModeStore } from "./useTagModeStore";
 import type { Transaction } from "../types";
 import { currentPeriod, periodRange, quarterRange, shiftPeriod, toIsoDate } from "../lib/period";
 import { payeeSearchText } from "../lib/format";
-import { categoryFilter, categoryKeysOf, DEFAULT_TAG_MODE, tagsOf, type TagMode } from "../lib/operationTags";
+import { categoryFilter, categoryKeysOf, DEFAULT_TAG_MODE, isHashCategory, tagFilterKeysOf, type TagMode } from "../lib/operationTags";
 import { NO_CATEGORY } from "../lib/zenmoneyMap";
 import { debtSelection, matchesDebtSelection } from "../lib/debtFilter";
 import { MEMBER_SHARED } from "../lib/zenUsers";
@@ -81,6 +82,8 @@ export function normalizeWindowShift(preset: DatePreset, shift = 0): number {
 export type SetFilter = "accounts" | "categories" | "currencies" | "users";
 
 interface FiltersState extends FilterValues {
+  /** Настройка отображения для режима вторых категорий, вне снимка пресета. */
+  separateHashCategories: boolean;
   preset: DatePreset;
   /**
    * Сдвиг скользящего окна стрелками, в окнах: 0 — последние N дней, −1 —
@@ -166,8 +169,12 @@ const initial = {
   periodRevision: 0,
 };
 
+const hashCategorySeparationEnabled = () =>
+  useDisplayStore.getState().separateHashCategories && useTagModeStore.getState().mode === "categories";
+
 export const useFiltersStore = create<FiltersState>((set, get) => ({
   ...initial,
+  separateHashCategories: hashCategorySeparationEnabled(),
   // Пресет сам задаёт свой отрезок, поэтому произвольный диапазон при
   // переключении сбрасывается: иначе поля дат продолжали показывать даты
   // прошлого фильтра, хотя данные считались уже по пресету.
@@ -234,19 +241,29 @@ export const useFiltersStore = create<FiltersState>((set, get) => ({
       ...(next === "period" ? { from: null, to: null } : null),
     });
   },
-  toggleSet: (kind, value) =>
-    set((s) => {
-      const next = new Set(s[kind]);
-      if (next.has(value)) next.delete(value);
-      else next.add(value);
-      return { [kind]: next } as Pick<FiltersState, typeof kind>;
-    }),
+  toggleSet: (kind, value) => {
+    const next = new Set(get()[kind]);
+    if (next.has(value)) next.delete(value);
+    else next.add(value);
+    get().setSet(kind, next);
+  },
   setSet: (kind, values) =>
-    set(() => ({ [kind]: new Set(values) }) as Pick<FiltersState, typeof kind>),
+    set((s) => {
+      if (kind !== "categories") return { [kind]: new Set(values) };
+      const separate = s.separateHashCategories && values.size > 0 && !values.has(FILTER_NONE) && ![...values].some(isHashCategory);
+      return {
+        categories: new Set(values),
+        categoryFilterScope: separate ? "withoutHashCategories" : "all",
+      };
+    }),
   setTagFilter: (tags, mode) =>
-    set({ tags: new Set(tags), tagFilterMode: tags.size ? mode : null }),
-  resetSet: (kind) =>
-    set(() => ({ [kind]: new Set<string>() }) as Pick<FiltersState, typeof kind>),
+    set((s) => ({
+      tags: new Set(tags),
+      tagFilterMode: tags.size ? mode : null,
+      includePrimaryHashCategories: tags.size > 0 && mode === "categories" &&
+        (s.separateHashCategories || s.includePrimaryHashCategories),
+    })),
+  resetSet: (kind) => get().setSet(kind, new Set()),
   setSearch: (search) => set({ search }),
   setExcludeTransfers: (excludeTransfers) => set({ excludeTransfers }),
   setAmountRange: (minAmount, maxAmount) => set({ minAmount, maxAmount }),
@@ -292,6 +309,22 @@ export const useFiltersStore = create<FiltersState>((set, get) => ({
       periodRevision: s.periodRevision + 1,
     })),
 }));
+
+// Применение фильтров зависит от этой настройки на всех страницах, включая
+// те, где панель свёрнута. Сброс и загрузка пресетов настройку не меняют.
+function syncHashCategorySeparation() {
+  const separateHashCategories = hashCategorySeparationEnabled();
+  if (useFiltersStore.getState().separateHashCategories !== separateHashCategories) {
+    useFiltersStore.setState({ separateHashCategories });
+  }
+}
+useDisplayStore.subscribe(syncHashCategorySeparation);
+useTagModeStore.subscribe(syncHashCategorySeparation);
+
+export function usesHiddenCategories(state: Pick<FiltersState, "categories" | "categoryFilterScope" | "separateHashCategories">): boolean {
+  return state.separateHashCategories && state.categoryFilterScope === "all" &&
+    state.categories.size > 0 && !state.categories.has(FILTER_NONE);
+}
 
 export function presetToRange(
   preset: DatePreset,
@@ -440,13 +473,16 @@ export function applyFilters(
   const debtPicks = debtSelection(state.accounts);
   // Полный список категорий — чтобы понять, какие СНЯТЫ, а не только какие
   // отмечены. Считаем один раз на прогон.
-  const byCategory =
-    state.categories.size && !state.categories.has(FILTER_NONE)
-      ? categoryFilter(
-          state.categories,
-          txs.flatMap((t) => (t.category ? categoryKeysOf(t) : []))
-        )
-      : null;
+  const { categories, categoryFilterScope } = state;
+  // Снятые категории вычисляются из списка, доступного при сохранении выбора.
+  // В старых пресетах тег мог быть снят и поэтому отсутствовать в снимке.
+  const separateCategoriesForMatching = categoryFilterScope === "withoutHashCategories";
+  const byCategory = categories.size && !categories.has(FILTER_NONE)
+    ? categoryFilter(categories, txs.flatMap((t) => {
+        const keys = t.category ? categoryKeysOf(t) : [];
+        return separateCategoriesForMatching ? keys.filter((key) => !isHashCategory(key)) : keys;
+      }))
+    : null;
   const tagMode = state.tagFilterMode ?? DEFAULT_TAG_MODE;
   return txs.filter((t) => {
     // «Без переводов» прячет только настоящие переводы между своими счетами.
@@ -475,13 +511,10 @@ export function applyFilters(
     // категориям это не задваивает: там операция по-прежнему идёт под основной.
     // Снятая галочка убирает операцию, отмеченная — находит; какое из двух
     // действий сделал человек, решает `categoryFilter` (см. там).
-    if (state.categories.size) {
-      if (state.categories.has(FILTER_NONE)) return false;
-      if (!byCategory!(t)) return false;
-    }
+    if (categories.has(FILTER_NONE) || (byCategory && !byCategory(t))) return false;
     if (state.currencies.size && (state.currencies.has(FILTER_NONE) || !state.currencies.has(t.currency)))
       return false;
-    if (state.tags.size && !tagsOf(t, tagMode).some((tag) => state.tags.has(tag))) return false;
+    if (state.tags.size && !tagFilterKeysOf(t, tagMode, state.includePrimaryHashCategories).some((tag) => state.tags.has(tag))) return false;
     // Чьи операции. Операция на общем счёте не принадлежит никому — у неё
     // свой пункт «Общие»; операции из CSV пометки не имеют вовсе и попадают
     // туда же, других сведений о них нет.

@@ -1,8 +1,10 @@
 import type { Page } from "@playwright/test";
-import { connectZen, expect, test } from "./harness";
+import { connectZen, expect, test, type FakeZen } from "./harness";
 
 const panelOf = (page: Page) => page.locator('[data-tour="filters"]');
 const filterMenu = (page: Page) => panelOf(page).getByTitle("Фильтры", { exact: true });
+const hierarchySetting = (page: Page) =>
+  page.getByRole("switch", { name: "Переносить категории с # в фильтр «Теги»", exact: true });
 
 async function saveFilter(page: Page, name: string, withPeriod = false) {
   await filterMenu(page).click();
@@ -177,4 +179,250 @@ test("фильтр тегов сохраняет источник и отбир�
   await panel.getByRole("button", { name: "Сбросить все фильтры" }).click();
   await expect(tags).toHaveCount(0);
   await expect(rows).toHaveCount(4);
+});
+
+function prepareTagHierarchy(zen: FakeZen) {
+  zen.patchFull = (diff) => {
+    const tag = diff.tag[0]!;
+    const sample = diff.transaction.find((tx) => tx.outcome > 0 && tx.income === 0)!;
+    const operation = (id: string, payee: string, tags: string[], outcome: number) => ({
+      ...sample, id, date: "2026-10-10", payee, tag: tags, outcome, income: 0,
+    });
+    return {
+      ...diff,
+      tag: [
+        ...diff.tag,
+        { ...tag, id: "trip", title: "#Поездка", parent: null },
+        { ...tag, id: "ticket", title: "#Билеты", parent: "trip" },
+        { ...tag, id: "hotel", title: "#Отели", parent: "trip" },
+        { ...tag, id: "gifts", title: "#Сувениры", parent: "trip" },
+        { ...tag, id: "refund", title: "#Вернуть", parent: "tag-food" },
+      ],
+      transaction: [
+        operation("hierarchy-ticket", "Железнодорожные билеты", ["tag-transport", "ticket"], 7200),
+        operation("hierarchy-hotel", "Отель у моря", ["hotel"], 14500),
+        operation("hierarchy-trip", "Страховка поездки", ["tag-home", "trip"], 900),
+        operation("hierarchy-food", "Супермаркет", ["tag-food", "refund"], 2750),
+      ],
+    };
+  };
+}
+
+test("категории с решёткой выбираются веткой или подкатегорией в фильтре «Теги»", async ({ page, zen }) => {
+  prepareTagHierarchy(zen);
+  await connectZen(page, "/settings?tab=processing");
+  await page.getByRole("button", { name: "Вторые категории", exact: true }).click();
+  await page.getByRole("tab", { name: "Оформление", exact: true }).click();
+  const setting = hierarchySetting(page);
+  await expect(setting).not.toBeChecked();
+  await setting.click();
+  await expect(setting).toBeChecked();
+  if (process.env.E2E_SHOTS) {
+    await setting.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `${process.env.E2E_SHOTS}/tag-filter-setting.png`, animations: "disabled" });
+  }
+
+  await page.getByRole("banner").getByRole("link", { name: "Операции", exact: true }).click();
+  const panel = panelOf(page);
+  const categories = panel.getByRole("button", { name: /^Категории:/ });
+  await categories.click();
+  const categorySearch = page.getByPlaceholder("Поиск категории и подкатегории");
+  const categoryMenu = page.locator("[data-popover-surface]").filter({ has: categorySearch });
+  await categorySearch.fill("#");
+  await expect(categoryMenu.getByText("Ничего не найдено", { exact: true })).toBeVisible();
+  await categorySearch.fill("Продукты");
+  await expect(categoryMenu.getByText("Продукты", { exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  const tags = panel.getByRole("button", { name: /^Теги:/ });
+  const rows = page.locator(".op-row");
+  await expect(rows).toHaveCount(4);
+  await tags.click();
+  const trip = page.getByRole("checkbox", { name: "#Поездка", exact: true });
+  await trip.check();
+  await expect(rows).toHaveCount(3);
+  await expect(rows.filter({ hasText: "Отель у моря" })).toBeVisible();
+  await expect(rows.filter({ hasText: "Страховка поездки" })).toBeVisible();
+  const branch = trip.locator("xpath=ancestor::label").getByRole("button", { name: "Показать 3 подтега" });
+  await branch.click();
+  const ticket = page.getByRole("checkbox", { name: "#Поездка / #Билеты", exact: true });
+  const hotel = page.getByRole("checkbox", { name: "#Поездка / #Отели", exact: true });
+  await expect(ticket).toBeChecked();
+  await expect(hotel).toBeChecked();
+  if (process.env.E2E_SHOTS) {
+    await page.screenshot({ path: `${process.env.E2E_SHOTS}/tag-filter-hierarchy.png`, animations: "disabled" });
+  }
+  await trip.uncheck();
+  await ticket.check();
+  await expect(tags).toContainText("1 из");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText("Железнодорожные билеты");
+  await page.keyboard.press("Escape");
+  await saveFilter(page, "Билеты в поездке");
+  await page.reload();
+  await expect(filterMenu(page)).toHaveText("Билеты в поездке");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText("Железнодорожные билеты");
+
+  await page.goto("/settings?tab=interface");
+  await expect(setting).toBeChecked();
+  await setting.click();
+  await page.getByRole("banner").getByRole("link", { name: "Операции", exact: true }).click();
+  await categories.click();
+  await categorySearch.fill("#Поездка");
+  await expect(categoryMenu.getByText("#Поездка", { exact: true })).toBeVisible();
+});
+
+test("старый пресет с тегом в категориях сохраняет операции после включения дерева и перезагрузки", async ({ page, zen }) => {
+  prepareTagHierarchy(zen);
+  await connectZen(page, "/settings?tab=processing");
+  await page.getByRole("button", { name: "Вторые категории", exact: true }).click();
+  const goToTransactions = () => page.getByRole("banner").getByRole("link", { name: "Операции", exact: true }).click();
+  await goToTransactions();
+
+  const categories = panelOf(page).getByRole("button", { name: /^Категории:/ });
+  const categorySearch = page.getByPlaceholder("Поиск категории и подкатегории");
+  const categoryMenu = page.locator("[data-popover-surface]").filter({ has: categorySearch });
+  const rows = page.locator(".op-row");
+  await categories.click();
+  await categoryMenu.getByRole("button", { name: "Снять все", exact: true }).click();
+  await categorySearch.fill("#Билеты");
+  await categoryMenu.getByRole("checkbox", { name: "Выбрать подкатегорию", exact: true }).check();
+  await page.keyboard.press("Escape");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText("Железнодорожные билеты");
+  await saveFilter(page, "Билеты по категориям");
+
+  await page.goto("/settings?tab=interface");
+  await hierarchySetting(page).click();
+  await goToTransactions();
+  await expect(categories).toContainText("С тегами");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText("Железнодорожные билеты");
+
+  await page.reload();
+  await expect(filterMenu(page)).toHaveText("Билеты по категориям");
+  const summary = categories.getByText("С тегами", { exact: true });
+  await expect(summary).toBeVisible();
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  expect(await summary.evaluate((span) => span.parentElement!.scrollWidth - span.parentElement!.clientWidth)).toBe(0);
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText("Железнодорожные билеты");
+  await categories.click();
+  await categorySearch.fill("#Билеты");
+  await expect(categoryMenu.getByText("Ничего не найдено", { exact: true })).toBeVisible();
+  await expect(categoryMenu.getByText("Отбор учитывает скрытые категории с #", { exact: true })).toBeVisible();
+  if (process.env.E2E_SHOTS) {
+    await categorySearch.fill("");
+    await page.screenshot({ path: `${process.env.E2E_SHOTS}/tag-filter-legacy-preset.png`, animations: "disabled" });
+  }
+  await categoryMenu.getByRole("button", { name: "Выбрать все", exact: true }).click();
+  await expect(rows).toHaveCount(4);
+});
+
+test("старый пресет «всё кроме тега с #» сохраняет исключение после включения дерева и перезагрузки", async ({ page, zen }) => {
+  prepareTagHierarchy(zen);
+  await connectZen(page, "/settings?tab=processing");
+  await page.getByRole("button", { name: "Вторые категории", exact: true }).click();
+  const goToTransactions = () => page.getByRole("banner").getByRole("link", { name: "Операции", exact: true }).click();
+  await goToTransactions();
+
+  const categories = panelOf(page).getByRole("button", { name: /^Категории:/ });
+  const categorySearch = page.getByPlaceholder("Поиск категории и подкатегории");
+  const categoryMenu = page.locator("[data-popover-surface]").filter({ has: categorySearch });
+  const rows = page.locator(".op-row");
+  await expect(rows).toHaveCount(4);
+  await categories.click();
+  await categorySearch.fill("#Билеты");
+  await categoryMenu.getByRole("checkbox", { name: "Выбрать подкатегорию", exact: true }).uncheck();
+  await page.keyboard.press("Escape");
+  await expect(rows).toHaveCount(3);
+  await expect(rows.filter({ hasText: "Железнодорожные билеты" })).toHaveCount(0);
+  const resultRows = async () => (await rows.allTextContents()).sort();
+  const remaining = await resultRows();
+  await saveFilter(page, "Всё кроме билетов");
+
+  // Версия до появления новой настройки сохраняла только список галочек.
+  await page.evaluate(async () => {
+    const path = "/src/lib/db.ts";
+    const db = (await import(/* @vite-ignore */ path)) as typeof import("../src/lib/db");
+    const views = await db.loadJSON<{ categoryFilterScope?: string }[]>("savedViews");
+    await db.saveJSON("savedViews", views?.map(({ categoryFilterScope: _scope, ...view }) => view));
+  });
+  await page.goto("/settings?tab=interface");
+  await hierarchySetting(page).click();
+  await goToTransactions();
+  await expect(categories).toContainText("С тегами");
+  await expect.poll(resultRows).toEqual(remaining);
+
+  await page.reload();
+  await expect(filterMenu(page)).toHaveText("Всё кроме билетов");
+  await expect(categories).toContainText("С тегами");
+  await expect.poll(resultRows).toEqual(remaining);
+  await categories.click();
+  await categorySearch.fill("#Билеты");
+  await expect(categoryMenu.getByText("Ничего не найдено", { exact: true })).toBeVisible();
+  if (process.env.E2E_SHOTS) {
+    await categorySearch.fill("");
+    await page.screenshot({ path: `${process.env.E2E_SHOTS}/tag-filter-legacy-exclusion.png`, animations: "disabled" });
+  }
+});
+
+test("пресет с веткой тегов сохраняет операции после выключения дерева и перезагрузки", async ({ page, zen }) => {
+  prepareTagHierarchy(zen);
+  await connectZen(page, "/settings?tab=interface");
+  const setting = hierarchySetting(page);
+  await expect(setting).toBeDisabled();
+  const sourceLink = page.getByRole("link", { name: "«Теги операций»", exact: true });
+  await expect(sourceLink).toHaveAttribute("href", "/settings?tab=processing#operation-tags");
+  await page.getByRole("button", { name: "Показывать фильтр «Теги» — подробнее", exact: true }).click();
+  await expect(page.getByText(/Фильтр отбирает операции по хэштегам из комментариев или по вторым категориям/)).toBeVisible();
+  if (process.env.E2E_SHOTS) {
+    await page.screenshot({ path: `${process.env.E2E_SHOTS}/tag-filter-help.png`, animations: "disabled" });
+  }
+  await page.keyboard.press("Escape");
+  if (process.env.E2E_SHOTS) {
+    await setting.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `${process.env.E2E_SHOTS}/tag-filter-setting-disabled.png`, animations: "disabled" });
+  }
+  await sourceLink.click();
+  await expect(page).toHaveURL(/tab=processing#operation-tags$/);
+  const tagMode = page.locator("#operation-tags");
+  await expect(tagMode).toBeInViewport();
+  await tagMode.getByRole("button", { name: "Вторые категории", exact: true }).click();
+  await page.getByRole("tab", { name: "Оформление", exact: true }).click();
+  await expect(setting).toBeEnabled();
+  const goToTransactions = () => page.getByRole("banner").getByRole("link", { name: "Операции", exact: true }).click();
+  await setting.click();
+  await expect(setting).toBeChecked();
+  await goToTransactions();
+
+  const tags = panelOf(page).getByRole("button", { name: /^Теги:/ });
+  const rows = page.locator(".op-row");
+  const resultRows = async () => (await rows.allTextContents()).sort();
+  await tags.click();
+  await page.getByRole("checkbox", { name: "#Поездка", exact: true }).check();
+  await page.keyboard.press("Escape");
+  await expect(rows).toHaveCount(3);
+  await expect(rows.filter({ hasText: "Отель у моря" })).toBeVisible(); // #Отели — основная категория
+  await expect(rows.filter({ hasText: "Железнодорожные билеты" })).toBeVisible(); // #Билеты — вторая категория
+  await expect(rows.filter({ hasText: "Страховка поездки" })).toBeVisible(); // #Поездка без подкатегории
+  const remaining = await resultRows();
+  await saveFilter(page, "Вся поездка");
+
+  await page.goto("/settings?tab=interface");
+  await setting.click();
+  await expect(setting).not.toBeChecked();
+  await goToTransactions();
+  await expect.poll(resultRows).toEqual(remaining);
+
+  await page.reload();
+  await expect(filterMenu(page)).toHaveText("Вся поездка");
+  await expect.poll(resultRows).toEqual(remaining);
+  await tags.click();
+  await expect(page.getByRole("checkbox", { name: "#Поездка / #Отели", exact: true })).toBeChecked();
+  await expect(page.getByRole("button", { name: "Показать 3 подтега", exact: true })).toHaveCount(0);
+  if (process.env.E2E_SHOTS) {
+    await page.screenshot({ path: `${process.env.E2E_SHOTS}/tag-filter-branch-setting-off.png`, animations: "disabled" });
+  }
 });

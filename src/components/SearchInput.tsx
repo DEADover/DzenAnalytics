@@ -28,6 +28,7 @@ export function SearchInput({
   inputProps,
   badge,
   syntax = false,
+  endAction,
 }: {
   value: string;
   onChange: (next: string) => void;
@@ -54,11 +55,14 @@ export function SearchInput({
    * дописывает «комм:» по Tab и показывает знак вопроса с памяткой. Только у `field`.
    */
   syntax?: boolean;
+  /** Кнопка у правого края поля, после крестика. Только у `field`. */
+  endAction?: ReactNode;
 }) {
-  const extras = !!badge || syntax;
+  const rightAction = endAction ?? (syntax ? <SearchSyntaxHint /> : null);
+  const extras = !!badge || !!rightAction;
   const fieldClass = clsx(
     "input pl-9",
-    badge ? (syntax ? "pr-36" : "pr-28") : syntax ? "pr-16" : "pr-9",
+    badge ? (rightAction ? "pr-36" : "pr-28") : rightAction ? "pr-16" : "pr-9",
     size === "sm" ? "h-[34px] text-xs" : "h-[38px] text-sm"
   );
   const clear = value ? (
@@ -124,7 +128,7 @@ export function SearchInput({
         <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
           {badge}
           {clear}
-          {syntax && <SearchSyntaxHint />}
+          {rightAction}
         </div>
       ) : (
         clear

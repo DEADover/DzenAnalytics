@@ -12,7 +12,7 @@ let lastTagKinds: TagKinds = new Map();
  * «Ориентиров». Тип категории (расходная, доходная) берётся из справочника
  * Дзен-мани; без него (CSV) выводится из самих операций.
  */
-export function useCategoryFilterNodes(transactions: Transaction[]): CategoryNode[] {
+export function useCategoryFilterNodes(transactions: Transaction[], separateHashCategories = false): CategoryNode[] {
   // Тот же объект, пока справочник не менялся (см. `tagKindsOf`): новый на
   // каждый переход пересобирал бы дерево категорий второй раз.
   const [tagKinds, setTagKinds] = useState<TagKinds>(() => lastTagKinds);
@@ -27,5 +27,5 @@ export function useCategoryFilterNodes(transactions: Transaction[]): CategoryNod
       cancelled = true;
     };
   }, [transactions]);
-  return categoryNodesOf(transactions, tagKinds);
+  return categoryNodesOf(transactions, tagKinds, separateHashCategories);
 }

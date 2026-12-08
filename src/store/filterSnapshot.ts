@@ -1,12 +1,18 @@
-import { DEFAULT_TAG_MODE, type TagMode } from "../lib/operationTags";
+import { DEFAULT_TAG_MODE, isHashCategory, type TagMode } from "../lib/operationTags";
+
+export type CategoryFilterScope = "all" | "withoutHashCategories";
 
 /** Условия глобального фильтра. Период сохраняется отдельно. */
 export interface FilterValues {
   accounts: Set<string>;
   categories: Set<string>;
+  /** По какому набору категорий определяются снятые галочки. Старые пресеты используют полный список. */
+  categoryFilterScope: CategoryFilterScope;
   currencies: Set<string>;
   tags: Set<string>;
   tagFilterMode: TagMode | null;
+  /** Выбор сделан по дереву тегов, где категории с # могут быть основными. */
+  includePrimaryHashCategories: boolean;
   /** Участники общего аккаунта и общие счета. Пусто = все. */
   users: Set<string>;
   search: string;
@@ -32,9 +38,11 @@ export function snapshotFilters(s: FilterValues): FilterSnapshot {
   return {
     accounts: [...s.accounts].sort(),
     categories: [...s.categories].sort(),
+    categoryFilterScope: s.categories.size ? s.categoryFilterScope : "all",
     currencies: [...s.currencies].sort(),
     tags: [...s.tags].sort(),
     tagFilterMode: s.tags.size ? s.tagFilterMode ?? DEFAULT_TAG_MODE : null,
+    includePrimaryHashCategories: s.tags.size > 0 && s.tagFilterMode === "categories" && s.includePrimaryHashCategories,
     users: [...s.users].sort(),
     search: s.search,
     excludeTransfers: s.excludeTransfers,
@@ -87,13 +95,19 @@ const numOrNull = (v: unknown): number | null =>
 export function restoreFilters(raw: unknown): FilterValues | null {
   if (!raw || typeof raw !== "object") return null;
   const s = raw as Record<string, unknown>;
+  const categories = new Set(strings(s.categories));
   const tags = new Set(strings(s.tags));
+  const tagFilterMode = tags.size ? (s.tagFilterMode === "categories" ? "categories" : DEFAULT_TAG_MODE) : null;
   return {
     accounts: new Set(strings(s.accounts)),
-    categories: new Set(strings(s.categories)),
+    categories,
+    categoryFilterScope: s.categoryFilterScope === "withoutHashCategories" && categories.size && ![...categories].some(isHashCategory)
+      ? "withoutHashCategories"
+      : "all",
     currencies: new Set(strings(s.currencies)),
     tags,
-    tagFilterMode: tags.size ? (s.tagFilterMode === "categories" ? "categories" : DEFAULT_TAG_MODE) : null,
+    tagFilterMode,
+    includePrimaryHashCategories: tagFilterMode === "categories" && s.includePrimaryHashCategories === true,
     users: new Set(strings(s.users)),
     search: typeof s.search === "string" ? s.search : "",
     excludeTransfers: bool(s.excludeTransfers),
