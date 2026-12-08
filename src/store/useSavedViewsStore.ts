@@ -1,7 +1,10 @@
 import { create } from "zustand";
 import * as db from "../lib/db";
+import { recordAppError } from "../lib/appErrors";
 import { emptyFilterValues, isEmptySnapshot, restoreFilters, snapshotFilters, type FilterSnapshot } from "./filterSnapshot";
 import { normalizeWindowShift, useFiltersStore, type DatePreset } from "./useFiltersStore";
+
+const ACTIVE_KEY = "activeSavedViewId";
 
 export interface SavedView extends PeriodCriteria, FilterCriteria {
   id: string;
@@ -57,11 +60,23 @@ export function hasWhatFilters(c: FilterCriteria): boolean {
   return !isEmptySnapshot(snapshotFilters(restoreFilters(c)!));
 }
 
+function applyFilters(view: SavedView | null): void {
+  useFiltersStore.setState(restoreFilters(view) ?? emptyFilterValues());
+  if (view && (view.includePeriod ?? true)) {
+    useFiltersStore.getState().setPeriod({
+      preset: view.preset,
+      from: view.from,
+      to: view.to,
+      monthYM: view.monthYM ?? null,
+      windowShift: view.windowShift,
+    });
+  }
+}
+
 interface SavedViewsState {
   views: SavedView[];
   loaded: boolean;
-  /** Id of the currently-applied filter, or null for «Без фильтрации». Session
-   *  only (not persisted) — the filter state itself resets on reload too. */
+  /** Активный пресет этого локального аккаунта или null для «Без фильтрации». */
   activeId: string | null;
   hydrate: () => Promise<void>;
   /** Create a filter; returns its new id (so the caller can mark it active). */
@@ -78,14 +93,25 @@ interface SavedViewsState {
   replaceAll: (items: readonly SavedView[]) => Promise<void>;
 }
 
+export function activeViewWithPeriod({ views, activeId }: SavedViewsState): SavedView | undefined {
+  return views.find((v) => v.id === activeId && (v.includePeriod ?? true));
+}
+
 export const useSavedViewsStore = create<SavedViewsState>((set, get) => ({
   views: [],
   loaded: false,
   activeId: null,
 
   hydrate: async () => {
-    const data = await db.loadJSON<SavedView[]>("savedViews");
-    set({ views: data || [], loaded: true });
+    const [savedViews, activeId] = await Promise.all([
+      db.loadJSON<SavedView[]>("savedViews"),
+      db.loadJSON<string>(ACTIVE_KEY),
+    ]);
+    if (get().loaded) return;
+    const views = savedViews ?? [];
+    const active = views.find((view) => view.id === activeId);
+    if (active) applyFilters(active);
+    set({ views, activeId: active?.id ?? null, loaded: true });
   },
 
   add: async (view) => {
@@ -106,7 +132,8 @@ export const useSavedViewsStore = create<SavedViewsState>((set, get) => ({
   remove: async (id) => {
     const list = get().views.filter((v) => v.id !== id);
     await db.saveJSON("savedViews", list);
-    set({ views: list, activeId: get().activeId === id ? null : get().activeId });
+    set({ views: list });
+    if (get().activeId === id) get().setActiveId(null);
   },
 
   rename: async (id, name) => {
@@ -115,25 +142,20 @@ export const useSavedViewsStore = create<SavedViewsState>((set, get) => ({
     set({ views: list });
   },
 
-  setActiveId: (activeId) => set({ activeId }),
+  setActiveId: (activeId) => {
+    if (get().activeId === activeId) return;
+    set({ activeId });
+    void db.saveJSON(ACTIVE_KEY, activeId).catch((e) => recordAppError("сохранение активного фильтра", e));
+  },
 
   apply: (view) => {
-    useFiltersStore.setState(restoreFilters(view) ?? emptyFilterValues());
-    if (view && (view.includePeriod ?? true)) {
-      useFiltersStore.getState().setPeriod({
-        preset: view.preset,
-        from: view.from,
-        to: view.to,
-        monthYM: view.monthYM ?? null,
-        windowShift: view.windowShift,
-      });
-    }
-    set({ activeId: view?.id ?? null });
+    applyFilters(view);
+    get().setActiveId(view?.id ?? null);
   },
 
   resetAll: () => {
     useFiltersStore.getState().reset();
-    set({ activeId: null });
+    get().setActiveId(null);
   },
 
   replaceAll: async (items) => {
@@ -142,6 +164,7 @@ export const useSavedViewsStore = create<SavedViewsState>((set, get) => ({
     // Применённый вид могли удалить на другом устройстве — тогда снимаем
     // пометку, иначе панель показывала бы имя несуществующего фильтра.
     const activeId = get().activeId;
-    set({ views: list, activeId: list.some((v) => v.id === activeId) ? activeId : null });
+    set({ views: list });
+    if (activeId && !list.some((v) => v.id === activeId)) get().setActiveId(null);
   },
 }));

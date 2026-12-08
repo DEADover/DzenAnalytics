@@ -1,32 +1,27 @@
 import { localToday } from "../lib/period";
 import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { Download, FileSpreadsheet, Undo2, Upload } from "lucide-react";
+import { Download, FileSpreadsheet, Loader2, Undo2, Upload } from "lucide-react";
 import { useDataStore } from "../store/useDataStore";
 import { useDraftsStore } from "../store/useDraftsStore";
 import { useZenmoneyStore } from "../store/useZenmoneyStore";
-import { useImportBatchesStore, fileFingerprint } from "../store/useImportBatchesStore";
+import { useImportBatchesStore } from "../store/useImportBatchesStore";
 import { useCounterpartyEditsStore } from "../store/useCounterpartyEditsStore";
 import { loadZenCache } from "../lib/zenmoneyCache";
 import { liveCategoryNodes } from "../lib/categoryTree";
 import { accountKindLabel } from "../lib/accountType";
 import { accountKeyOf } from "../lib/accountKey";
 import { getAccountDirectory } from "../hooks/useAccountDirectory";
-import { exportImportTemplate, SHEET_OPS } from "../lib/importTemplate";
-import { readXlsxSheet } from "../lib/xlsxRead";
+import { exportImportTemplate } from "../lib/importTemplate";
+import ImportCheckWorker from "../lib/importXlsx.worker?worker&inline";
+import type { ImportCheckContext, ImportCheckRequest, ImportCheckResponse } from "../lib/importXlsxCheck";
 import { merchantKey } from "../lib/zenmoneyPush";
 import { reconcileNewCounterparties } from "../lib/counterparties";
 import {
-  MAX_ROWS,
-  buildImportPlan,
-  isBlankRow,
-  matchHeader,
-  readRow,
   rowToVerdict,
   type AccountRef,
   type ImportDicts,
   type ImportPlan,
-  type ParsedRow,
   type PlanRow,
 } from "../lib/importRows";
 import type { CategoryNode } from "./CategoryCascadePicker";
@@ -56,7 +51,6 @@ export function ImportXlsxCard() {
   const token = useZenmoneyStore((s) => s.token);
   const pushMode = useZenmoneyStore((s) => s.pushMode);
   const setPushMode = useZenmoneyStore((s) => s.setPushMode);
-  const transactions = useDataStore((s) => s.transactions);
   const refresh = useDataStore((s) => s.refresh);
   const addMany = useDraftsStore((s) => s.addMany);
   const clearMany = useDraftsStore((s) => s.clearMany);
@@ -74,21 +68,16 @@ export function ImportXlsxCard() {
     fingerprint: string;
     plan: ImportPlan;
     seenBefore?: { at: string; count: number };
-    // Всё, что нужно отчёту, чтобы перепроверить исправленную строку тем же
-    // разбором: справочники, живой кэш и штамп времени. Штамп берётся один раз
-    // на файл — иначе правка строки сдвигала бы время создания операций.
-    dicts: ImportDicts;
+    context: Omit<ImportCheckContext, "existing" | "counterparties">;
     nodes: CategoryNode[];
-    cache: ZenCache;
-    stamp: number;
   } | null>(null);
 
   const lastBatch = batches.find((b) => !b.pushedAt);
 
-  async function dictsFromCache(): Promise<ImportDicts & { base: string; nodes: CategoryNode[]; rich: {
+  async function dictsFromCache(cached?: ZenCache): Promise<ImportDicts & { base: string; nodes: CategoryNode[]; rich: {
     accounts: { title: string; currency: string; kind: string }[];
   } }> {
-    const cache = await loadZenCache();
+    const cache = cached ?? await loadZenCache();
     if (!cache) throw new Error(NO_DICTS);
     const instruments = new Map(cache.instruments.map((i) => [i.id, i.shortTitle]));
     const live = cache.accounts.filter((a) => !a.archive);
@@ -149,49 +138,20 @@ export function ImportXlsxCard() {
   async function handleFile(file: File) {
     setBusy("read");
     try {
-      const buf = await file.arrayBuffer();
-      const sheet = await readXlsxSheet(buf, SHEET_OPS);
-      const { columns, missing } = matchHeader(sheet);
-      if (missing.length > 0) {
-        throw new Error(
-          `В файле не хватает колонок: ${missing.join(", ")}. Скачайте шаблон и заполните его.`
-        );
-      }
-      const rows = [];
-      for (let r = 2; r <= Math.min(sheet.lastRow, MAX_ROWS + 1); r++) {
-        const row = readRow(sheet, columns, r);
-        if (!isBlankRow(row)) rows.push(row);
-      }
-      if (rows.length === 0) throw new Error("На листе «Операции» нет ни одной заполненной строки.");
-      if (sheet.lastRow > MAX_ROWS + 1) {
-        throw new Error(
-          `В файле больше ${formatNum(MAX_ROWS)} строк. Разбейте его на части — так проверку видно целиком.`
-        );
-      }
-
       const cache = await loadZenCache();
       if (!cache) throw new Error(NO_DICTS);
-      const d = await dictsFromCache();
-      const dicts: ImportDicts = {
-        accounts: d.accounts,
-        refs: d.refs,
-        categories: d.categories,
-        payees: d.payees,
+      const { accounts, refs, categories, payees, nodes } = await dictsFromCache(cache);
+      const { instruments, tags, merchants, user } = cache;
+      const context = {
+        dicts: { accounts, refs, categories, payees },
+        cache: { accounts: cache.accounts, instruments, tags, merchants, user },
+        stamp: Math.floor(Date.now() / 1000),
       };
-      const stamp = Math.floor(Date.now() / 1000);
-      // Уже заведённые локально контрагенты — чтобы то же имя во второй раз
-      // не завело вторую запись.
-      const plan = buildImportPlan(
-        rows,
-        dicts,
-        cache,
-        transactions,
-        stamp,
-        undefined,
-        useCounterpartyEditsStore.getState().created
-      );
-      const fingerprint = fileFingerprint(file.name, buf);
-      const seen = batches.find((b) => b.id === fingerprint);
+      const { plan, fingerprint } = await checkImport({
+        context: { ...context, ...currentImportHistory() },
+        source: { file },
+      });
+      const seen = useImportBatchesStore.getState().batches.find((b) => b.id === fingerprint);
       setPending({
         fileName: file.name,
         fingerprint,
@@ -199,10 +159,8 @@ export function ImportXlsxCard() {
         seenBefore: seen
           ? { at: formatDate(seen.importedAt), count: seen.draftIds.length }
           : undefined,
-        dicts,
-        nodes: d.nodes,
-        cache,
-        stamp,
+        context,
+        nodes,
       });
     } catch (e) {
       // Свои проверки бросают готовую фразу по-русски; чужое (сбой чтения
@@ -242,7 +200,7 @@ export function ImportXlsxCard() {
     const { txs, toCreate } = reconcileNewCounterparties(
       rows.flatMap((r) => (r.verdict.ok ? [r.verdict.zen] : [])),
       minted,
-      pending.cache.merchants,
+      pending.context.cache.merchants,
       useCounterpartyEditsStore.getState().created
     );
 
@@ -302,7 +260,7 @@ export function ImportXlsxCard() {
   const payeeStatus = (name: string): "none" | "existing" | "new" => {
     const key = merchantKey(name);
     if (!key) return "none";
-    const known = [...(pending?.cache.merchants ?? []), ...cpCreated];
+    const known = [...(pending?.context.cache.merchants ?? []), ...cpCreated];
     return known.some((m) => merchantKey(m.title) === key) ? "existing" : "new";
   };
 
@@ -320,10 +278,10 @@ export function ImportXlsxCard() {
             <Download className="w-4 h-4" />
             {busy === "template" ? "Собираю…" : "Скачать шаблон"}
           </button>
-          <button type="button" className="btn-ghost text-sm" disabled={busy !== null}
+          <button type="button" className="btn-ghost text-sm" disabled={busy !== null} aria-busy={busy === "read"}
             onClick={() => fileInput.current?.click()}>
-            <Upload className="w-4 h-4" />
-            {busy === "read" ? "Читаю…" : "Загрузить заполненный шаблон"}
+            {busy === "read" ? <Loader2 className="w-4 h-4 motion-safe:animate-spin" /> : <Upload className="w-4 h-4" />}
+            {busy === "read" ? "Проверяю файл…" : "Загрузить заполненный шаблон"}
           </button>
           <input ref={fileInput}
             type="file"
@@ -365,15 +323,19 @@ export function ImportXlsxCard() {
           plan={pending.plan}
           seenBefore={pending.seenBefore}
           autoPush={pushMode === "auto"}
-          accounts={pending.dicts.accounts}
-          payees={pending.dicts.payees}
+          accounts={pending.context.dicts.accounts}
+          payees={pending.context.dicts.payees}
           categories={pending.nodes}
           payeeStatus={payeeStatus}
-          check={(row: ParsedRow) =>
-            rowToVerdict(row, pending.dicts, pending.cache, pending.stamp)
+          check={(row) =>
+            rowToVerdict(row, pending.context.dicts, pending.context.cache, pending.context.stamp)
           }
-          revise={(rows: ParsedRow[]) =>
-            buildImportPlan(rows, pending.dicts, pending.cache, transactions, pending.stamp)
+          revise={async (rows) => (
+            await checkImport({
+              context: { ...pending.context, ...currentImportHistory() },
+              source: { rows, fingerprint: pending.fingerprint },
+            })
+          ).plan
           }
           onCreate={createRows}
           onClose={() => setPending(null)}
@@ -381,5 +343,33 @@ export function ImportXlsxCard() {
       )}
     </DataSettingsDisclosure>
   );
+}
+
+/** В фоновую проверку передаём только поля, участвующие в поиске дублей. */
+function currentImportHistory() {
+  const existing = useDataStore.getState().transactions.map(({ kind, brand, payee, amount, currency, account, date }) =>
+    ({ kind, brand, payee, amount, currency, account, date })
+  );
+  return { existing, counterparties: useCounterpartyEditsStore.getState().created };
+}
+
+async function checkImport(request: ImportCheckRequest): Promise<Exclude<ImportCheckResponse, { error: string }>> {
+  const worker = new ImportCheckWorker();
+  try {
+    return await new Promise((resolve, reject) => {
+      worker.onmessage = ({ data }: MessageEvent<ImportCheckResponse>) => {
+        if ("error" in data) reject(new Error(data.error));
+        else resolve(data);
+      };
+      worker.onerror = (event) => {
+        event.preventDefault();
+        reject(new Error(event.message || "Не удалось запустить проверку файла."));
+      };
+      worker.onmessageerror = () => reject(new Error("Не удалось получить результаты проверки файла."));
+      worker.postMessage(request);
+    });
+  } finally {
+    worker.terminate();
+  }
 }
 

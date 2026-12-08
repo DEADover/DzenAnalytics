@@ -343,13 +343,13 @@ for (const inBalance of [true, false]) {
     if (!inBalance) {
       await expect(accounts).toHaveText("Счета: В балансе (2)");
       await accounts.click();
-      await expect(page.getByRole("checkbox", { name: "Резерв", exact: true })).toBeVisible();
-      await expect(broker).toHaveCount(0);
-      await page.keyboard.press("Escape");
-      await setOffBalance(true);
+      await expect(broker).not.toBeChecked();
+      await page.getByRole("checkbox", { name: "Резерв", exact: true }).uncheck();
+      await page.getByRole("checkbox", { name: "Т-Банк", exact: true }).uncheck();
+    } else {
+      await accounts.click();
+      await page.getByRole("button", { name: "Снять все", exact: true }).click();
     }
-    await accounts.click();
-    await page.getByRole("button", { name: "Снять все", exact: true }).click();
     await broker.check();
     await page.keyboard.press("Escape");
     await expect(page.getByText("Под фильтры не попала ни одна операция")).toBeVisible();

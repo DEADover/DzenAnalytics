@@ -1,6 +1,6 @@
 import { DataSettingsRow } from "./DataSettingsDisclosure";
 import { tableRowMenu } from "../store/useTableRowMenu";
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useState } from "react";
 import { Select } from "./Select";
 import {
   ChevronDown,
@@ -57,13 +57,6 @@ import { Collapse } from "./Collapse";
 const PAGE_SIZE_OPTIONS = [10, 20, 50, 100];
 const DEFAULT_PAGE_SIZE = 10;
 
-interface SyncLogProps {
-  /** Без внешней карточки для размещения внутри настроек источника данных. */
-  embedded?: boolean;
-  /** Строка диагностики между заголовком журнала и таблицей на всю ширину. */
-  afterToggle?: ReactNode;
-}
-
 /** Колонки журнала — для своей ширины столбцов. «Тип» резиновый. */
 const LOG_COLUMNS: ResizeColumn[] = [
   { key: "kind", label: "Тип", type: "text", width: "12rem" },
@@ -76,7 +69,7 @@ const LOG_COLUMNS: ResizeColumn[] = [
 ];
 const LOG_MD_ONLY = { fresh: "hidden md:table-column", total: "hidden md:table-column", duration: "hidden md:table-column" };
 
-export function SyncLog({ embedded, afterToggle }: SyncLogProps = {}) {
+export function SyncLog() {
   const entries = useSyncLogStore((s) => s.entries);
   const clear = useSyncLogStore((s) => s.clear);
 
@@ -126,12 +119,11 @@ export function SyncLog({ embedded, afterToggle }: SyncLogProps = {}) {
   }
 
   return (
-    <div className={embedded ? "contents" : "card card-pad"}>
+    <>
       <DataSettingsRow icon={History} title="Журнал синхронизаций" expanded={open} onClick={() => setOpen(!open)}
         status={entries.length ? formatN(entries.length) + " " + pluralRu(entries.length, ["запись", "записи", "записей"]) : undefined} />
-      {afterToggle}
-      <Collapse open={open} keepMounted className="pb-3">
-        <div className="mb-3 flex flex-wrap items-center justify-end gap-3 px-3">
+      <Collapse open={open} keepMounted className="min-w-0 rounded-control bg-panel2/60 px-3 pb-3 pt-2">
+        <div className="mb-3 flex flex-wrap items-center justify-end gap-3">
           <label className="text-xs text-muted flex items-center gap-2">
             Записей на странице:
             <Select
@@ -297,7 +289,7 @@ export function SyncLog({ embedded, afterToggle }: SyncLogProps = {}) {
         </>
       )}
       </Collapse>
-    </div>
+    </>
   );
 }
 

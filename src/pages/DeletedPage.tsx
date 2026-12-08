@@ -12,7 +12,7 @@ import { useDeletedStore } from "../store/useDeletedStore";
 import { useDeletedPayloadsStore } from "../store/useDeletedPayloadsStore";
 import { useZenmoneyStore } from "../store/useZenmoneyStore";
 import { applyFilters } from "../store/useFiltersStore";
-import { useFiltersWithAvailableAccounts } from "../hooks/useFiltersWithAvailableAccounts";
+import { useRegisterFilters } from "../hooks/useRegisterFilters";
 import { useReportPeriodStore } from "../store/useReportPeriodStore";
 import { confirm, useConfirmStore } from "../store/useConfirmStore";
 import { pluralRu } from "../lib/plural";
@@ -378,7 +378,7 @@ function DeletedFeed({
 }) {
   const transactions = useDataStore((s) => s.transactions);
   const base = useDataStore((s) => s.rates.base);
-  const filters = useFiltersWithAvailableAccounts();
+  const filters = useRegisterFilters();
   const monthStartDay = useReportPeriodStore((s) => s.monthStartDay);
   const confirmOpen = useConfirmStore((s) => s.isOpen);
   const [pageSearch, setPageSearch] = useState("");

@@ -33,7 +33,8 @@ const COLORS = {
 export function SankeyPage() {
   // Без движений по счетам вне баланса, пока они не считаются, — как во всех
   // итогах сервиса (Настройки → Расчёты → «Счета вне баланса»).
-  const transactions = useInBalanceTransactions();
+  const transactions = useInBalanceTransactions(true);
+  const hasData = useDataStore((s) => s.transactions.length > 0);
   const base = useDataStore((s) => s.rates.base);
   const categoryMeta = useCategoryMetaStore((s) => s.meta);
   const metaLoaded = useCategoryMetaStore((s) => s.loaded);
@@ -117,7 +118,7 @@ export function SankeyPage() {
     />
   );
 
-  if (transactions.length === 0) return <EmptyState />;
+  if (!hasData) return <EmptyState />;
 
   if (data.links.length === 0) {
     return (

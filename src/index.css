@@ -679,12 +679,15 @@ h2,
     display: grid;
     row-gap: var(--data-settings-row-gap);
   }
+  .data-settings-diagnostics + button {
+    margin-top: var(--data-settings-row-gap);
+  }
   .data-settings-rows > details:not([open]) + details:not([open]) > summary,
-  .data-settings-diagnostics {
+  .data-settings-diagnostics:has(> details:not([open])) + button[aria-expanded="false"] {
     position: relative;
   }
   .data-settings-rows > details:not([open]) + details:not([open]) > summary::before,
-  [aria-expanded="false"] + .data-settings-diagnostics:has(> details:not([open]))::before {
+  .data-settings-diagnostics:has(> details:not([open])) + button[aria-expanded="false"]::before {
     content: "";
     top: calc(-1 * var(--data-settings-row-gap) / 2);
     @apply pointer-events-none absolute inset-x-0 h-px bg-border/60;
@@ -699,6 +702,9 @@ h2,
     .data-settings-grid:has(> .data-settings-rows > :nth-child(2)) > .data-section-summary,
     .data-settings-grid:has(.data-settings-diagnostics) > .data-section-summary {
       --data-summary-row-count: 2;
+    }
+    .data-settings-grid:has(> .data-settings-diagnostics) > .data-section-summary {
+      grid-row: span 2;
     }
     .data-settings-grid:has(> .data-settings-rows > :nth-child(3)) > .data-section-summary {
       --data-summary-row-count: 3;

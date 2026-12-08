@@ -405,7 +405,8 @@ function computeComparison({
 export function ComparePage() {
   // Сравнение периодов — это доходы и расходы, поэтому обороты и взаимозачёты
   // из него исключаются так же, как из остальных сводных виджетов (#14).
-  const transactions = useAnalyticsTransactions();
+  const transactions = useAnalyticsTransactions(true);
+  const hasData = useDataStore((s) => s.transactions.length > 0);
   const base = useDataStore((s) => s.rates.base);
   const filters = useFiltersStore();
 
@@ -933,7 +934,7 @@ export function ComparePage() {
             `${running.title} ещё не закончился, а период ${running.other} взят целиком — суммы несопоставимы`,
           ];
 
-  if (transactions.length === 0) return <EmptyState />;
+  if (!hasData) return <EmptyState />;
 
   return (
     <div className="space-y-6">

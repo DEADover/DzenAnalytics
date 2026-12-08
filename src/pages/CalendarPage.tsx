@@ -88,7 +88,8 @@ function binIdx(v: number, thresholds: number[], paletteSize: number): number {
 export function CalendarPage() {
   // Без движений по счетам вне баланса, пока они не считаются, — как во всех
   // итогах сервиса (Настройки → Расчёты → «Счета вне баланса»).
-  const transactions = useInBalanceTransactions();
+  const transactions = useInBalanceTransactions(true);
+  const hasData = useDataStore((s) => s.transactions.length > 0);
   const rates = useDataStore((s) => s.rates);
   const base = rates.base;
   const filters = useFiltersStore();
@@ -200,7 +201,7 @@ export function CalendarPage() {
     showDrill(dayTitle(date), txs, "Операции за день");
   }
 
-  if (transactions.length === 0) return <EmptyState />;
+  if (!hasData) return <EmptyState />;
 
   const palette = kind === "expense" ? EXPENSE_PALETTE : INCOME_PALETTE;
 

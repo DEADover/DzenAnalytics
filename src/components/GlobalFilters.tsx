@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, useCallback } from "react";
+import { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import { useZenUsers } from "../hooks/useZenUsers";
 import { createPortal } from "react-dom";
 import { Popover } from "./Popover";
@@ -30,9 +30,7 @@ import { Segmented, type SegmentedOption } from "./Segmented";
 import { currencySymbol } from "../lib/format";
 import clsx from "clsx";
 import { useAccountDirectory } from "../hooks/useAccountDirectory";
-import { availableAccountSelection } from "../hooks/useFiltersWithAvailableAccounts";
 import { useOffBalanceExcluded } from "../hooks/useInBalanceTransactions";
-import { txAccountKey } from "../lib/accountKey";
 import { useDataStore } from "../store/useDataStore";
 import { useOffBalanceStore } from "../store/useOffBalanceStore";
 import { useTagModeStore } from "../store/useTagModeStore";
@@ -153,20 +151,29 @@ const accountMetaOf = memoLast((dir: AccountDirectory) => {
 // загруженных данных на странице «Счета» есть, и в фильтре он тоже должен
 // быть (issue #67). `accountKinds` знает все счета справочника и пуст в
 // режиме CSV — там остаются одни операции.
-const accountsOf = memoLast((transactions: Transaction[], dir: AccountDirectory, excluded: Set<string> | undefined) => {
+const accountsOf = memoLast((transactions: Transaction[], dir: AccountDirectory) => {
   const { archivedAccounts, accountKinds, debtAccounts } = accountMetaOf(dir);
   const base = accountOptions(
-    transactions.map((t) => txAccountKey(t)),
+    dir.list.filter((account) => !account.live).map((account) => account.key),
     accountKinds.keys(),
     { archived: archivedAccounts, kinds: accountKinds, labelOf: dir.label }
   );
-  const available = excluded ? base.filter((key) => !excluded.has(key)) : base;
-  if (debtAccounts.size === 0) return available;
+  const active = base.filter((key) => !archivedAccounts.has(key));
+  const sorted = [
+    ...active.filter((key) => dir.byKey.get(key)?.inBalance !== false),
+    ...active.filter((key) => dir.byKey.get(key)?.inBalance === false),
+    ...base.filter((key) => archivedAccounts.has(key)),
+  ];
+  if (debtAccounts.size === 0) return sorted;
   // Долговой счёт в Дзен-мани ОДИН на все долги, и фильтр по нему отвечает
   // «все сразу». Поэтому контрагенты идут ВЛОЖЕННЫМИ прямо под своим счётом —
   // теми же именами, что и в разбивке на странице «Счета».
-  return withDebtCounterparties(available, debtAccounts, transactions);
+  return withDebtCounterparties(sorted, debtAccounts, transactions);
 });
+
+const defaultAccountKeysOf = memoLast((accounts: string[], excluded: Set<string> | undefined) =>
+  new Set(accounts.filter((key) => !excluded?.has(parseDebtKey(key)?.account ?? key)))
+);
 
 const memberIdsOf = memoLast((transactions: Transaction[]) => membersInData(transactions));
 
@@ -288,10 +295,6 @@ export function GlobalFilters({
   const { archivedAccounts, accountKinds } = accountMetaOf(dir);
   const excludedAccounts = useOffBalanceExcluded();
   const includeOffBalance = useOffBalanceStore((s) => s.includeOffBalance);
-  const accountFilterId = useId();
-  const accountStatusId = `${accountFilterId}-status`;
-  const pickedAccounts = availableAccountSelection(f.accounts, excludedAccounts);
-  const selectionUnavailable = pickedAccounts !== f.accounts && pickedAccounts.has(FILTER_NONE);
 
   // Отобранные счета, запомненные названием (память фильтров, сохранённые
   // виды, наборы до перехода на ключи), — в ключи: название раскрывается во
@@ -321,7 +324,9 @@ export function GlobalFilters({
   // загруженных данных на странице «Счета» есть, и в фильтре он тоже должен
   // быть (issue #67). `accountKinds` знает все счета справочника и пуст в
   // режиме CSV — там остаются одни операции.
-  const accounts = accountsOf(transactions, dir, excludedAccounts);
+  const accounts = accountsOf(transactions, dir);
+  const defaultAccountKeys = defaultAccountKeysOf(accounts, excludedAccounts);
+  const pickedAccounts = f.accounts.size ? f.accounts : excludedAccounts ? defaultAccountKeys : f.accounts;
 
   /** Заголовок группы для пикера счетов: архивные идут под своим разделителем,
    *  который рисует сам MultiSelect, поэтому им группу не назначаем. */
@@ -331,9 +336,10 @@ export function GlobalFilters({
       // раздел — иначе между счётом и его же разбивкой встал бы заголовок.
       const debt = parseDebtKey(title);
       const key = debt ? debt.account : title;
-      return archivedAccounts.has(key) ? null : (accountKinds.get(key) ?? null);
+      if (archivedAccounts.has(key)) return null;
+      return dir.byKey.get(key)?.inBalance === false ? "Вне баланса" : (accountKinds.get(key) ?? null);
     },
-    [archivedAccounts, accountKinds]
+    [archivedAccounts, accountKinds, dir]
   );
 
   /** Подпись варианта: у пары «счёт → контрагент» показываем человека. */
@@ -915,13 +921,12 @@ export function GlobalFilters({
           // «В балансе (999)» помещается при той же ширине, что и «Все».
           className={clsx("w-52 [&>button]:gap-1 [&>button]:px-3.5", PICKER_PHONE)}
           icon={Wallet}
-          id={accountFilterId}
-          describedBy={selectionUnavailable ? accountStatusId : undefined}
           label="Счета"
-          allLabel={!includeOffBalance && accountKinds.size > 0 ? "В балансе" : "Все"}
-          noneSummary={selectionUnavailable ? "Недоступны" : undefined}
+          menuMinWidth={330}
+          hideMenuCount
+          defaultSelection={{ keys: defaultAccountKeys, label: !includeOffBalance && accountKinds.size > 0 ? "В балансе" : "Все" }}
           options={accounts}
-          selected={pickedAccounts}
+          selected={f.accounts}
           onChange={(s) => f.setSet("accounts", s)}
           renderIcon={(name) =>
             parseDebtKey(name) ? (
@@ -933,7 +938,6 @@ export function GlobalFilters({
           labelOf={accountLabel}
           nestedOf={(name) => parseDebtKey(name) !== null}
           nestedUnitForms={["контрагент", "контрагента", "контрагентов"]}
-          unitForms={["счёт", "счёта", "счетов"]}
           searchPlaceholder="Поиск счёта"
           archivedSet={archivedAccounts}
           groupOf={accountGroup}
@@ -1059,23 +1063,6 @@ export function GlobalFilters({
             )}
             <SearchSyntaxHint counterparties />
           </div>
-        </div>
-        <div className={selectionUnavailable ? "basis-full flex flex-wrap items-center gap-x-3 text-xs" : "sr-only"}>
-          <span id={accountStatusId} role="status" className="text-muted">
-            {selectionUnavailable ? "Выбранные счета вне баланса. Чтобы увидеть их данные, включите учёт счетов вне баланса." : ""}
-          </span>
-          {selectionUnavailable && (
-            <button
-              type="button"
-              className="min-h-6 text-accent hover:underline"
-              onClick={() => {
-                document.getElementById(accountFilterId)?.focus();
-                f.setSet("accounts", new Set());
-              }}
-            >
-              Сбросить выбор счетов
-            </button>
-          )}
         </div>
         </div>
         </div>

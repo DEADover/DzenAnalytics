@@ -66,7 +66,7 @@ import {
   presetToRange,
   FILTER_NONE,
 } from "../store/useFiltersStore";
-import { useFiltersWithAvailableAccounts } from "../hooks/useFiltersWithAvailableAccounts";
+import { useRegisterFilters } from "../hooks/useRegisterFilters";
 import { useReportPeriodStore } from "../store/useReportPeriodStore";
 import { useDrillStore } from "../store/useDrillStore";
 import { useCalibrationStore } from "../store/useCalibrationStore";
@@ -496,7 +496,7 @@ export function AccountsPage() {
   const transactions = useDataStore((s) => s.transactions);
   const base = useDataStore((s) => s.rates.base);
   const rates = useDataStore((s) => s.rates);
-  const filters = useFiltersWithAvailableAccounts();
+  const filters = useRegisterFilters();
   const monthStartDay = useReportPeriodStore((s) => s.monthStartDay);
 
   /** Справочник счетов: подписи тёзок и старые ссылки по названию. */

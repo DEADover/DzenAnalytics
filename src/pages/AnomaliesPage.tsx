@@ -54,7 +54,8 @@ function anomalyContext(a: Anomaly, base: string): string {
 export function AnomaliesPage() {
   // Обороты и взаимозачёты не аномалии, а шум: категории, помеченные «не
   // учитывать в аналитике», и внебалансовые счета до детектора не доходят (#14).
-  const transactions = useAnalyticsTransactions();
+  const transactions = useAnalyticsTransactions(true);
+  const hasData = useDataStore((s) => s.transactions.length > 0);
   const base = useDataStore((s) => s.rates.base);
   // «Больше обычного» во всплесках: деньгами, процентом или обоими — запоминается.
   const [spikeMode, setSpikeMode] = useDiffMode("anomalies.spikes", "money");
@@ -99,7 +100,7 @@ export function AnomaliesPage() {
     return allSpikes.filter((s) => s.ym >= minYM && s.ym <= maxYM);
   }, [allSpikes, filtered, filters.preset, filters.from, filters.to, monthStartDay]);
 
-  if (transactions.length === 0) return <EmptyState />;
+  if (!hasData) return <EmptyState />;
 
   function openTx(id: string) {
     const tx = transactions.find((t) => t.id === id);

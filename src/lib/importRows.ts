@@ -40,8 +40,8 @@ import { OPS_COLUMNS, OP_TYPES, type OpsColumn, type OpTypeLabel } from "./impor
 import { cellNumber, cellText, colOf, rowOf, serialToParts, type XlsxSheet } from "./xlsxRead";
 import { isDebtAccountType } from "./accountType";
 
-/** Больше тысячи строк за раз — повод разбить файл, а не ждать зависшую вкладку. */
-export const MAX_ROWS = 1000;
+export type ImportCache = Pick<ZenCache, "accounts" | "instruments" | "tags" | "merchants" | "user">;
+export type ExistingImportOperation = Pick<Transaction, "kind" | "brand" | "payee" | "amount" | "currency" | "account" | "date">;
 
 /** Тип операции из шаблона → вид операции в приложении. */
 const KIND_BY_LABEL: Record<OpTypeLabel, TxKind> = {
@@ -362,7 +362,7 @@ export function isBlankRow(row: ParsedRow): boolean {
 export function rowToVerdict(
   row: ParsedRow,
   dicts: ImportDicts,
-  cache: ZenCache,
+  cache: ImportCache,
   stampSeconds: number,
   makeId: () => string = newDraftId,
   /**
@@ -521,11 +521,10 @@ export function rowSignature(t: {
   ].join("|");
 }
 
-/** Разница в днях между двумя «ГГГГ-ММ-ДД». */
-function daysApart(a: string, b: string): number {
-  const [ay, am, ad] = a.split("-").map(Number);
-  const [by, bm, bd] = b.split("-").map(Number);
-  return Math.abs(Date.UTC(ay, am - 1, ad) - Date.UTC(by, bm - 1, bd)) / 86_400_000;
+/** Номер календарного дня для поиска соседних дат без перебора истории. */
+function dayOf(date: string): number {
+  const [y, m, d] = date.split("-").map(Number);
+  return Date.UTC(y, m - 1, d) / 86_400_000;
 }
 
 /** Допуск по дате: тот же платёж в двух источниках нередко отличается днём. */
@@ -541,8 +540,8 @@ const DUP_DAYS = 3;
 export function buildImportPlan(
   rows: ParsedRow[],
   dicts: ImportDicts,
-  cache: ZenCache,
-  existing: Transaction[],
+  cache: ImportCache,
+  existing: ExistingImportOperation[],
   stampSeconds: number,
   makeId: () => string = newDraftId,
   /** Контрагенты, заведённые локально и ещё не уехавшие: второй раз не заводим. */
@@ -554,11 +553,11 @@ export function buildImportPlan(
     pendingCounterparties,
     mintCounterpartyId
   );
-  const seen = new Map<string, string[]>();
-  const remember = (sig: string, date: string) => {
-    const list = seen.get(sig) ?? [];
-    list.push(date);
-    seen.set(sig, list);
+  const seen = new Map<string, Set<number>>();
+  const remember = (sig: string, day: number) => {
+    const days = seen.get(sig) ?? new Set<number>();
+    days.add(day);
+    seen.set(sig, days);
   };
   for (const t of existing) {
     remember(
@@ -569,7 +568,7 @@ export function buildImportPlan(
         currency: t.currency,
         account: t.account,
       }),
-      t.date.slice(0, 10)
+      dayOf(t.date.slice(0, 10))
     );
   }
 
@@ -604,8 +603,16 @@ export function buildImportPlan(
       currency: accountCurrency(account, cache),
       account: account.title,
     });
-    const near = (seen.get(sig) ?? []).some((d) => daysApart(d, row.date) <= DUP_DAYS);
-    remember(sig, row.date);
+    const day = dayOf(row.date);
+    const days = seen.get(sig);
+    let near = false;
+    for (let offset = -DUP_DAYS; days && offset <= DUP_DAYS; offset++) {
+      if (days.has(day + offset)) {
+        near = true;
+        break;
+      }
+    }
+    remember(sig, day);
     if (near) duplicates++;
     else ready++;
     out.push({
@@ -641,14 +648,14 @@ function createdSeconds(row: ParsedRow): number | undefined {
 }
 
 /** Валюта счёта по кэшу — нужна только для подписи дубля. */
-function findAccount(ref: AccountRef, cache: ZenCache) {
+function findAccount(ref: AccountRef, cache: ImportCache) {
   return (
     (ref.id ? cache.accounts.find((a) => a.id === ref.id) : undefined) ??
     cache.accounts.find((a) => a.title === ref.title)
   );
 }
 
-function accountCurrency(ref: AccountRef, cache: ZenCache): string {
+function accountCurrency(ref: AccountRef, cache: ImportCache): string {
   const acc = findAccount(ref, cache);
   const inst = acc ? cache.instruments.find((i) => i.id === acc.instrument) : undefined;
   return inst?.shortTitle ?? "RUB";
@@ -660,7 +667,7 @@ function accountCurrency(ref: AccountRef, cache: ZenCache): string {
  * Нужна одна-единственная проверка: возврат по доходной категории бессмыслен, и
  * форма создания отбивает его теми же словами.
  */
-function categoryAllowsIncome(full: string, cache: ZenCache): boolean {
+function categoryAllowsIncome(full: string, cache: ImportCache): boolean {
   if (!full) return false;
   const leaf = full.split(" / ").pop() ?? full;
   const tag = cache.tags.find((t) => t.title === leaf);
@@ -668,7 +675,7 @@ function categoryAllowsIncome(full: string, cache: ZenCache): boolean {
 }
 
 /** Долговой ли счёт — по типу из справочника, а не по названию. */
-function isDebtAccount(ref: AccountRef, cache: ZenCache): boolean {
+function isDebtAccount(ref: AccountRef, cache: ImportCache): boolean {
   if (!ref.title) return false;
   const acc = findAccount(ref, cache);
   return acc ? isDebtAccountType(acc.type) : false;

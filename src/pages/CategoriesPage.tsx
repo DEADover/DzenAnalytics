@@ -293,7 +293,8 @@ type View = "rings" | "treemap" | "bars";
 export function CategoriesPage() {
   // Без движений по счетам вне баланса, пока они не считаются, — как во всех
   // итогах сервиса (Настройки → Расчёты → «Счета вне баланса»).
-  const transactions = useInBalanceTransactions();
+  const transactions = useInBalanceTransactions(true);
+  const hasData = useDataStore((s) => s.transactions.length > 0);
   const base = useDataStore((s) => s.rates.base);
   const theme = useThemeStore((s) => s.resolved);
   const categoryMeta = useCategoryMetaStore((s) => s.meta);
@@ -594,7 +595,7 @@ export function CategoriesPage() {
     [tree, resolvedCategoryColors, totalAll, comp, categoryMeta]
   );
 
-  if (transactions.length === 0) return <EmptyState />;
+  if (!hasData) return <EmptyState />;
 
   return (
     <div className="space-y-6">

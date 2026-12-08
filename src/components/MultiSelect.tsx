@@ -43,6 +43,7 @@ export function MultiSelect({
   nestedOf,
   nestedUnitForms,
   unitForms,
+  hideMenuCount = false,
   searchPlaceholder,
   menuDescription,
   archivedSet,
@@ -50,14 +51,13 @@ export function MultiSelect({
   className,
   menuMinWidth,
   compactSummary,
-  allLabel,
+  defaultSelection,
   summaryMinWidth,
   noneSummary,
   explicitSelection = false,
   namesInSummary,
   variant = "filter",
   id,
-  describedBy,
 }: {
   label: string;
   options: string[];
@@ -96,6 +96,7 @@ export function MultiSelect({
   nestedUnitForms?: [string, string, string];
   /** Russian [one, few, many] noun for the count header (e.g. счёт/счёта/счетов). */
   unitForms?: [string, string, string];
+  hideMenuCount?: boolean;
   /** Override the search placeholder. */
   searchPlaceholder?: string;
   menuDescription?: string;
@@ -115,8 +116,9 @@ export function MultiSelect({
    *  total only matters once you're choosing from it — before that it's a
    *  number the eye has to skip over on every control in the row. */
   compactSummary?: boolean;
-  /** Как назвать все доступные варианты при отборе по области данных. */
-  allLabel?: string;
+  /** Пустой набор следует настройке. Ручной выбор, включая все варианты,
+   * хранится отдельно от этого набора. */
+  defaultSelection?: { keys: ReadonlySet<string>; label: string };
   /** Ширина, зарезервированная под текст состояния (CSS-длина, напр. "4.5rem").
    *  Нужна в плотных панелях, где кнопка не должна менять размер при выборе. */
   summaryMinWidth?: string;
@@ -145,7 +147,6 @@ export function MultiSelect({
   variant?: "filter" | "field";
   /** id кнопки — чтобы `<label htmlFor>` над полем формы указывал на неё. */
   id?: string;
-  describedBy?: string;
 }) {
   const btnRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -182,21 +183,23 @@ export function MultiSelect({
     : visibleOptions(filteredOptions, branches, expanded);
 
   // Set semantics: empty = ALL, {FILTER_NONE} = NONE, else a subset.
-  const isAll = !explicitSelection && selected.size === 0;
+  const isDefault = !explicitSelection && selected.size === 0;
   const isNone = selected.has(FILTER_NONE);
-  const isChecked = (opt: string) => isAll || (!isNone && selected.has(opt));
-  const allChecked = isAll || ((explicitSelection || allLabel !== undefined) && options.length > 0 && options.every(isChecked));
+  const isChecked = (opt: string) => isDefault ? (defaultSelection?.keys.has(opt) ?? true) : !isNone && selected.has(opt);
+  const allChecked = (isDefault && !defaultSelection) || (
+    (explicitSelection || defaultSelection !== undefined) && options.length > 0 && options.every(isChecked)
+  );
 
   /** Текущий выбор как обычное множество — без соглашений «пусто = все». */
   const effective = () =>
-    isNone ? new Set<string>() : isAll ? new Set(options) : new Set(selected);
+    isNone ? new Set<string>() : new Set(isDefault ? defaultSelection?.keys ?? options : selected);
 
   /** Записать выбор, вернув его к каноническому виду: пусто = все,
    *  {FILTER_NONE} = ничего. */
   const commit = (eff: Set<string>) => {
     eff.delete(FILTER_NONE);
     if (explicitSelection) onChange(eff);
-    else if (eff.size >= options.length && options.every((key) => eff.has(key))) onChange(new Set()); // all → empty
+    else if (!defaultSelection && eff.size >= options.length && options.every((key) => eff.has(key))) onChange(new Set()); // all → empty
     else if (eff.size === 0) onChange(new Set([FILTER_NONE])); // none
     else onChange(eff);
   };
@@ -345,13 +348,17 @@ export function MultiSelect({
   // Выделяем кнопку, когда выбор сужен. Пустой выбор со своей подписью —
   // обычное состояние, а не фильтр, и акцент ему ни к чему.
   const highlighted = selected.size > 0 && !(isNone && noneSummary);
+  const defaultCount = defaultSelection
+    ? options.filter((option) => !nestedOf?.(option) && defaultSelection.keys.has(option)).length
+    : totalCount;
+  const completeLabel = isDefault ? defaultSelection?.label ?? "Все" : "Все";
 
   const summary = isNone
     ? noneSummary ?? "Ничего"
-    : selected.size === 0 || (allLabel !== undefined && allChecked)
+    : selected.size === 0 || (defaultSelection !== undefined && allChecked)
       ? compactSummary
-        ? allLabel ?? "Все"
-        : `${allLabel ?? "Все"} (${totalCount})`
+        ? completeLabel
+        : `${completeLabel} (${isDefault ? defaultCount : totalCount})`
       : namesInSummary
         ? [...selected].map(text).join(", ")
         : `${selectedCount} из ${totalCount}`;
@@ -497,7 +504,6 @@ export function MultiSelect({
         id={id}
         type="button"
         aria-expanded={open}
-        aria-describedby={describedBy}
         onClick={() => {
           // Открываем — раскрываем ветки, в которых что-то уже отмечено:
           // спрятанный выбор ни увидеть, ни снять.
@@ -569,21 +575,35 @@ export function MultiSelect({
               }}
             >
               <div className="flex items-center justify-between gap-2 px-2 py-1 mb-1 border-b border-border/60">
-                <span className="text-xs text-muted">
-                  {totalCount}{" "}
-                  {pluralRu(totalCount, unitForms ?? ["вариант", "варианта", "вариантов"])}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (explicitSelection) onChange(new Set(allChecked ? [] : options));
-                    else onChange(allChecked ? new Set([FILTER_NONE]) : new Set());
-                  }}
-                  disabled={explicitSelection && options.length === 0}
-                  className="text-xs text-accent hover:underline"
-                >
-                  {allChecked ? "Снять все" : "Выбрать все"}
-                </button>
+                {!hideMenuCount && (
+                  <span className="text-xs text-muted">
+                    {totalCount}{" "}
+                    {pluralRu(totalCount, unitForms ?? ["вариант", "варианта", "вариантов"])}
+                  </span>
+                )}
+                <div className={clsx("flex items-center gap-3", hideMenuCount && "flex-1 justify-end [&>button]:whitespace-nowrap")}>
+                  {defaultSelection && (
+                    <button
+                      type="button"
+                      disabled={isDefault}
+                      className={clsx(
+                        "text-xs text-accent enabled:hover:underline disabled:text-muted disabled:opacity-50 disabled:cursor-not-allowed",
+                        hideMenuCount && "mr-auto",
+                      )}
+                      onClick={() => onChange(new Set())}
+                    >
+                      По умолчанию
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => commit(new Set(allChecked ? [] : options))}
+                    disabled={(explicitSelection || defaultSelection !== undefined) && options.length === 0}
+                    className="text-xs text-accent hover:underline"
+                  >
+                    {allChecked ? "Снять все" : "Выбрать все"}
+                  </button>
+                </div>
               </div>
               {menuDescription && <p className="px-2 py-1 text-xs text-muted">{menuDescription}</p>}
               {showSearch && (

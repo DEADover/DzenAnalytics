@@ -20,7 +20,7 @@ import { useDisplayStore } from "../store/useDisplayStore";
 import { openTableRowMenu } from "../store/useTableRowMenu";
 import { EDIT_STORE_KEYS, useEditsStore, type TransactionEdit } from "../store/useEditsStore";
 import { applyFilters } from "../store/useFiltersStore";
-import { useFiltersWithAvailableAccounts } from "../hooks/useFiltersWithAvailableAccounts";
+import { useRegisterFilters } from "../hooks/useRegisterFilters";
 import { useLocalPeriod } from "../hooks/useLocalPeriod";
 import { useReportPeriodStore } from "../store/useReportPeriodStore";
 import { useCategoryRulesStore } from "../store/useCategoryRulesStore";
@@ -121,7 +121,7 @@ export function UncategorizedPage() {
   const applyRulesNow = useDataStore((s) => s.applyRulesNow);
   const refresh = useDataStore((s) => s.refresh);
   const setEditMany = useEditsStore((s) => s.setEditMany);
-  const filters = useFiltersWithAvailableAccounts();
+  const filters = useRegisterFilters();
   const monthStartDay = useReportPeriodStore((s) => s.monthStartDay);
 
   const addRule = useCategoryRulesStore((s) => s.add);

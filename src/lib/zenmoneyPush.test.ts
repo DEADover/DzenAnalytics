@@ -1558,13 +1558,14 @@ describe("buildDraftTransaction", () => {
       expect(out.skipped[0].reason).toMatch(/категори/i);
     });
 
-    it("skips a draft whose id is already live in the cloud (stale)", () => {
+    it("сверяет уже отправленный черновик по ID", () => {
       const d = ok();
       const c = draftCache();
       c.transactions = [{ id: d.id, deleted: false } as ZenTransaction];
       const out = validateDrafts(byId([d]), c, 1);
       expect(out.ready).toEqual([]);
-      expect(out.skipped[0].reason).toMatch(/уже есть/);
+      expect(out.alreadySentIds).toEqual([d.id]);
+      expect(out.skipped).toEqual([]);
     });
 
     it("черновик поправили, пока он ехал: в облаке прежняя версия — отправляем ещё раз", () => {
@@ -1572,6 +1573,7 @@ describe("buildDraftTransaction", () => {
       const c = draftCache();
       c.transactions = [{ id: d.id, deleted: false } as ZenTransaction];
       const out = validateDrafts(byId([d]), c, 900, [], new Set([d.id]));
+      expect(out.alreadySentIds).toEqual([]);
       expect(out.skipped).toEqual([]);
       expect(out.ready).toHaveLength(1);
       expect(out.ready[0]).toMatchObject({ id: d.id, comment: "исправлено по ходу", changed: 900 });

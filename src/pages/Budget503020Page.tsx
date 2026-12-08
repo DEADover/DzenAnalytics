@@ -57,7 +57,7 @@ const pct = (x: number) => `${Math.round(x * 100)}%`;
 export function Budget503020Page() {
   const all = useDataStore((s) => s.transactions);
   // Как и остальная аналитика — без оборотов и внебалансовых счетов (#14).
-  const transactions = useAnalyticsTransactions();
+  const transactions = useAnalyticsTransactions(true);
   const base = useDataStore((s) => s.rates.base);
   const filters = useFiltersStore();
   const monthStartDay = useReportPeriodStore((s) => s.monthStartDay);

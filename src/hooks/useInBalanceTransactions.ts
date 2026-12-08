@@ -1,5 +1,6 @@
 import { useDataStore } from "../store/useDataStore";
 import { useOffBalanceStore } from "../store/useOffBalanceStore";
+import { useFiltersStore } from "../store/useFiltersStore";
 import { useLiveAccounts } from "./useLiveAccounts";
 import { accountKeyOf } from "../lib/accountKey";
 import { isLoanOrCreditCard } from "../lib/accountType";
@@ -55,6 +56,13 @@ export function useOffBalanceExcluded(): Set<string> | undefined {
   return offBalanceKeysOf(includeOffBalance, liveAccounts);
 }
 
+/** Явный отбор заменяет режим по умолчанию на экранах с глобальным фильтром. */
+export function useOffBalanceExcludedForFilter(useAccountFilter: boolean): Set<string> | undefined {
+  const hasSelection = useFiltersStore((s) => useAccountFilter && s.accounts.size > 0);
+  const excluded = useOffBalanceExcluded();
+  return hasSelection ? undefined : excluded;
+}
+
 /**
  * Кредиты и кредитки — как их различает Дзен-мани: счёт-кредит или
  * карта с ненулевым кредитным лимитом. Перевод на такой счёт вне баланса в
@@ -77,9 +85,9 @@ export function useLoanAccountKeys(): Set<string> | undefined {
  *
  * Тот же массив, когда исключать нечего, — безопасно класть в зависимости.
  */
-export function useInBalanceTransactions(): Transaction[] {
+export function useInBalanceTransactions(useAccountFilter = false): Transaction[] {
   const transactions = useDataStore((s) => s.transactions);
-  const offBalance = useOffBalanceExcluded();
+  const offBalance = useOffBalanceExcludedForFilter(useAccountFilter);
   const loanKeys = useLoanAccountKeys();
   const dir = useAccountDirectory();
   return inBalanceOf(transactions, offBalance, loanKeys, dir);

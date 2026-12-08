@@ -28,8 +28,8 @@ import { useEditsStore, type TransactionEdit } from "../store/useEditsStore";
 import { useDraftsStore } from "../store/useDraftsStore";
 import { useDeletedStore } from "../store/useDeletedStore";
 import { useSearchParams } from "react-router-dom";
-import { applyFilters, FILTER_NONE } from "../store/useFiltersStore";
-import { useFiltersWithAvailableAccounts } from "../hooks/useFiltersWithAvailableAccounts";
+import { applyFilters, FILTER_NONE, useFiltersStore } from "../store/useFiltersStore";
+import { useRegisterFilters } from "../hooks/useRegisterFilters";
 import { useReportPeriodStore } from "../store/useReportPeriodStore";
 import { useZenmoneyStore, getLiveAccountsFromCache } from "../store/useZenmoneyStore";
 import { confirm, useConfirmStore } from "../store/useConfirmStore";
@@ -190,7 +190,8 @@ export function TransactionsPage() {
     if (!ok) return;
     await purgeDeleted();
   }
-  const filters = useFiltersWithAvailableAccounts();
+  const filters = useRegisterFilters();
+  const selectedAccounts = useFiltersStore((s) => s.accounts);
   const monthStartDay = useReportPeriodStore((s) => s.monthStartDay);
 
   // Месяц из ссылки (`/transactions?month=2026-08`) — по ней приходят с
@@ -435,16 +436,15 @@ export function TransactionsPage() {
    */
   const offBalance = useOffBalanceExcluded();
   const accountDir = useAccountDirectory();
-  const pickedAccounts = filters.accounts.size > 0 && !filters.accounts.has(FILTER_NONE);
+  const pickedAccounts = selectedAccounts.size > 0 && !selectedAccounts.has(FILTER_NONE);
   const insideTotals = useMemo(() => {
-    const picked = filters.accounts;
-    if (picked.size > 0 && !picked.has(FILTER_NONE)) {
+    if (pickedAccounts) {
       const set = new Set<string>();
-      for (const k of accountDir.resolve(picked)) set.add(parseDebtKey(k)?.account ?? k);
+      for (const k of accountDir.resolve(selectedAccounts)) set.add(parseDebtKey(k)?.account ?? k);
       return (key: string) => set.has(key);
     }
     return (key: string) => !offBalance?.has(key);
-  }, [filters.accounts, accountDir, offBalance]);
+  }, [selectedAccounts, pickedAccounts, accountDir, offBalance]);
 
   const totals = useMemo(() => {
     const { inc, exp, xfer, xferIn, xferOut } = zenPeriodTotals(searched, insideTotals, pickedAccounts);

@@ -64,10 +64,12 @@ for (const [section, route] of [["Тренды", "/trends"], ["Cash-flow", "/cas
       await backup.restoreBackupPayload(backup.parseAndValidateBackup(json));
     });
     await page.reload();
-    await expect(filterMenu(page)).toBeVisible();
+    await expect(filterMenu(page)).toHaveText("Предыдущие 30 дней");
+    await expect(dates).toHaveText(expectedDates, { useInnerText: true });
+    await expect(extra).toContainText("2");
     await page.keyboard.press("ControlOrMeta+k");
     await page.getByPlaceholder("Команда / страница / категория / получатель…").fill("Предыдущие 30 дней");
-    await page.getByText("Предыдущие 30 дней", { exact: true }).click();
+    await page.locator("[data-exit-panel]").getByRole("button", { name: "Предыдущие 30 дней", exact: true }).click();
     await expect(dates).toHaveText(expectedDates, { useInnerText: true });
     await expect(extra).toContainText("2");
 
@@ -77,6 +79,9 @@ for (const [section, route] of [["Тренды", "/trends"], ["Cash-flow", "/cas
     await expect(page.getByPlaceholder("От", { exact: true })).toHaveValue("");
     await expect(page.getByRole("checkbox", { name: "Только новые", exact: true })).not.toBeChecked();
     await expect(dates).toHaveText(expectedDates, { useInnerText: true });
+    await page.reload();
+    await expect(filterMenu(page)).toHaveText("Без фильтрации");
+    await expect(dates).not.toHaveText(expectedDates, { useInnerText: true });
   });
 }
 
@@ -163,9 +168,7 @@ test("фильтр тегов сохраняет источник и отбир�
   await expect(visibility).toBeChecked();
   await visibility.click();
   await goToTransactions();
-  await expect(tags).toHaveCount(0);
-  await filterMenu(page).click();
-  await page.getByRole("button", { name: /^Дом по хэштегу/ }).click();
+  await expect(filterMenu(page)).toHaveText("Дом по хэштегу");
   await expect(tags).toBeVisible();
   await expect(rows.filter({ hasText: "По хэштегу" })).toHaveCount(2);
   await tags.click();

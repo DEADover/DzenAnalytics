@@ -106,7 +106,7 @@ import { useBudgetSettingsStore } from "./store/useBudgetSettingsStore";
 import { useBenchmarksStore } from "./store/useBenchmarksStore";
 import { useGoalsStore } from "./store/useGoalsStore";
 import { useCounterpartyNotesStore } from "./store/useCounterpartyNotesStore";
-import { useSavedViewsStore } from "./store/useSavedViewsStore";
+import { activeViewWithPeriod, periodSignature, useSavedViewsStore } from "./store/useSavedViewsStore";
 import { useFireStore } from "./store/useFireStore";
 import { useWhatIfStore } from "./store/useWhatIfStore";
 import { useDashboardLayoutStore } from "./store/useDashboardLayoutStore";
@@ -158,6 +158,8 @@ function App() {
   useEffect(() => startCrossTabSync(), []);
   const hydrate = useDataStore((s) => s.hydrate);
   const loaded = useDataStore((s) => s.loaded);
+  const [filtersReady, setFiltersReady] = useState(false);
+  const filtersStartup = useRef<Promise<boolean> | null>(null);
   // Ленту не удалось прочитать из браузера и со второго раза.
   const [startupFailed, setStartupFailed] = useState(false);
   const hasData = useDataStore((s) => s.transactions.length > 0);
@@ -265,7 +267,6 @@ function App() {
       ["usePlannedDeletionsStore", usePlannedDeletionsStore],
       ["usePlanActionsStore", usePlanActionsStore],
       ["useDashboardLayoutStore", useDashboardLayoutStore],
-      ["useFilterMemoryStore", useFilterMemoryStore],
       ["useCategoryRulesStore", useCategoryRulesStore],
       ["useCloudSettingsStore", useCloudSettingsStore],
       ["useSplitGroupsStore", useSplitGroupsStore],
@@ -279,11 +280,15 @@ function App() {
       ["useBenchmarksStore", useBenchmarksStore],
       ["useGoalsStore", useGoalsStore],
       ["useCounterpartyNotesStore", useCounterpartyNotesStore],
-      ["useSavedViewsStore", useSavedViewsStore],
       ["useFireStore", useFireStore],
       ["useWhatIfStore", useWhatIfStore],
     ] as const;
     for (const [name, store] of stores) void hydrateSafely(name, () => store.getState().hydrate());
+    // Снимок ручных отборов читаем первым. Если выбран пресет, при запуске
+    // применяем его сохранённую версию до отрисовки страницы.
+    filtersStartup.current ??= hydrateSafely("useFilterMemoryStore", () => useFilterMemoryStore.getState().hydrate())
+      .then(() => hydrateSafely("useSavedViewsStore", () => useSavedViewsStore.getState().hydrate()));
+    void filtersStartup.current.then(() => setFiltersReady(true));
     void hydrateSafely("useDataStore", hydrate).then((ok) => {
       if (!ok) setStartupFailed(true);
     });
@@ -339,6 +344,8 @@ function App() {
     if (!reportPeriodLoaded || !displayLoaded) return;
     const prev = reconciledStartDay.current;
     reconciledStartDay.current = monthStartDay;
+    const active = activeViewWithPeriod(useSavedViewsStore.getState());
+    if (active && periodSignature(active) === periodSignature(useFiltersStore.getState())) return;
     if (prev === null) resetToCurrentPeriod(monthStartDay);
     else followStartDay(prev, monthStartDay);
   }, [reportPeriodLoaded, displayLoaded, monthStartDay, resetToCurrentPeriod, followStartDay]);
@@ -547,7 +554,7 @@ function App() {
 
   // Ждём и «Скрыть суммы»: иначе после перезагрузки цифры мелькнули бы до
   // того, как режим прочитан.
-  if (!loaded || !privacyLoaded) {
+  if (!loaded || !privacyLoaded || !filtersReady) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center gap-3 text-muted">
         {startupFailed ? (

@@ -8,7 +8,8 @@ vi.mock("../lib/db", () => ({
   },
 }));
 
-import { useImportBatchesStore, fileFingerprint } from "./useImportBatchesStore";
+import { useImportBatchesStore } from "./useImportBatchesStore";
+import { fileFingerprint } from "../lib/importXlsxCheck";
 
 const store = () => useImportBatchesStore.getState();
 

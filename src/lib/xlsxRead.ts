@@ -17,6 +17,7 @@
  *   • объединённые ячейки, картинки, стили — импорту безразличны.
  */
 
+import { strFromU8, unzipSync } from "fflate";
 import { sheetPathByName } from "./xlsxCharts";
 
 /** Значение ячейки: либо текст, либо число. Пустых ячеек в файле нет вовсе. */
@@ -58,18 +59,13 @@ export async function readXlsxSheet(
   if (!looksLikeZip(buf)) {
     throw new Error("Это не файл .xlsx. Пересохраните таблицу в формате Excel (.xlsx).");
   }
-  const { unzipSync, strFromU8 } = await import("fflate");
   let files: Record<string, string>;
   try {
-    const raw = unzipSync(new Uint8Array(buf));
-    files = {};
-    for (const [name, bytes] of Object.entries(raw)) {
-      // Читаем только XML книги: картинки и шрифты внутри архива нам не нужны,
-      // а декодировать их как текст — впустую тратить память на больших файлах.
-      if (name.endsWith(".xml") || name.endsWith(".rels")) {
-        files[name] = strFromU8(bytes);
-      }
-    }
+    // Картинки и шрифты не нужны для импорта, поэтому даже не распаковываем их.
+    const raw = unzipSync(new Uint8Array(buf), {
+      filter: ({ name }) => name.endsWith(".xml") || name.endsWith(".rels"),
+    });
+    files = Object.fromEntries(Object.entries(raw).map(([name, bytes]) => [name, strFromU8(bytes)]));
   } catch {
     throw new Error("Файл повреждён и не открывается. Сохраните таблицу заново в формате .xlsx и загрузите её.");
   }

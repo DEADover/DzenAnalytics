@@ -90,7 +90,8 @@ const TREND_ORDER: Record<TrendGroup, number> = { rising: 0, floating: 1, fallin
 export function TrendsPage() {
   // Без движений по счетам вне баланса, пока они не считаются, — как во всех
   // итогах сервиса (Настройки → Расчёты → «Счета вне баланса»).
-  const transactions = useInBalanceTransactions();
+  const transactions = useInBalanceTransactions(true);
+  const hasData = useDataStore((s) => s.transactions.length > 0);
   const base = useDataStore((s) => s.rates.base);
   const categoryMeta = useCategoryMetaStore((s) => s.meta);
   const metaLoaded = useCategoryMetaStore((s) => s.loaded);
@@ -232,7 +233,7 @@ export function TrendsPage() {
     showDrill(`Все по ${name}`, txs, "День недели");
   }
 
-  if (transactions.length === 0) return <EmptyState />;
+  if (!hasData) return <EmptyState />;
 
   return (
     <div className="space-y-6">

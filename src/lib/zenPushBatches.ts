@@ -1,0 +1,149 @@
+import type { PushPayload } from "./zenmoney";
+
+export const ZEN_PUSH_MAX_BYTES = 250_000;
+export const ZEN_PUSH_MAX_TRANSACTIONS = 100;
+
+const encoder = new TextEncoder();
+// Запас для обеих меток времени, которые pushDiff добавляет к телу запроса.
+const envelopeBytes = JSON.stringify({
+  currentClientTimestamp: Number.MAX_SAFE_INTEGER,
+  serverTimestamp: Number.MAX_SAFE_INTEGER,
+}).length;
+
+export interface ZenPushBatch {
+  payload: PushPayload;
+  /** Идентификаторы правил и отдельных дат, изменения которых идут с порцией. */
+  planChangeIds: string[];
+}
+
+interface Dependencies {
+  /** Пересозданная операция и удаление старого ID должны уехать вместе. */
+  recreatedFrom: ReadonlyMap<string, string>;
+  planByMarker: ReadonlyMap<string, string>;
+  /** Только изменения дат при смене расписания. Обычные удаления идут последними. */
+  rescheduledMarkers: ReadonlySet<string>;
+  /** Операции, которым ставим связь с уже существующей датой. */
+  linkedTransactions: ReadonlyMap<string, string>;
+}
+
+type Section = keyof PushPayload;
+type Entry = NonNullable<PushPayload[Section]>[number];
+
+/** Справочники предшествуют операциям, которые на них ссылаются. */
+const DICTIONARIES = ["account", "tag", "merchant", "budget"] as const;
+
+export function splitZenPush(payload: PushPayload, deps: Dependencies): ZenPushBatch[] {
+  const planGroups = new Map<string, PushPayload>();
+  const updatedMarkers = new Set((payload.reminderMarker ?? []).map((marker) => marker.id));
+  const updatedRules = new Set((payload.reminder ?? []).map((rule) => rule.id));
+  for (const id of deps.rescheduledMarkers) {
+    const planId = deps.planByMarker.get(id);
+    if (planId) updatedRules.add(planId);
+  }
+  const keyForMarker = (markerId: string, planId: string) => updatedRules.has(planId) ? planId : markerId;
+  const getPlan = (id: string) => {
+    let group = planGroups.get(id);
+    if (!group) {
+      group = {};
+      planGroups.set(id, group);
+    }
+    return group;
+  };
+  for (const reminder of payload.reminder ?? []) {
+    (getPlan(reminder.id).reminder ??= []).push(reminder);
+  }
+  for (const marker of payload.reminderMarker ?? []) {
+    (getPlan(keyForMarker(marker.id, marker.reminder)).reminderMarker ??= []).push(marker);
+  }
+
+  const pairedDeletions = new Set<string>();
+  const txDeletions = new Map((payload.deletion ?? [])
+    .filter((e) => e.object === "transaction").map((e) => [e.id, e]));
+  for (const deletion of payload.deletion ?? []) {
+    if (deletion.object !== "reminderMarker" || !deps.rescheduledMarkers.has(deletion.id)) continue;
+    const planId = deps.planByMarker.get(deletion.id);
+    if (!planId) continue;
+    (getPlan(planId).deletion ??= []).push(deletion);
+    pairedDeletions.add(`reminderMarker:${deletion.id}`);
+  }
+
+  const transactions: PushPayload[] = [];
+  for (const tx of payload.transaction ?? []) {
+    const markerId = deps.linkedTransactions.get(tx.id) ?? tx.reminderMarker;
+    const planId = markerId ? deps.planByMarker.get(markerId) : undefined;
+    const key = planId && markerId && (updatedMarkers.has(markerId) || deps.linkedTransactions.has(tx.id))
+      ? keyForMarker(markerId, planId)
+      : undefined;
+    const group = key ? getPlan(key) : {};
+    (group.transaction ??= []).push(tx);
+    const oldId = deps.recreatedFrom.get(tx.id);
+    const deletion = oldId ? txDeletions.get(oldId) : undefined;
+    if (deletion) {
+      (group.deletion ??= []).push(deletion);
+      pairedDeletions.add(`transaction:${deletion.id}`);
+    }
+    if (!key) transactions.push(group);
+  }
+
+  // Пока всё помещается, сохраняем прежний общий запрос, включая порядок
+  // операций и совместную отправку с их справочниками.
+  const sectionsWithItems = Object.entries(payload).filter(([key, rows]) => key === "transaction" || rows.length > 0);
+  const original = Object.fromEntries(sectionsWithItems) as PushPayload;
+  const entries = sectionsWithItems.reduce((sum, [, rows]) => sum + rows.length, 0);
+  if (
+    entries <= ZEN_PUSH_MAX_TRANSACTIONS &&
+    envelopeBytes + encoder.encode(JSON.stringify(original)).length - 1 <= ZEN_PUSH_MAX_BYTES
+  ) {
+    return [{ payload: original, planChangeIds: [...planGroups.keys()] }];
+  }
+
+  const batches: ZenPushBatch[] = [];
+  let sections = new Map<Section, Entry[]>();
+  let planChangeIds: string[] = [];
+  let bytes = envelopeBytes;
+  let count = 0;
+  const flush = () => {
+    if (sections.size === 0) return;
+    batches.push({ payload: Object.fromEntries(sections) as PushPayload, planChangeIds });
+    sections = new Map();
+    planChangeIds = [];
+    bytes = envelopeBytes;
+    count = 0;
+  };
+  const append = (group: PushPayload, planChangeId?: string) => {
+    const parts = (Object.entries(group) as [Section, Entry[]][]).map(([key, items]) => ({
+      key, items, itemBytes: encoder.encode(JSON.stringify(items)).length - 2,
+    }));
+    // У правила и его дат одна единица отправки. Лимит в 100 в любом случае
+    // ограничивает число операций, даже когда в порции есть даты и удаления.
+    const added = Math.max(1, group.transaction?.length ?? 0);
+    const extraBytes = () => parts.reduce((sum, { key, itemBytes }) => (
+      sum + itemBytes + (sections.has(key) ? 1 : key.length + 6)
+    ), 0);
+    if (count + added > ZEN_PUSH_MAX_TRANSACTIONS || bytes + extraBytes() > ZEN_PUSH_MAX_BYTES) flush();
+    const nextBytes = bytes + extraBytes();
+    if (added > ZEN_PUSH_MAX_TRANSACTIONS || nextBytes > ZEN_PUSH_MAX_BYTES) {
+      throw new Error("Связанные изменения не помещаются в один запрос (до 100 операций и 250 КБ).");
+    }
+    for (const { key, items } of parts) {
+      const current = sections.get(key);
+      if (current) current.push(...items);
+      else sections.set(key, [...items]);
+    }
+    if (planChangeId) planChangeIds.push(planChangeId);
+    bytes = nextBytes;
+    count += added;
+  };
+
+  for (const kind of DICTIONARIES) {
+    for (const item of payload[kind] ?? []) append({ [kind]: [item] });
+  }
+  flush();
+  for (const [id, group] of planGroups) append(group, id);
+  for (const group of transactions) append(group);
+  for (const deletion of payload.deletion ?? []) {
+    if (!pairedDeletions.has(`${deletion.object}:${deletion.id}`)) append({ deletion: [deletion] });
+  }
+  flush();
+  return batches;
+}

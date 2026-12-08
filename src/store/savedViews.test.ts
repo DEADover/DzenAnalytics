@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   whatSignature,
   periodSignature,
@@ -9,6 +9,8 @@ import {
 } from "./useSavedViewsStore";
 import { useFiltersStore, type DatePreset } from "./useFiltersStore";
 import { snapshotFilters } from "./filterSnapshot";
+
+vi.mock("../lib/db", () => ({ saveJSON: vi.fn().mockResolvedValue(undefined) }));
 
 const view = (v: Partial<SavedView>): SavedView => ({
   id: "v1",

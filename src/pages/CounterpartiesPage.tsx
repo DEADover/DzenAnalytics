@@ -125,7 +125,8 @@ function monthTick(ym: string): string {
 
 export function CounterpartiesPage() {
   // Без счетов вне баланса, пока они не считаются, — как во всех итогах.
-  const transactions = useInBalanceTransactions();
+  const transactions = useInBalanceTransactions(true);
+  const hasData = useDataStore((s) => s.transactions.length > 0);
   const base = useDataStore((s) => s.rates.base);
   const filters = useFiltersStore();
   const monthStartDay = useReportPeriodStore((s) => s.monthStartDay);
@@ -206,7 +207,7 @@ export function CounterpartiesPage() {
     });
   }
 
-  if (transactions.length === 0) return <EmptyState />;
+  if (!hasData) return <EmptyState />;
 
   const total = rows.reduce((s, r) => s + r.total, 0);
   const visits = rows.reduce((s, r) => s + r.visits, 0);

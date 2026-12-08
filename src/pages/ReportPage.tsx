@@ -51,7 +51,8 @@ const SCALES: ReportScale[] = ["month", "quarter", "year", "total"];
  * такую сводку приходилось собирать руками в Гугл-таблице.
  */
 export function ReportPage() {
-  const all = useAnalyticsTransactions();
+  const all = useAnalyticsTransactions(true);
+  const hasData = useDataStore((s) => s.transactions.length > 0);
   const base = useDataStore((s) => s.rates.base);
   const filters = useFiltersStore();
   const monthStartDay = useReportPeriodStore((s) => s.monthStartDay);
@@ -358,7 +359,7 @@ export function ReportPage() {
     </>
   );
 
-  if (all.length === 0) return <EmptyState />;
+  if (!hasData) return <EmptyState />;
 
   return (
     <div className="space-y-6">

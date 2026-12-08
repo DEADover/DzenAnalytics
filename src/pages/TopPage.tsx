@@ -48,7 +48,8 @@ const TX_COL = { date: "9rem", category: "15rem", payee: "15rem", amount: "11rem
 export function TopPage() {
   // Без движений по счетам вне баланса, пока они не считаются, — как во всех
   // итогах сервиса (Настройки → Расчёты → «Счета вне баланса»).
-  const transactions = useInBalanceTransactions();
+  const transactions = useInBalanceTransactions(true);
+  const hasData = useDataStore((s) => s.transactions.length > 0);
   const base = useDataStore((s) => s.rates.base);
   const filters = useFiltersStore();
   const monthStartDay = useReportPeriodStore((s) => s.monthStartDay);
@@ -96,7 +97,7 @@ export function TopPage() {
     showDrill(counterpartyOf(tx) || tx.categoryFull, [tx], "Одиночная операция");
   }
 
-  if (transactions.length === 0) return <EmptyState />;
+  if (!hasData) return <EmptyState />;
 
   const shownCats = cats.filter((c) => (kind === "expense" ? c.expense : c.income) > 0);
   const total =

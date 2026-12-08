@@ -3,7 +3,7 @@
  * «Расчётах» выключен, их операции не входят ни в какие итоги. Раньше
  * «Категории» считали их, а главная и «Сравнение» — нет.
  */
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { test, expect, connectZen, readMeta } from "./harness";
 import type { ZenTransaction } from "../src/lib/zenmoney";
 
@@ -71,6 +71,31 @@ test("операции счёта вне баланса — везде один�
 
 const accountFilter = (page: Page) => page.getByRole("button", { name: /^Счета: / });
 
+test("можно добавить внебалансовый счёт, даже если без него аналитика пуста", async ({ page, zen }) => {
+  zen.patchFull = (diff) => {
+    const card = diff.account[0];
+    const sample = diff.transaction.find((t) => t.outcome > 0 && t.income === 0)!;
+    return {
+      ...diff,
+      account: [{ ...card, id: BROKER, title: "Брокерский счёт", inBalance: false }],
+      tag: [{ ...diff.tag[0], id: "tag-fee", title: FEE, parent: null }],
+      transaction: [{
+        ...sample, date: "2026-10-10", tag: ["tag-fee"], outcomeAccount: BROKER, incomeAccount: BROKER,
+      }],
+    };
+  };
+  await connectZen(page, "/categories");
+  const picker = accountFilter(page);
+  await expect(picker).toHaveText("Счета: В балансе (0)");
+  await expect(page.getByText(FEE, { exact: true })).toHaveCount(0);
+  await picker.click();
+  const broker = page.getByRole("checkbox", { name: "Брокерский счёт", exact: true });
+  await expect(broker).not.toBeChecked();
+  await broker.check();
+  await page.keyboard.press("Escape");
+  await expect(page.getByText(FEE, { exact: true }).first()).toBeVisible();
+});
+
 async function setQuickInclude(page: Page, include: boolean) {
   await page.getByRole("button", { name: "Быстрые настройки", exact: true }).click();
   const toggle = page.getByRole("switch", { name: /^Счета вне баланса/ });
@@ -113,25 +138,32 @@ test("подпись глобального фильтра счетов поме
   }
 });
 
-test("глобальный фильтр счетов учитывает режим и восстанавливает сохранённый выбор (#159)", async ({ page, zen }) => {
+test("глобальный фильтр позволяет выбрать и сохранить любые счета в обоих режимах", async ({ page, zen }) => {
   const brokerTitle = "Брокерский счёт";
   const unusedTitle = "Новая карта";
+  const offBalanceTitles = ["Валютный счёт", "Накопительный счёт", "Резерв", "Совместная карта", "Старая карта", "Счёт для целей"];
+  const offBalanceIds = [BROKER, ...offBalanceTitles.map((_, index) => `acc-off-${index}`)];
   zen.patchFull = (diff) => {
     const [card, sber] = diff.account;
     const sample = diff.transaction.find((t) => t.outcome > 0 && t.income === 0)!;
-    const expense = (id: string, accountId: string, amount: number): ZenTransaction => ({
+    const expense = (id: string, accountId: string, amount: number, payee = "Обычная покупка"): ZenTransaction => ({
       ...sample, id, date: "2026-10-10", outcome: amount, income: 0,
-      incomeAccount: accountId, outcomeAccount: accountId, payee: "Тестовая покупка",
+      incomeAccount: accountId, outcomeAccount: accountId,
+      payee,
     });
     return {
       ...diff,
       account: [
         card, sber, { ...card, id: "acc-unused", title: unusedTitle, balance: 0 },
         { ...card, id: BROKER, title: brokerTitle, type: "checking", inBalance: false },
-        ...["Валютный счёт", "Накопительный счёт", "Резерв", "Совместная карта", "Старая карта", "Счёт для целей"]
+        ...offBalanceTitles
           .map((title, index) => ({ ...card, id: `acc-off-${index}`, title, inBalance: false, archive: title === "Старая карта" })),
       ],
-      transaction: [expense("tx-card", card.id, 1500), expense("tx-sber", sber.id, 200), expense("tx-broker", BROKER, 4100)],
+      transaction: [
+        expense("tx-card", card.id, 1500), expense("tx-sber", sber.id, 200),
+        expense("tx-broker", BROKER, 4100, "Покупка у брокера"),
+        expense("tx-foreign", "acc-off-0", 800, "Покупка по валютному счёту"),
+      ],
       reminder: [],
       reminderMarker: [],
     };
@@ -142,12 +174,13 @@ test("глобальный фильтр счетов учитывает режи
   const checkbox = (name: string) => page.getByRole("checkbox", { name, exact: true });
   const everything = (name: string) => page.getByRole("button", { name, exact: true });
   const menu = page.locator('[data-tour="filters"]').getByTitle("Фильтры", { exact: true });
-  const resetAccounts = page.getByRole("button", { name: "Сбросить выбор счетов" });
-  const empty = page.getByText("Под фильтры не попала ни одна операция", { exact: true });
+  const accountMenu = page.locator("[data-popover-surface]").filter({ has: page.getByPlaceholder("Поиск счёта") });
+  const resetAccounts = accountMenu.getByRole("button", { name: "По умолчанию", exact: true });
+  const toggleAllAccounts = accountMenu.getByRole("button", { name: /^(Выбрать все|Снять все)$/ });
   const expense = (amount: string) => page.locator(".stat-num").filter({ hasText: amount }).first();
-  const shot = async (label: string) => {
+  const shot = async (label: string, target: Page | Locator = page) => {
     if (process.env.E2E_SHOTS) {
-      await page.screenshot({ path: `${process.env.E2E_SHOTS}/account-filter-${label}.png`, animations: "disabled" });
+      await target.screenshot({ path: `${process.env.E2E_SHOTS}/account-filter-${label}.png`, animations: "disabled" });
     }
   };
   const save = async (name: string) => {
@@ -162,82 +195,125 @@ test("глобальный фильтр счетов учитывает режи
     await page.locator("[data-popover-surface]").getByRole("button", { name, exact: true }).click();
     await expect(menu).toContainText(name);
   };
+  const allAccounts = "Все счета";
+  const offBalanceOnly = "Только внебалансовые";
 
   await expect(picker).toHaveText("Счета: В балансе (3)");
   await expect(expense("1 700")).toBeVisible();
   await picker.click();
-  await expect(page.getByText("3 счёта", { exact: true })).toBeVisible();
+  await expect(accountMenu.getByText("10 счетов", { exact: true })).toHaveCount(0);
+  await expect(resetAccounts).toBeVisible();
+  await expect(resetAccounts).toBeDisabled();
+  await expect(toggleAllAccounts).toHaveAccessibleName("Выбрать все");
   await expect(checkbox(unusedTitle)).toBeChecked();
-  await expect(checkbox(brokerTitle)).toHaveCount(0);
-  await shot("in-balance");
-  await everything("Снять все").click();
-  await expect(empty).toBeVisible();
-  await everything("Выбрать все").click();
-  await expect(picker).toHaveText("Счета: В балансе (3)");
-  await expect(expense("1 700")).toBeVisible();
-  await page.keyboard.press("Escape");
-
-  await setQuickInclude(page, true);
-  await expect(picker).toHaveText("Счета: Все (10)");
-  await expect(expense("5 800")).toBeVisible();
-  await picker.click();
-  await expect(page.getByText("10 счетов", { exact: true })).toBeVisible();
-  await expect(checkbox(brokerTitle)).toBeChecked();
-  await shot("all");
-  await everything("Снять все").click();
-  await everything("Выбрать все").click();
-  await expect(checkbox(brokerTitle)).toBeChecked();
-  await expect(picker).toHaveText("Счета: Все (10)");
-  await everything("Снять все").click();
-  await checkbox("Т-Банк").check();
+  await expect(checkbox(brokerTitle)).not.toBeChecked();
+  await shot("default-with-menu");
+  await shot("menu-default", accountMenu);
   await checkbox(brokerTitle).check();
-  await page.keyboard.press("Escape");
-  await save("Карта и брокер");
-  await expect(expense("5 600")).toBeVisible();
+  await expect(picker).toHaveText("Счета: 4 из 10");
+  await expect(expense("5 800")).toBeVisible();
+  await expect(resetAccounts).toBeEnabled();
+  await expect(toggleAllAccounts).toHaveAccessibleName("Выбрать все");
+  const actions = resetAccounts.or(toggleAllAccounts);
+  const textTops = await actions.evaluateAll((buttons) => buttons.flatMap((button) => {
+    const text = document.createRange();
+    text.selectNodeContents(button);
+    return Array.from(text.getClientRects(), (rect) => rect.top);
+  }));
+  expect(textTops).toHaveLength(2);
+  expect(new Set(textTops).size).toBe(1);
+  expect(await accountMenu.evaluate((menu) => menu.scrollWidth - menu.clientWidth)).toBe(0);
+  await shot("added-off-balance");
 
-  await setQuickInclude(page, false);
-  await expect(picker).toHaveText("Счета: 1 из 3");
-  await expect(expense("1 500")).toBeVisible();
-  await apply("Карта и брокер");
-  await expect(picker).toHaveText("Счета: 1 из 3");
-  await expect(menu.getByTitle("Есть несохранённые изменения в этом фильтре")).toHaveCount(0);
-  await expect.poll(() => readMeta(page, "savedViews")).toEqual(expect.arrayContaining([
-    expect.objectContaining({ name: "Карта и брокер", accounts: expect.arrayContaining(["acc-tbank", BROKER]) }),
-  ]));
+  await toggleAllAccounts.click();
+  await expect(picker).toHaveText("Счета: Все (10)");
+  await expect(toggleAllAccounts).toHaveAccessibleName("Снять все");
+  await shot("menu-all", accountMenu);
+  await page.keyboard.press("Escape");
+  await save(allAccounts);
+  await picker.click();
+  await toggleAllAccounts.click();
+  await expect(toggleAllAccounts).toHaveAccessibleName("Выбрать все");
+  await expect(resetAccounts).toBeEnabled();
+  await expect(page.getByText("Под фильтры не попала ни одна операция", { exact: true })).toBeVisible();
+  await accountMenu.getByRole("button", { name: "Выбрать все: Вне баланса", exact: true }).click();
+  await accountMenu.getByRole("button", { name: "Выбрать все: Архивные", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await save(offBalanceOnly);
+  await expect(picker).toHaveText("Счета: 7 из 10");
+  await expect(expense("4 900")).toBeVisible();
+  await shot("off-balance-preset");
+  const savedAccountSets = async () => {
+    const views = await readMeta<{ name: string; accounts: string[] }[]>(page, "savedViews");
+    return views?.map(({ name, accounts }) => ({ name, accounts: [...accounts].sort() }));
+  };
+  const expectedSets = [
+    { name: allAccounts, accounts: ["acc-tbank", "acc-sber", "acc-unused", ...offBalanceIds].sort() },
+    { name: offBalanceOnly, accounts: [...offBalanceIds].sort() },
+  ];
+  await expect.poll(savedAccountSets).toEqual(expectedSets);
+
+  for (const preset of [
+    { name: allAccounts, summary: "Все (10)", checked: 10, total: "6 600", screenshot: "reloaded-all" },
+    { name: offBalanceOnly, summary: "7 из 10", checked: 7, total: "4 900", screenshot: "reloaded-off-balance" },
+  ]) {
+    const expectSelection = async () => {
+      await expect(menu).toHaveText(preset.name);
+      await expect(menu.getByTitle("Есть несохранённые изменения в этом фильтре")).toHaveCount(0);
+      await expect(picker).toHaveText(`Счета: ${preset.summary}`);
+      await expect(expense(preset.total)).toBeVisible();
+      await picker.click();
+      await expect(resetAccounts).toBeEnabled();
+      await expect(accountMenu.getByRole("checkbox", { checked: true })).toHaveCount(preset.checked);
+      await expect(checkbox(brokerTitle)).toBeChecked();
+      await expect(checkbox(unusedTitle)).toBeChecked({ checked: preset.name === allAccounts });
+      await page.keyboard.press("Escape");
+    };
+    await apply(preset.name);
+    for (const include of [true, false]) {
+      await setQuickInclude(page, include);
+      await expectSelection();
+      await page.reload();
+      await expectSelection();
+    }
+    await shot(preset.screenshot);
+  }
+  expect(await savedAccountSets()).toEqual(expectedSets);
+
+  await page.goto("/transactions?month=2026-10");
+  const operations = page.locator(".op-row");
+  await apply(allAccounts);
+  await expect(operations).toHaveCount(4);
+  await apply(offBalanceOnly);
+  await expect(operations).toHaveCount(2);
+  await expect(operations.filter({ hasText: "Покупка у брокера" })).toBeVisible();
+  await expect(operations.filter({ hasText: "Покупка по валютному счёту" })).toBeVisible();
+  await picker.click();
+  await resetAccounts.click();
+  await expect(picker).toHaveText("Счета: В балансе (3)");
+  await expect(resetAccounts).toBeDisabled();
+  await expect(toggleAllAccounts).toHaveAccessibleName("Выбрать все");
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".op-row")).toHaveCount(2);
+  await expect(page.locator(".op-row").filter({ hasText: "Покупка у брокера" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Сбросить все фильтры" }).click();
+  await page.reload();
+  await expect(menu).toHaveText("Без фильтрации");
+  await expect(picker).toHaveText("Счета: В балансе (3)");
+  await expect(operations).toHaveCount(2);
 
   await go(page, "/settings?tab=processing");
   const fullSetting = page.getByRole("switch", { name: "Учитывать счета вне баланса" });
   await fullSetting.click();
   await expect(fullSetting).toBeChecked();
   await go(page, "/digest?month=2026-10");
-  await apply("Карта и брокер");
-  await expect(picker).toHaveText("Счета: 2 из 10");
-  await expect(expense("5 600")).toBeVisible();
+  await apply(allAccounts);
+  await expect(expense("6 600")).toBeVisible();
   await picker.click();
-  await checkbox("Т-Банк").uncheck();
-  await page.keyboard.press("Escape");
-  await save("Брокер отдельно");
-  await expect(expense("4 100")).toBeVisible();
-
-  await setQuickInclude(page, false);
-  await expect(picker).toHaveText("Счета: Недоступны");
-  await expect(picker).toHaveAccessibleDescription(/Выбранные счета вне баланса/);
-  await expect(empty).toBeVisible();
-  await expect(resetAccounts).toBeVisible();
-  await shot("unavailable");
-  await go(page, "/transactions");
-  await expect(picker).toHaveText("Счета: Недоступны");
-  await expect(page.locator(".op-row")).toHaveCount(0);
-  await go(page, "/digest?month=2026-10");
   await resetAccounts.click();
-  await expect(picker).toBeFocused();
-  await expect(picker).toHaveText("Счета: В балансе (3)");
-  await expect(expense("1 700")).toBeVisible();
-  await apply("Брокер отдельно");
-  await expect(empty).toBeVisible();
-  await setQuickInclude(page, true);
-  await expect(picker).toHaveText("Счета: 1 из 10");
-  await expect(expense("4 100")).toBeVisible();
+  await expect(picker).toHaveText("Счета: Все (10)");
+  await expect(resetAccounts).toBeDisabled();
+  await expect(toggleAllAccounts).toHaveAccessibleName("Снять все");
 });
 
 test("счета из CSV остаются доступны в обоих режимах (#159)", async ({ page }) => {

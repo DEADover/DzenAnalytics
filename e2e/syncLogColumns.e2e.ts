@@ -4,6 +4,57 @@
  */
 import { test, expect, connectZen } from "./harness";
 
+test("журнал раскрывается под своим заголовком на всю ширину", async ({ page }) => {
+  await connectZen(page, "/settings?tab=source");
+  const debug = page.getByRole("region", { name: "Отладка" });
+  const journal = debug.getByRole("button", { name: /^Журнал синхронизаций/ });
+  await expect(journal.locator("xpath=following-sibling::*[1]")).toHaveClass("collapse-box");
+  const toggle = () => journal.evaluate(async (button: HTMLButtonElement) => {
+    const section = button.closest("section")!;
+    const summary = section.querySelector(".data-section-summary")!;
+    const diagnostics = section.querySelector("#sync-diagnostics")!;
+    const body = button.nextElementSibling!;
+    const read = () => {
+      const top = section.getBoundingClientRect().top;
+      return {
+        height: body.getBoundingClientRect().height,
+        summary: summary.getBoundingClientRect().height,
+        diagnostics: diagnostics.getBoundingClientRect().top - top,
+        gap: body.getBoundingClientRect().top - button.getBoundingClientRect().bottom,
+      };
+    };
+    const frames = [read()];
+    button.click();
+    const start = performance.now();
+    do {
+      await new Promise(requestAnimationFrame);
+      frames.push(read());
+    } while (performance.now() - start < 420);
+    const before = frames[0].height;
+    const after = frames.at(-1)!.height;
+    const lo = Math.min(before, after);
+    const hi = Math.max(before, after);
+    return {
+      before, after,
+      intermediate: frames.some(({ height }) => height > lo && height < hi),
+      stable: frames.every(({ summary, diagnostics, gap }) =>
+        summary === frames[0].summary && diagnostics === frames[0].diagnostics && Math.abs(gap) <= 1
+      ),
+      sameWidth: Math.abs(body.getBoundingClientRect().width - section.clientWidth) <= 1,
+    };
+  });
+
+  const opening = await toggle();
+  expect(opening).toMatchObject({ before: 0, intermediate: true, stable: true, sameWidth: true });
+  expect(opening.after).toBeGreaterThan(0);
+  if (process.env.E2E_SHOTS) {
+    await debug.screenshot({ animations: "disabled", path: `${process.env.E2E_SHOTS}/sync-log-disclosure.png` });
+  }
+  expect(await toggle()).toEqual({ ...opening, before: opening.after, after: 0 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect(await toggle()).toEqual({ ...opening, intermediate: false });
+});
+
 test("журнал: тип и результат — разными столбцами, в одну строку", async ({ page }) => {
   await connectZen(page, "/settings");
   const debug = page.getByRole("region", { name: "Отладка" });

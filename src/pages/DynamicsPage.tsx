@@ -15,7 +15,7 @@ import { ChartContainer } from "../components/ChartContainer";
 import { Activity, BarChart3, LineChart as LineChartIcon } from "lucide-react";
 import { useDataStore } from "../store/useDataStore";
 import { applyFilters, FILTER_NONE } from "../store/useFiltersStore";
-import { useFiltersWithAvailableAccounts } from "../hooks/useFiltersWithAvailableAccounts";
+import { useRegisterFilters } from "../hooks/useRegisterFilters";
 import { useReportPeriodStore } from "../store/useReportPeriodStore";
 import { useDrillStore } from "../store/useDrillStore";
 import { useAnalyticsTransactions } from "../hooks/useAnalyticsTransactions";
@@ -75,9 +75,10 @@ const NO_PAYEE = "— без получателя —";
  * получателя добавляем своим пикером — в общей панели его нет.
  */
 export function DynamicsPage() {
-  const all = useAnalyticsTransactions();
+  const all = useAnalyticsTransactions(true);
+  const hasData = useDataStore((s) => s.transactions.length > 0);
   const base = useDataStore((s) => s.rates.base);
-  const filters = useFiltersWithAvailableAccounts();
+  const filters = useRegisterFilters();
   const monthStartDay = useReportPeriodStore((s) => s.monthStartDay);
   const drill = useDrillStore((s) => s.show);
 
@@ -225,7 +226,7 @@ export function DynamicsPage() {
     drill(point?.label ?? key, relevant, METRIC_LABELS[metric]);
   }
 
-  if (all.length === 0) return <EmptyState />;
+  if (!hasData) return <EmptyState />;
 
   const color = METRIC_COLOR[metric];
   const hasNegative = series.points.some((p) => p.value < 0);

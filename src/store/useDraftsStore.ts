@@ -18,6 +18,7 @@
 import { create } from "zustand";
 import * as db from "../lib/db";
 import { serialQueue } from "../lib/serialQueue";
+import { sameEntry } from "../lib/pushQueue";
 import type { ZenTransaction } from "../lib/zenmoney";
 
 const KEY = "pendingTransactions";
@@ -34,8 +35,8 @@ interface DraftsState {
   resend: ReadonlySet<string>;
   loaded: boolean;
   hydrate: () => Promise<void>;
-  /** Пометить черновики для повторной отправки (см. `resend`). */
-  markResend: (ids: string[]) => Promise<void>;
+  /** Снять подтверждённые версии. Правки, внесённые по ходу отправки, остаются. */
+  settleSent: (ids: string[], sent: Readonly<Record<string, ZenTransaction>>) => Promise<void>;
   /** Insert a new draft (id is the transaction's own UUID). */
   add: (tx: ZenTransaction) => Promise<void>;
   /**
@@ -80,12 +81,27 @@ export const useDraftsStore = create<DraftsState>((set, get) => {
     set({ drafts: data, resend: new Set(marks.filter((id) => id in data)), loaded: true });
   }),
 
-  markResend: (ids) => queue(async () => {
-    const fresh = ids.filter((id) => id in get().drafts && !get().resend.has(id));
-    if (fresh.length === 0) return;
-    const next = new Set([...get().resend, ...fresh]);
-    await db.saveJSON(RESEND_KEY, [...next]);
-    set({ resend: next });
+  settleSent: (ids, sent) => queue(async () => {
+    const { drafts, resend } = get();
+    const confirmed = ids.filter((id) => id in drafts);
+    if (confirmed.length === 0) return;
+    const nextDrafts = { ...drafts };
+    const nextResend = new Set(resend);
+    for (const id of confirmed) {
+      if (sameEntry(drafts[id], sent[id])) {
+        delete nextDrafts[id];
+        nextResend.delete(id);
+      } else {
+        nextResend.add(id);
+      }
+    }
+    // Сначала пометки для изменившихся черновиков. Даже если запись очереди
+    // оборвётся, новая версия не потеряется при следующей загрузке кэша.
+    if (nextResend.size !== resend.size || [...nextResend].some((id) => !resend.has(id))) {
+      await db.saveJSON(RESEND_KEY, [...nextResend]);
+    }
+    await db.saveJSON(KEY, nextDrafts);
+    set({ drafts: nextDrafts, resend: nextResend });
   }),
 
   add: (tx) => queue(async () => {

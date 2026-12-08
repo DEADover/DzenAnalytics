@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { isWindowPreset, useFiltersStore, type DatePreset } from "../store/useFiltersStore";
 import { useReportPeriodStore } from "../store/useReportPeriodStore";
+import { activeViewWithPeriod, useSavedViewsStore } from "../store/useSavedViewsStore";
 import { currentPeriod, shiftPeriod } from "../lib/period";
 
 /**
@@ -54,29 +55,30 @@ export function useLocalPeriod(
   const gTo = useFiltersStore((s) => s.to);
   const gMonthYM = useFiltersStore((s) => s.monthYM);
   const gRevision = useFiltersStore((s) => s.periodRevision);
+  const activePeriod = useSavedViewsStore(activeViewWithPeriod);
 
-  // Adopt an explicit date RANGE that's already active on mount (a saved filter
-  // «от/до» applied on another page), but not the plain default month — the
-  // page should still open on its own wide span.
+  // На старте берём уже применённый период пресета или произвольный диапазон.
+  // В остальных случаях страница открывается на своём широком периоде.
   const pinned = initialMonthYM || null;
+  const useGlobalOnMount = !pinned && (activePeriod !== undefined || gPreset === "custom");
   const [preset, setPreset] = useState<DatePreset>(
     // Месяц из ссылки — отчётный, как на главной: отрезок должен совпасть с
     // тем, что называют «месяцем» остальные разделы.
-    pinned ? "period" : gPreset === "custom" ? "custom" : defaultPreset
+    pinned ? "period" : useGlobalOnMount ? gPreset : defaultPreset
   );
   const [monthYM, setMonthYM] = useState<string | null>(
     pinned ??
-      (gPreset === "custom"
+      (useGlobalOnMount
         ? gMonthYM
         : currentPeriod(useReportPeriodStore.getState().monthStartDay))
   );
   const [from, setFrom] = useState<string | null>(
-    pinned ? null : gPreset === "custom" ? gFrom : null
+    useGlobalOnMount ? gFrom : null
   );
   const [to, setTo] = useState<string | null>(
-    pinned ? null : gPreset === "custom" ? gTo : null
+    useGlobalOnMount ? gTo : null
   );
-  const [windowShift, setWindowShift] = useState(0);
+  const [windowShift, setWindowShift] = useState(useGlobalOnMount ? gShift : 0);
 
   // Follow the GLOBAL period whenever it actually CHANGES — that's a saved
   // filter being applied (it carries «от»/«до» dates), or the period changed

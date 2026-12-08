@@ -22,7 +22,8 @@ import {
   type SyncFailure,
   type SyncStage,
 } from "../lib/syncDiagnostics";
-import type { ZenDiffResponse, ZenTermUnit, ZenTransaction } from "../lib/zenmoney";
+import type { PushPayload, ZenDeletion, ZenDiffResponse, ZenTermUnit, ZenTransaction } from "../lib/zenmoney";
+import { splitZenPush } from "../lib/zenPushBatches";
 import { mapZenmoneyDiff } from "../lib/zenmoneyMap";
 import {
   loadZenCache,
@@ -762,6 +763,8 @@ export interface PushResult {
   pushed: number;
   /** How many newly-created operations (drafts) were sent. */
   created: number;
+  /** Черновики, отправку которых подтвердила предварительная синхронизация. */
+  alreadySent: number;
   /** Edits that couldn't be pushed (with reasons). They stay in the local overlay. */
   skipped: PushBuildResult["skipped"];
   /** ISO timestamp of the snapshot we took right before sending — for audit. */
@@ -1385,6 +1388,8 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
     set({ pushStatus: "syncing", pushError: null });
     const pushStartedAt = Date.now();
     let stage: SyncStage = "push-prepare";
+    const confirmedTxs = new Set<string>();
+    let alreadySent = 0;
     try {
       // 1) Phase 0 safety net — snapshot what's in cloud right before
       //    we touch anything. Frequency depends on `snapshotPolicy`:
@@ -1550,8 +1555,17 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         useDraftsStore.getState().resend
       );
       const draftTxs = draftPush.ready;
-      // Draft "skips" don't keep a row in limbo: an "already in cloud" draft
-      // is stale (the cleanup below drops it); other reasons go to the log.
+      const settleDrafts = async (ids: string[]) => {
+        const draftIds = ids.filter((id) => id in draftsSent);
+        if (draftIds.length === 0) return;
+        await useImportBatchesStore.getState().markPushedByDrafts(draftIds, new Date().toISOString());
+        await useDraftsStore.getState().settleSent(draftIds, draftsSent);
+      };
+      // При потере ответа свежая синхронизация может уже принести операцию.
+      // Помеченные на повтор черновики содержат более новую локальную версию.
+      const liveTxIds = new Set(cache.transactions.filter((t) => !t.deleted).map((t) => String(t.id)));
+      alreadySent = draftPush.alreadySentIds.length;
+      await settleDrafts(draftPush.alreadySentIds);
       skipped.push(...draftPush.skipped);
       // Pending category-tag edits (the «обязательная» flag). Built against
       // the fresh cache; no-ops and unresolvable ids are skipped.
@@ -1630,14 +1644,13 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       // факт, — иначе в облаке был бы миг, когда плана нет, а факта ещё нет.
       const planStamp = Math.floor(Date.now() / 1000);
       const accInstrument = new Map(cache.accounts.map((a) => [a.id, a.instrument]));
+      const planActions = await loadPlanActions();
       const planPush = buildPlanPush(
-        Object.values(await loadPlanActions()),
+        Object.values(planActions),
         cache.reminderMarkers ?? [],
         cache.reminders ?? [],
         {
-          liveTxIds: new Set(
-            cache.transactions.filter((t) => !t.deleted).map((t) => String(t.id))
-          ),
+          liveTxIds,
           readyDraftIds: new Set(draftTxs.map((t) => String(t.id))),
           pendingDraftIds: new Set(Object.keys(await loadDrafts())),
           instrumentOf: (id) => accInstrument.get(id),
@@ -1725,7 +1738,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         );
         if (accDone.length > 0) await useAccountEditsStore.getState().clearMany(accDone);
       };
-      if (
+      const nothingToSend =
         toPush.length === 0 &&
         recreates.length === 0 &&
         deletions.length === 0 &&
@@ -1743,9 +1756,9 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         planPush.reminders.length === 0 &&
         planPush.deletions.length === 0 &&
         linkTxs.length === 0 &&
-        budgetPush.budgets.length === 0
-      ) {
-        const result: PushResult = { pushed: 0, created: 0, skipped, snapshotId };
+        budgetPush.budgets.length === 0;
+      if (nothingToSend && alreadySent === 0) {
+        const result: PushResult = { pushed: 0, created: 0, alreadySent, skipped, snapshotId };
         set({
           pushStatus: "ok",
           pushError: null,
@@ -1788,28 +1801,8 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         return result;
       }
 
-      // 3) Send to /v8/diff/. Server applies last-write-wins by `changed`,
-      //    returns the saved entities (with possibly bumped `changed`) and
-      //    its current `serverTimestamp`. Deletions ride along in the same
-      //    request body.
-      stage = "push-send";
-      const response = await sendPush(
-        token,
-        // Метка того кэша, в который вольётся ответ, — а не стора: разойдись
-        // они, изменения между двумя метками в кэш бы не попали.
-        cache.serverTimestamp,
-        [],
-        [
-          ...deletions,
-          ...merchantDeletions,
-          ...cpMerge.deletions,
-          ...tagDel.deletions,
-          ...plannedDel,
-          ...planPush.deletions,
-        ],
-        // Одна операция — одна запись: версии из разных очередей складываются,
-        // спорное поле решает правка человека (см. `unifyPushTransactions`).
-        unifyPushTransactions({
+      const payload: PushPayload = {
+        transaction: unifyPushTransactions({
           cache,
           edits: toPush.map((i) => i.zen),
           repoints: [...cpMerge.transactions, ...tagDel.transactions, ...linkTxs],
@@ -1820,41 +1813,13 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
           tagReplacements: tagDel.replacements,
           merchantSurvivors: cpMerge.survivors,
         }),
-        [...tagPush.tags, ...newCatTags],
-        budgetPush.budgets,
-        merchantUpserts,
-        accPush.accounts,
-        planPush.reminders,
-        planPush.markers
-      );
-      stage = "push-apply";
-
-      // 4) Merge server response into local cache so subsequent diffs
-      //    are anchored to the post-push state.
-      //
-      //    IMPORTANT: the Zenmoney `/v8/diff/` response does NOT echo back the
-      //    deletions WE just sent — its `deletion` array only reports rows
-      //    deleted by OTHER clients since our `serverTimestamp`. So without
-      //    folding our own (now server-accepted) deletions into the merge, the
-      //    just-deleted rows stay LIVE in the local cache until the next full
-      //    sync pulls the tombstone. That made a pushed deletion keep showing
-      //    as «Удалено» in the pending-changes list and keep the pending badge
-      //    lit, as if it never synced. The push returned 200 → the server
-      //    accepted these deletions → apply them to the cache now. (Idempotent:
-      //    if the server ever DID echo them, `applyDeletions` dedups by id.)
-      // Ответ несёт и чужие изменения с прошлой синхронизации — смену расписания
-      // плана в том числе, поэтому вливаем с дозапросом дат (#127).
-      const nextCache = await applyDiffWithPlans(
-        cache,
-        {
-        ...response,
-        // Свои даты и правила плана тоже вносим в кэш: закрытая фактом дата
-        // должна уйти из запланированных сразу, а не со следующей
-        // синхронизацией. Ответ сервера идёт следом и главнее.
-        reminderMarker: [...planPush.markers, ...(response.reminderMarker ?? [])],
-        reminder: [...planPush.reminders, ...(response.reminder ?? [])],
+        tag: [...tagPush.tags, ...newCatTags],
+        budget: budgetPush.budgets,
+        merchant: merchantUpserts,
+        account: accPush.accounts,
+        reminder: planPush.reminders,
+        reminderMarker: planPush.markers,
         deletion: [
-          ...(response.deletion ?? []),
           ...deletions,
           ...merchantDeletions,
           ...cpMerge.deletions,
@@ -1862,11 +1827,102 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
           ...plannedDel,
           ...planPush.deletions,
         ],
-        },
-        fetchPlansFrom(token),
-        { rewindOnError: true }
+      };
+      const planByMarker = new Map(
+        [...(cache.reminderMarkers ?? []), ...planPush.markers].map((m) => [m.id, m.reminder])
       );
-      await saveZenCache(nextCache);
+      // Если всё нашлось при сверке, обновляем ленту из кэша без отправки.
+      const batches = nothingToSend ? [] : splitZenPush(payload, {
+        recreatedFrom: new Map(recreates.map((r) => [String(r.tx.id), r.oldId])),
+        planByMarker,
+        rescheduledMarkers: new Set(planPush.deletions.map((d) => d.id)),
+        linkedTransactions: new Map(planPush.links.map((link) => [link.txId, link.markerId])),
+      });
+
+      const sentTags = new Set<string>();
+      const sentAccounts = new Set<string>();
+      const sentMerchants = new Set<string>();
+      const sentDeletions = new Set<string>();
+      const sentPlans = new Set<string>();
+      const editedIds = new Set(toPush.map((row) => row.id));
+      const recreatedIds = new Map(recreates.map((row) => [String(row.tx.id), row.oldId]));
+      let updatedCount = 0;
+      let sentBudgetCount = 0;
+      let nextCache = cache;
+      let sendFailure: { error: unknown } | null = null;
+      const deletionKey = (row: ZenDeletion) => `${row.object}:${row.id}`;
+      const deletionSent = (row: ZenDeletion) => sentDeletions.has(deletionKey(row));
+
+      for (const { payload: batch, planChangeIds } of batches) {
+        stage = "push-send";
+        let response: ZenDiffResponse;
+        try {
+          response = await sendPush(token, nextCache.serverTimestamp, batch);
+        } catch (error) {
+          if (nextCache === cache) throw error;
+          sendFailure = { error };
+          break;
+        }
+
+        stage = "push-apply";
+        // Удаления сервер не возвращает. Свои даты и правила плана тоже
+        // вносим сразу, отдавая приоритет данным из ответа.
+        nextCache = await applyDiffWithPlans(
+          nextCache,
+          {
+            ...response,
+            reminderMarker: [...(batch.reminderMarker ?? []), ...(response.reminderMarker ?? [])],
+            reminder: [...(batch.reminder ?? []), ...(response.reminder ?? [])],
+            deletion: [...(response.deletion ?? []), ...(batch.deletion ?? [])],
+          },
+          fetchPlansFrom(token),
+          { rewindOnError: true }
+        );
+        await saveZenCache(nextCache);
+        set({ serverTimestamp: nextCache.serverTimestamp });
+
+        const returnedIds = new Set(
+          (response.transaction ?? []).filter((row) => !row.deleted).map((row) => String(row.id))
+        );
+        const confirmed: string[] = [];
+        for (const row of batch.transaction ?? []) {
+          const id = String(row.id);
+          if (returnedIds.has(id)) {
+            confirmed.push(id);
+            confirmedTxs.add(id);
+          } else {
+            skipped.push({ id, reason: "Дзен-мани не подтвердил операцию" });
+          }
+        }
+        await settleDrafts(confirmed);
+
+        for (const row of batch.tag ?? []) sentTags.add(String(row.id));
+        for (const row of batch.account ?? []) sentAccounts.add(String(row.id));
+        for (const row of batch.merchant ?? []) sentMerchants.add(String(row.id));
+        for (const row of batch.deletion ?? []) sentDeletions.add(deletionKey(row));
+        for (const id of planChangeIds) sentPlans.add(id);
+        sentBudgetCount += batch.budget?.length ?? 0;
+
+        const editsNow = useEditsStore.getState().edits;
+        const sentEdits = confirmed.filter((id) => editedIds.has(id));
+        const sentRecreates = confirmed.flatMap((id) => {
+          const oldId = recreatedIds.get(id);
+          return oldId && sentDeletions.has(`transaction:${oldId}`) ? [{ id, oldId }] : [];
+        });
+        const removedEdits = unchangedSince(sentEdits, edits, editsNow);
+        // Пересозданная операция теперь живёт под новым ID. Переносим на
+        // него только поля, которые изменили после начала отправки.
+        const carried = sentRecreates.flatMap(({ id, oldId }) => {
+          if (!editsNow[oldId]) return [];
+          const patch = changedFields(edits[oldId], editsNow[oldId]);
+          return Object.keys(patch).length > 0 ? [{ id, patch }] : [];
+        });
+        await useEditsStore.getState().clearMany([...removedEdits, ...sentRecreates.map((r) => r.oldId)]);
+        for (const { id, patch } of carried) await useEditsStore.getState().setEdit(id, patch);
+        updatedCount += sentEdits.length + sentRecreates.length;
+      }
+
+      const createdCount = draftTxs.filter((tx) => confirmedTxs.has(String(tx.id))).length;
 
       // Prune snapshots that are no longer needed:
       //   • the resurrected `oldId`s — re-created under a new id, so the
@@ -1880,7 +1936,9 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
             .filter((t) => !t.deleted)
             .map((t) => String(t.id))
         );
-        const prune = new Set(resurrections.map((r) => r.oldId));
+        const prune = new Set(resurrections
+          .filter((r) => confirmedTxs.has(String(r.tx.id)))
+          .map((r) => r.oldId));
         for (const id of Object.keys(await loadDeletedPayloads())) {
           if (liveInCacheNow.has(id) && !deletedNow.has(id)) prune.add(id);
         }
@@ -1890,75 +1948,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       }
       const mapped = mapZenmoneyDiff(cacheToDiffResponse(nextCache));
 
-      // 5) Clear successfully-pushed edits from the overlay. The edit's
-      //    intent now lives in cloud truth (and in our cache), so
-      //    applying it on top again would be a no-op at best, or worse
-      //    re-introduce a stale value if cloud later changes the field.
-      //
-      //    Снимаем ОДНОЙ операцией, а не циклом по одной правке. Каждый
-      //    `clearEdit` копирует всю карту правок, пишет её в IndexedDB и
-      //    дёргает `set()` — то есть перерисовывает всех подписчиков: счётчик
-      //    в шапке, ленту операций, открытый список изменений. На сотне правок
-      //    (а массовое переименование хэштега делает их пачками) это сотня
-      //    записей и сотня перерисовок — заметная заморозка ровно в момент
-      //    завершения отправки.
-      //
-      //    Побочно чинится лишний пуш: подписка в `App.tsx` перевзводит
-      //    двухсекундный таймер автоотправки, пока карта не опустела. При
-      //    очистке по одной она пустела только на последней итерации, и через
-      //    пару секунд уходил ещё один `pushPendingEdits` — он завершался по
-      //    «нечего отправлять», но успевал сделать полный `fetchDiff`.
-      //
-      //    Time-recreates снимают накладку со СТАРОГО id: её смысл теперь живёт
-      //    в свежесозданной строке с новым id. Оставь мы её — пересоздание
-      //    повторялось бы на каждом пуше, ведь старого id в кэше уже нет.
-      //
-      //    Снимаем только то, что уехало как есть. Запись, которую успели
-      //    поправить за время отправки, остаётся в очереди целиком и уйдёт
-      //    следующим заходом: сборка сравнивает её со свежим кэшем, и уже
-      //    доехавшие поля в запрос не попадут. У пересозданной операции всё,
-      //    что добавили по ходу, переезжает на её новый id.
-      const editsNow = useEditsStore.getState().edits;
-      const pushedIds = [
-        ...unchangedSince(toPush.map((i) => i.id), edits, editsNow),
-        ...recreates.map((r) => r.oldId),
-      ];
-      const carried = recreates.flatMap((r) => {
-        const cur = editsNow[r.oldId];
-        if (!cur) return [];
-        const patch = changedFields(edits[r.oldId], cur);
-        return Object.keys(patch).length > 0 ? [{ id: String(r.tx.id), patch }] : [];
-      });
-      await useEditsStore.getState().clearMany(pushedIds);
-      for (const c of carried) await useEditsStore.getState().setEdit(c.id, c.patch);
       await settleSatisfied();
-
-      // 5b) Drop drafts that now live in the cloud (sent + echoed, or stale
-      //     ones that were already there). The mapper re-creates them from
-      //     the cache, so keeping the draft would double the row.
-      {
-        const liveNow = new Set(
-          nextCache.transactions
-            .filter((t) => !t.deleted)
-            .map((t) => String(t.id))
-        );
-        const draftsNow = await loadDrafts();
-        const liveIds = Object.keys(draftsNow).filter((id) => liveNow.has(id));
-        // Черновик поправили, пока он ехал: в облаке лежит прежняя версия.
-        // Оставляем его и помечаем — следующая отправка обновит ту же операцию.
-        const sentIds = unchangedSince(liveIds, draftsSent, draftsNow);
-        const sentSet = new Set(sentIds);
-        await useDraftsStore.getState().markResend(liveIds.filter((id) => !sentSet.has(id)));
-        if (sentIds.length > 0) {
-          await useDraftsStore.getState().clearMany(sentIds);
-          // Партия импорта, чьи операции уехали, больше не отменяется: в
-          // Дзен-мани они уже есть, а локально удалять нечего. Кнопка отмены
-          // после этого исчезает — иначе она обещала бы невозможное.
-          await useImportBatchesStore
-            .getState()
-            .markPushedByDrafts(sentIds, new Date().toISOString());
-        }
-      }
 
       // 6) Refresh main data store. Same pattern as `sync`, minus
       //    calibration (push doesn't move account balances locally).
@@ -1975,7 +1965,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       // unresolved/no-op ones that remain are overlaid below so the UI keeps
       // showing the intended value until a re-sync resolves them.
       const sentTagIds = unchangedSince(
-        tagPush.tags.map((t) => String(t.id)),
+        tagPush.tags.map((t) => String(t.id)).filter((id) => sentTags.has(id)),
         tagEdits,
         useTagEditsStore.getState().edits
       );
@@ -1984,7 +1974,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       }
       // Правки счетов, доехавшие до облака, больше не нужны в накладке.
       const sentAccountIds = unchangedSince(
-        accPush.accounts.map((a) => String(a.id)),
+        [...sentAccounts],
         accEdits,
         useAccountEditsStore.getState().edits
       );
@@ -1993,7 +1983,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       }
       // Created categories now live in the cloud + our cache — drop the local
       // drafts; they'll come back as normal tags on the next sync.
-      const sentNewCatIds = newCatTags.map((t) => String(t.id));
+      const sentNewCatIds = newCatTags.map((t) => String(t.id)).filter((id) => sentTags.has(id));
       if (sentNewCatIds.length > 0) {
         await useNewCategoriesStore.getState().removeMany(sentNewCatIds);
       }
@@ -2012,31 +2002,36 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
           // Вместе с отправленными вычищаем и те, что отправлять было нечего:
           // иначе такая запись остаётся в очереди навсегда (issue #60).
           renamedIds: [
-            ...cpRename.merchants.map((m) => String(m.id)),
+            ...cpRename.merchants.map((m) => String(m.id)).filter((id) => sentMerchants.has(id)),
             ...cpRename.satisfied,
           ],
-          createdIds: cpNew.map((m) => String(m.id)),
-          deletedIds: merchantDeletions.map((d) => String(d.id)),
-          mergedIds: cpMerge.deletions.map((d) => String(d.id)),
+          createdIds: cpNew.map((m) => String(m.id)).filter((id) => sentMerchants.has(id)),
+          deletedIds: merchantDeletions.filter(deletionSent).map((d) => String(d.id)),
+          mergedIds: cpMerge.deletions.filter(deletionSent).map((d) => String(d.id)),
         });
       }
       // Deleted categories that landed — drop them from the queue.
       if (tagDel.deletions.length > 0) {
         await useTagDeletionsStore
           .getState()
-          .clearPushed(tagDel.deletions.map((d) => String(d.id)));
+          .clearPushed(tagDel.deletions.filter(deletionSent).map((d) => String(d.id)));
       }
       // Удалённые просроченные планы — снимаем с очереди.
-      if (plannedDoneIds.length > 0) {
+      if (plannedDoneIds.length > 0 && plannedDel.every(deletionSent)) {
         await usePlannedDeletionsStore.getState().clearPushed(plannedDoneIds);
       }
-      await usePlanActionsStore.getState().clearPushed(planPush.doneIds);
+      const donePlanIds = sendFailure
+        ? planPush.doneIds.filter((id) => sentPlans.has(id) || sentPlans.has(planByMarker.get(id) ?? id))
+        : planPush.doneIds;
+      await usePlanActionsStore.getState().clearPushed(
+        unchangedSince(donePlanIds, planActions, usePlanActionsStore.getState().actions)
+      );
       // Budget edits: clear everything that was sent OR a no-op (already in
       // cloud); keep only the ones we skipped (tag not in cache) for retry.
       // `doneBudgetIds` was computed up-front so the early-return path clears
       // the same set.
       const doneBudgetNow = unchangedSince(
-        doneBudgetIds,
+        sentBudgetCount === budgetPush.budgets.length ? doneBudgetIds : [],
         budgetEdits,
         useBudgetEditsStore.getState().edits
       );
@@ -2055,27 +2050,34 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
 
       const nowIso = new Date().toISOString();
       await db.saveJSON(TIMESTAMP_KEY, nextCache.serverTimestamp);
+      if (sendFailure) {
+        stage = "push-send";
+        throw sendFailure.error;
+      }
       await db.saveJSON(LAST_PUSH_KEY, nowIso);
       const result: PushResult = {
         // Recreates are edits from the user's POV (they changed the time), so
         // count them as pushed operations, not as brand-new `created` rows.
-        pushed: toPush.length + recreates.length,
-        created: draftTxs.length,
+        pushed: updatedCount,
+        created: createdCount,
+        alreadySent,
         skipped,
         snapshotId,
       };
       set({
-        serverTimestamp: response.serverTimestamp,
+        serverTimestamp: nextCache.serverTimestamp,
         lastPushAt: nowIso,
         pushStatus: "ok",
         pushError: null,
         lastPushResult: result,
       });
       const parts: string[] = [];
-      if (toPush.length > 0)
-        parts.push(`Отправлено: ${formatNum(toPush.length)}`);
-      if (draftTxs.length > 0)
-        parts.push(`Создано: ${formatNum(draftTxs.length)}`);
+      if (result.pushed > 0)
+        parts.push(`Отправлено: ${formatNum(result.pushed)}`);
+      if (createdCount > 0)
+        parts.push(`Создано: ${formatNum(createdCount)}`);
+      if (alreadySent > 0)
+        parts.push(`Уже отправлены: ${formatNum(alreadySent)}`);
       if (deletions.length > 0)
         parts.push(`Удалено: ${formatNum(deletions.length)}`);
       if (resurrections.length > 0)
@@ -2115,7 +2117,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         summary: parts.join(", ") || "Отправка правок",
         details: {
           counts: {
-            accepted: toPush.length,
+            accepted: confirmedTxs.size,
             skipped: skipped.length,
             total: mapped.transactions.length,
           },
@@ -2140,14 +2142,18 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         version: __APP_VERSION__,
       });
       logFailure(failure);
-      const msg = friendlyFailure(failure);
+      const parts: string[] = [];
+      if (confirmedTxs.size > 0) parts.push(`Операций отправлено до сбоя: ${formatNum(confirmedTxs.size)}.`);
+      if (alreadySent > 0) parts.push(`Уже отправлены: ${formatNum(alreadySent)}.`);
+      const progress = parts.join(" ");
+      const msg = [...parts, friendlyFailure(failure)].join(" ");
       set({ pushStatus: "error", pushError: msg, pushFailure: failure });
       void db.saveJSON(PUSH_FAILURE_KEY, failure).catch(() => {});
       void useSyncLogStore.getState().append({
         kind: "push",
         status: "error",
         title: "Отправка правок",
-        summary: "Не удалось отправить правки",
+        summary: progress || "Не удалось отправить правки",
         error: `${msg}\n${failureDetails(failure)}`,
         durationMs: Date.now() - pushStartedAt,
       });

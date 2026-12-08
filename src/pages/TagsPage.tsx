@@ -137,7 +137,8 @@ function recipientRows(
 export function TagsPage() {
   // Без движений по счетам вне баланса, пока они не считаются, — как во всех
   // итогах сервиса (Настройки → Расчёты → «Счета вне баланса»).
-  const transactions = useInBalanceTransactions();
+  const transactions = useInBalanceTransactions(true);
+  const hasData = useDataStore((s) => s.transactions.length > 0);
   const base = useDataStore((s) => s.rates.base);
   const filters = useFiltersStore();
   const monthStartDay = useReportPeriodStore((s) => s.monthStartDay);
@@ -440,7 +441,7 @@ export function TagsPage() {
   const cloudTags = sortValue ? sortRows(tagRows, sortValue, sort.dir) : tagRows;
   const ascending = sort.dir === "asc";
 
-  if (transactions.length === 0) return <EmptyState />;
+  if (!hasData) return <EmptyState />;
 
   // Подпись под заголовком — статичная. Цифры выборки живут рядом с тем, что
   // они описывают: счётчики тегов — в шапке облака, знаменатели процентов — в

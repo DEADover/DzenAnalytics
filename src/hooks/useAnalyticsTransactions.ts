@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { useDataStore } from "../store/useDataStore";
 import { useSlicesStore, activeSlice } from "../store/useSlicesStore";
-import { useLoanAccountKeys, useOffBalanceExcluded } from "./useInBalanceTransactions";
+import { useLoanAccountKeys, useOffBalanceExcludedForFilter } from "./useInBalanceTransactions";
 import { useAccountDirectory } from "./useAccountDirectory";
 import { stripFromAnalytics } from "../lib/aggregations";
 import { memoLast } from "../lib/memoLast";
@@ -47,14 +47,14 @@ const analyticsOf = memoLast(
  * Returns the SAME array reference when nothing is excluded (see
  * `stripFromAnalytics`), so it's safe to drop into a page's `useMemo` deps.
  */
-export function useAnalyticsTransactions(): Transaction[] {
+export function useAnalyticsTransactions(useAccountFilter = false): Transaction[] {
   const transactions = useDataStore((s) => s.transactions);
   const slices = useSlicesStore((s) => s.slices);
   const activeId = useSlicesStore((s) => s.activeId);
   const exclLoaded = useSlicesStore((s) => s.loaded);
   const hydrateExcl = useSlicesStore((s) => s.hydrate);
   const slice = activeSlice({ slices, activeId });
-  const offBalanceKeys = useOffBalanceExcluded();
+  const offBalanceKeys = useOffBalanceExcludedForFilter(useAccountFilter);
   const loanKeys = useLoanAccountKeys();
   const dir = useAccountDirectory();
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { Checkbox } from "./Checkbox";
 import { Popover } from "./Popover";
 import {
@@ -36,8 +36,6 @@ export function FiltersMenu({ period }: { period: PeriodCriteria }) {
   const f = useFiltersStore();
   const views = useSavedViewsStore((s) => s.views);
   const activeId = useSavedViewsStore((s) => s.activeId);
-  const loaded = useSavedViewsStore((s) => s.loaded);
-  const hydrate = useSavedViewsStore((s) => s.hydrate);
   const add = useSavedViewsStore((s) => s.add);
   const update = useSavedViewsStore((s) => s.update);
   const remove = useSavedViewsStore((s) => s.remove);
@@ -52,10 +50,6 @@ export function FiltersMenu({ period }: { period: PeriodCriteria }) {
   const [withPeriod, setWithPeriod] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameVal, setRenameVal] = useState("");
-
-  useEffect(() => {
-    if (!loaded) hydrate();
-  }, [loaded, hydrate]);
 
   // Live snapshot for matching against saved filters.
   const live = {

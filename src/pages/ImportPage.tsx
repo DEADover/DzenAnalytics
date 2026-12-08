@@ -797,17 +797,18 @@ export function ImportPage() {
 
         {(zenToken || hasSyncHistory) && (
           <section aria-labelledby="sync-debug-title" data-tour="sync-debug"
-            className="data-settings-grid !gap-y-0 border-t border-border pt-3 [&_.collapse-box]:grid-cols-1 md:[&_.collapse-box]:col-span-2 md:[&>.data-section-summary]:row-span-2">
+            className="data-settings-grid !gap-y-0 border-t border-border pt-3 [&>.collapse-box]:grid-cols-1 md:[&>.collapse-box]:col-span-2">
             <DataSectionSummary id="sync-debug-title" title="Отладка" icon={Stethoscope}>
               {zenToken ? (
                 <p>{lastPushAt ? `Последняя отправка · ${new Date(lastPushAt).toLocaleString("ru-RU")}` : "Правки ещё не отправлялись"}</p>
               ) : <p>Дзен-мани отключён</p>}
             </DataSectionSummary>
-            <SyncLog embedded afterToggle={zenToken && (
-              <div className="data-settings-diagnostics mt-[var(--data-settings-row-gap)] min-w-0 md:col-start-2">
+            {zenToken && (
+              <div className="data-settings-diagnostics min-w-0 md:col-start-2">
                 <SyncDiagnostics />
               </div>
-            )} />
+            )}
+            <SyncLog />
           </section>
         )}
       </div>

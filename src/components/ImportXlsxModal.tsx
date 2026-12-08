@@ -3,8 +3,8 @@ import { tableRowMenu } from "../store/useTableRowMenu";
 import { Checkbox } from "./Checkbox";
 import { HeadCell } from "./table/TableParts";
 import { cellClass } from "./table/tableKit";
-import { Fragment, useMemo, useState } from "react";
-import { AlertTriangle, Check, Copy, FileSpreadsheet, Pencil, UserPlus } from "lucide-react";
+import { Fragment, useMemo, useRef, useState } from "react";
+import { AlertTriangle, Check, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Copy, FileSpreadsheet, Pencil, UserPlus } from "lucide-react";
 import clsx from "clsx";
 import { Segmented } from "./Segmented";
 import { Tooltip } from "./Tooltip";
@@ -37,6 +37,7 @@ type Filter = "all" | "ready" | "failed" | "dups";
 
 /** Сколько колонок в таблице — на столько раскрывается строка-редактор. */
 const COLUMNS = 10;
+const PAGE_SIZE = 50;
 
 /** Списки, между которыми переключается фильтр, — без «Все». */
 type Bucket = Exclude<Filter, "all">;
@@ -68,7 +69,7 @@ export function ImportXlsxModal({
   /** Вердикт по одной строке — редактор показывает его прямо при правке. */
   check: (row: ParsedRow) => RowVerdict;
   /** Пересобрать план целиком: правка строки меняет и картину дубликатов. */
-  revise: (rows: ParsedRow[]) => ImportPlan;
+  revise: (rows: ParsedRow[]) => Promise<ImportPlan>;
   /** Есть ли контрагент в справочнике — для пометки «Новый» в редакторе. */
   payeeStatus: (name: string) => "none" | "existing" | "new";
   /** Создать отмеченные строки. `hold` — придержать автоотправку. */
@@ -81,8 +82,10 @@ export function ImportXlsxModal({
     () => new Set(initialPlan.rows.filter((r) => r.picked).map((r) => r.excelRow))
   );
   const [filter, setFilter] = useState<Filter>("all");
+  const [page, setPage] = useState(1);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const [hold, setHold] = useState(true);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"recheck" | "create" | null>(null);
   const [editing, setEditing] = useState<number | null>(null);
   // Строка, которая СЕЙЧАС сворачивается: держим её в дереве до конца
   // анимации, иначе закрытие было бы мгновенным рывком. Снимаем по
@@ -104,11 +107,21 @@ export function ImportXlsxModal({
     [plan.rows, filter, home]
   );
 
-  const canPick = (r: PlanRow) => r.verdict.ok;
-  const chosen = plan.rows.filter((r) => picked.has(r.excelRow) && canPick(r));
+  const chosen = useMemo(() => plan.rows.filter((r) => picked.has(r.excelRow) && r.verdict.ok), [plan.rows, picked]);
+  const pickable = useMemo(() => shown.filter((r) => r.verdict.ok), [shown]);
+  const pages = Math.ceil(shown.length / PAGE_SIZE);
+  const visible = shown.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+
+  const goToPage = (next: number) => {
+    setPage(next);
+    setEditing(null);
+    setClosing(null);
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  };
 
   /** Открыть редактор строки; повторный клик по той же строке — закрыть. */
   const openEditor = (row: number) => {
+    if (busy) return;
     if (editing === row) {
       setClosing(row);
       setEditing(null);
@@ -124,7 +137,7 @@ export function ImportXlsxModal({
   };
 
   const toggle = (row: PlanRow) => {
-    if (!canPick(row)) return;
+    if (busy || !row.verdict.ok) return;
     setPicked((prev) => {
       const next = new Set(prev);
       if (next.has(row.excelRow)) next.delete(row.excelRow);
@@ -141,24 +154,30 @@ export function ImportXlsxModal({
    * прежнюю пару. Пересчитать одну строку значило бы показать счётчики,
    * которым нельзя верить.
    */
-  const saveEdit = (next: ParsedRow) => {
-    // `PlanRow` — это `ParsedRow` плюс вердикт; разбор всё равно выставляет
-    // вердикт и галочку заново, так что старые поля до плана не доезжают.
-    const nextPlan = revise(
-      plan.rows.map((r) => (r.excelRow === next.excelRow ? next : r))
-    );
-    const row = nextPlan.rows.find((r) => r.excelRow === next.excelRow);
-    setPlan(nextPlan);
-    setFixed((prev) => new Set(prev).add(next.excelRow));
-    // Починил — значит хочет создать: возвращаем галочку сами. Если строка
-    // после правки стала дубликатом или снова отбита — снимаем.
-    setPicked((prev) => {
-      const s = new Set(prev);
-      if (row?.verdict.ok && !row.verdict.duplicateOf) s.add(next.excelRow);
-      else s.delete(next.excelRow);
-      return s;
-    });
-    closeEditor();
+  const saveEdit = async (next: ParsedRow) => {
+    if (busy) return;
+    setBusy("recheck");
+    try {
+      const nextPlan = await revise(plan.rows.map(({ verdict: _verdict, picked: _picked, ...row }) =>
+        row.excelRow === next.excelRow ? next : row
+      ));
+      const row = nextPlan.rows.find((r) => r.excelRow === next.excelRow);
+      setPlan(nextPlan);
+      setFixed((prev) => new Set(prev).add(next.excelRow));
+      // Починил — значит хочет создать. После правки помечаем только годную
+      // строку, которая не стала дубликатом.
+      setPicked((prev) => {
+        const s = new Set(prev);
+        if (row?.picked) s.add(next.excelRow);
+        else s.delete(next.excelRow);
+        return s;
+      });
+      closeEditor();
+    } catch (error) {
+      toast(error instanceof Error ? error.message : "Не удалось перепроверить строки", { tone: "err", aboveModal: true });
+    } finally {
+      setBusy(null);
+    }
   };
 
   /**
@@ -175,11 +194,11 @@ export function ImportXlsxModal({
     return [...map.values()];
   }, [chosen]);
 
-  const allShownPicked =
-    shown.filter(canPick).length > 0 && shown.filter(canPick).every((r) => picked.has(r.excelRow));
+  const allShownPicked = pickable.length > 0 && pickable.every((r) => picked.has(r.excelRow));
 
   return (
-    <Modal onClose={onClose} busy={busy} closeOnEscape={editing === null} width="7xl">
+    <Modal onClose={onClose} busy={busy !== null} closeOnEscape={editing === null} width="7xl"
+      className={plan.rows.length > PAGE_SIZE ? "h-[calc(100dvh-2rem)]" : undefined}>
       <ModalHeader
         icon={FileSpreadsheet}
         title="Проверка файла"
@@ -206,8 +225,8 @@ export function ImportXlsxModal({
 
       <div className="flex items-center gap-3 px-5 py-2 border-b border-border shrink-0 text-xs text-muted flex-wrap">
         <span className="tabular-nums">Отмечено: {formatNum(chosen.length)}</span>
-        <span className="tabular-nums">
-          {fixed.size > 0
+        <span className="tabular-nums" role="status">
+          {busy === "recheck" ? "Перепроверяю строки…" : fixed.size > 0
             ? `Исправлено: ${formatNum(fixed.size)}`
             : "Нажмите на строку, чтобы исправить"}
         </span>
@@ -216,40 +235,43 @@ export function ImportXlsxModal({
           size="sm"
           label="Какие строки показывать"
           value={filter}
-          onChange={setFilter}
+          onChange={(next) => {
+            setFilter(next);
+            goToPage(1);
+          }}
           options={[
             { value: "all" as const, label: `Все (${formatNum(plan.rows.length)})` },
             { value: "ready" as const, label: `Готовые (${formatNum(plan.ready)})` },
             { value: "failed" as const, label: `Ошибки (${formatNum(plan.failed)})` },
             { value: "dups" as const, label: `Дубликаты (${formatNum(plan.duplicates)})` },
-          ]}
+          ].map((option) => ({ ...option, disabled: busy !== null }))}
         />
       </div>
 
-      <div className="overflow-auto grow">
+      <div className="overflow-auto grow" ref={scrollRef}>
         {/* Строки идут в порядке файла — номер строки Excel и есть смысл,
             поэтому сортировки у таблицы нет. */}
         <table className="w-full">
           <thead className="sticky top-0 bg-panel z-10">
             <tr>
               <th className="table-th w-10 text-center">
-                {/* Отметить показанные — там же, где галочки строк: в отдельной
-                    строке тулбара эта связь читалась не сразу. */}
+                {/* Общая галочка действует на весь текущий список, включая другие страницы. */}
                 <Checkbox
                   checked={allShownPicked}
-                  indeterminate={shown.some((r) => picked.has(r.excelRow))}
+                  indeterminate={pickable.some((r) => picked.has(r.excelRow))}
+                  disabled={busy !== null || pickable.length === 0}
                   onChange={() =>
                     setPicked((prev) => {
                       const next = new Set(prev);
-                      for (const r of shown.filter(canPick)) {
+                      for (const r of pickable) {
                         if (allShownPicked) next.delete(r.excelRow);
                         else next.add(r.excelRow);
                       }
                       return next;
                     })
                   }
-                  label="Отметить показанные строки"
-                  title="Отметить показанные строки"
+                  label="Отметить все строки списка"
+                  title="Все страницы текущего списка"
                 />
               </th>
               <HeadCell type="count" label="#" width="3rem" />
@@ -264,7 +286,7 @@ export function ImportXlsxModal({
             </tr>
           </thead>
           <tbody>
-            {shown.map((r) => {
+            {visible.map((r) => {
               const dup = r.verdict.ok ? r.verdict.duplicateOf : undefined;
               const open = editing === r.excelRow;
               const shutting = closing === r.excelRow && !open;
@@ -285,7 +307,7 @@ export function ImportXlsxModal({
                     <td className={cellClass("mark")} onClick={(e) => e.stopPropagation()}>
                       <Checkbox
                         checked={picked.has(r.excelRow)}
-                        disabled={!canPick(r)}
+                        disabled={busy !== null || !r.verdict.ok}
                         onChange={() => toggle(r)}
                         label={`Строка ${r.excelRow}`}
                       />
@@ -390,7 +412,7 @@ export function ImportXlsxModal({
                           )}
                           onAnimationEnd={() => shutting && setClosing(null)}
                         >
-                          <div className="overflow-hidden">
+                          <div className="overflow-hidden" inert={busy !== null || undefined}>
                             <ImportRowEditor
                               row={r}
                               accounts={accounts}
@@ -417,6 +439,30 @@ export function ImportXlsxModal({
           </SectionEmpty>
         )}
       </div>
+
+      {pages > 1 && (
+        <nav className="flex shrink-0 items-center justify-center gap-2 border-t border-border px-5 py-2 text-xs text-muted" aria-label="Страницы проверки файла">
+          {[
+            { label: "Первая страница", page: 1, Icon: ChevronsLeft, disabled: page === 1 },
+            { label: "Предыдущая страница", page: page - 1, Icon: ChevronLeft, disabled: page === 1 },
+          ].map(({ label, page: target, Icon, disabled }) => (
+            <button key={label} type="button" className="btn-ghost btn-square"
+              aria-label={label} title={label} disabled={disabled || busy !== null} onClick={() => goToPage(target)}>
+              <Icon className="h-4 w-4" />
+            </button>
+          ))}
+          <span className="px-2 tabular-nums whitespace-nowrap" aria-live="polite">Страница {formatNum(page)} из {formatNum(pages)}</span>
+          {[
+            { label: "Следующая страница", page: page + 1, Icon: ChevronRight, disabled: page === pages },
+            { label: "Последняя страница", page: pages, Icon: ChevronsRight, disabled: page === pages },
+          ].map(({ label, page: target, Icon, disabled }) => (
+            <button key={label} type="button" className="btn-ghost btn-square"
+              aria-label={label} title={label} disabled={disabled || busy !== null} onClick={() => goToPage(target)}>
+              <Icon className="h-4 w-4" />
+            </button>
+          ))}
+        </nav>
+      )}
 
       <div className="px-5 py-3 border-t border-border shrink-0 space-y-2">
         {autoPush && (
@@ -458,24 +504,24 @@ export function ImportXlsxModal({
             </span>
           </Tooltip>
           <div className="flex items-center gap-2">
-            <button onClick={onClose} disabled={busy} className="btn-ghost text-sm">
+            <button onClick={onClose} disabled={busy !== null} className="btn-ghost text-sm">
               Отмена
             </button>
             <button
               onClick={async () => {
-                setBusy(true);
+                setBusy("create");
                 try {
                   await onCreate(chosen, hold);
                 } catch (error) {
                   toast(error instanceof Error ? error.message : "Не удалось создать операции", { tone: "err", aboveModal: true });
                 } finally {
-                  setBusy(false);
+                  setBusy(null);
                 }
               }}
-              disabled={busy || chosen.length === 0}
+              disabled={busy !== null || chosen.length === 0}
               className="btn-primary text-sm"
             >
-              {busy
+              {busy === "create"
                 ? "Создаю…"
                 : `Создать ${formatNum(chosen.length)} ${plural(chosen.length)}`}
             </button>

@@ -97,24 +97,3 @@ export const useImportBatchesStore = create<BatchesState>((set, get) => ({
     set({ batches: next });
   },
 }));
-
-/**
- * Отпечаток файла — по имени, размеру и содержимому.
- *
- * Простая сумма по байтам: криптостойкость тут не нужна, нужна дешёвая проверка
- * «этот же файл или другой», а `crypto.subtle` асинхронен и в офлайне ведёт
- * себя по-разному в разных браузерах.
- */
-export function fileFingerprint(name: string, bytes: ArrayBuffer): string {
-  const view = new Uint8Array(bytes);
-  let h1 = 0x811c9dc5;
-  let h2 = 0x01000193;
-  for (let i = 0; i < view.length; i++) {
-    h1 = (h1 ^ view[i]) >>> 0;
-    h1 = (h1 * 16777619) >>> 0;
-    // Вторая свёртка с другим шагом: у одного 32-битного хеша столкновения на
-    // похожих таблицах слишком вероятны.
-    if (i % 3 === 0) h2 = ((h2 << 5) - h2 + view[i]) >>> 0;
-  }
-  return `${name}:${view.length}:${h1.toString(36)}${h2.toString(36)}`;
-}

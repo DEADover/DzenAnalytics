@@ -2,9 +2,7 @@ import { useMemo } from "react";
 import { parseTextQuery } from "../lib/textQuery";
 import { periodKey, periodRange, localToday } from "../lib/period";
 import { useZenPlanned } from "./useZenPlanned";
-import { useFiltersStore } from "../store/useFiltersStore";
-import { availableAccountSelection } from "./useFiltersWithAvailableAccounts";
-import { useOffBalanceExcluded } from "./useInBalanceTransactions";
+import { useRegisterFilters } from "./useRegisterFilters";
 import { useReportPeriodStore } from "../store/useReportPeriodStore";
 import { usePlannedDeletionsStore } from "../store/usePlannedDeletionsStore";
 
@@ -25,9 +23,7 @@ export interface PlannedFeedCounts {
 /** Все планы, которые показывает лента: свои, не удалённые, под фильтром счетов и поиском. */
 export function usePlannedFeed(query = "") {
   const monthStartDay = useReportPeriodStore((s) => s.monthStartDay);
-  const picked = useFiltersStore((s) => s.accounts);
-  const excluded = useOffBalanceExcluded();
-  const accounts = availableAccountSelection(picked, excluded);
+  const { accounts } = useRegisterFilters();
   const deletions = usePlannedDeletionsStore((s) => s.deletions);
   const today = localToday();
   // Все даты, какие есть: Дзен-мани строит их примерно на год вперёд, и

@@ -56,7 +56,6 @@ import type {
   ZenDeletion,
   ZenDiffResponse,
   ZenMerchant,
-  ZenReminder,
   ZenReminderMarker,
   ZenTag,
   ZenTransaction,
@@ -1323,7 +1322,7 @@ export type DraftBuildResult =
  */
 export function buildDraftTransaction(
   fields: DraftFields,
-  cache: ZenCache,
+  cache: Pick<ZenCache, "accounts" | "tags" | "merchants" | "user">,
   stampSeconds: number,
   /**
    * Контрагенты, заведённые локально и ещё не уехавшие в облако.
@@ -1491,7 +1490,9 @@ export function buildDraftTransaction(
 export interface DraftPushResult {
   /** Drafts whose references all resolve — ready to send. */
   ready: ZenTransaction[];
-  /** Drafts we couldn't send, with a reason (stale cache, id clash). */
+  /** Drafts whose IDs are already live in the cloud. */
+  alreadySentIds: string[];
+  /** Drafts we couldn't send, with a reason. */
   skipped: { id: string; reason: string }[];
 }
 
@@ -1521,9 +1522,9 @@ function merchantIndex(
  * Validate locally-created drafts against the current cache right before a
  * push. A draft is a full ZenTransaction, but the cache may have moved on
  * since it was built (an account/tag got archived elsewhere), so we re-check
- * that every referenced account / instrument / tag still exists and that the
- * fresh UUID isn't somehow already live. Re-stamps `changed` to now so the
- * create wins last-write-wins. Pure — no IO.
+ * that every referenced account / instrument / tag still exists. Reconcile
+ * drafts already present in the cloud and re-stamp `changed` on those going
+ * out. Pure — no IO.
  */
 export function validateDrafts(
   drafts: Record<string, ZenTransaction>,
@@ -1556,12 +1557,11 @@ export function validateDrafts(
     cache.transactions.filter((t) => !t.deleted).map((t) => String(t.id))
   );
   const ready: ZenTransaction[] = [];
+  const alreadySentIds: string[] = [];
   const skipped: { id: string; reason: string }[] = [];
   for (const [id, zt] of Object.entries(drafts)) {
     if (liveTxIds.has(id) && !resendIds.has(id)) {
-      // Already echoed back from a prior push — the store cleanup just
-      // hasn't run yet. Skip silently-ish (caller drops it from the store).
-      skipped.push({ id, reason: "Операция уже есть в Дзен-мани" });
+      alreadySentIds.push(id);
       continue;
     }
     if (!accountIds.has(zt.outcomeAccount) || !accountIds.has(zt.incomeAccount)) {
@@ -1588,7 +1588,7 @@ export function validateDrafts(
     }
     ready.push({ ...zt, changed: stampSeconds });
   }
-  return { ready, skipped };
+  return { ready, alreadySentIds, skipped };
 }
 
 /**
@@ -1598,26 +1598,8 @@ export function validateDrafts(
 export async function sendPush(
   token: string,
   serverTimestamp: number,
-  items: PushItem[],
-  deletions: ZenDeletion[] = [],
-  resurrections: ZenTransaction[] = [],
-  tags: ZenTag[] = [],
-  budgets: ZenBudget[] = [],
-  merchants: ZenMerchant[] = [],
-  accounts: ZenAccount[] = [],
-  reminders: ZenReminder[] = [],
-  reminderMarkers: ZenReminderMarker[] = []
+  payload: PushPayload,
 ): Promise<ZenDiffResponse> {
-  const payload: PushPayload = {
-    transaction: [...items.map((i) => i.zen), ...resurrections],
-    ...(deletions.length > 0 ? { deletion: deletions } : {}),
-    ...(tags.length > 0 ? { tag: tags } : {}),
-    ...(budgets.length > 0 ? { budget: budgets } : {}),
-    ...(merchants.length > 0 ? { merchant: merchants } : {}),
-    ...(accounts.length > 0 ? { account: accounts } : {}),
-    ...(reminders.length > 0 ? { reminder: reminders } : {}),
-    ...(reminderMarkers.length > 0 ? { reminderMarker: reminderMarkers } : {}),
-  };
   // Debug aid: surface the full payload in DevTools so it's easy to
   // verify which fields actually landed in the request body. Disabled
   // automatically in production (Vite sets `import.meta.env.PROD`).

@@ -45,7 +45,7 @@ const NO_OPTIONS: DashboardModelOptions = {};
 export function useHomeScope(): HomeScope {
   const filtersOn = useDisplayStore((s) => s.homeFilters);
   const monthPickerOn = useDisplayStore((s) => s.homePeriodPicker);
-  const analytics = useAnalyticsTransactions();
+  const analytics = useAnalyticsTransactions(filtersOn);
   const allTransactions = useDataStore((s) => s.transactions);
   const monthStartDay = useReportPeriodStore((s) => s.monthStartDay);
 

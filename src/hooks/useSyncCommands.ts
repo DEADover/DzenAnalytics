@@ -77,7 +77,9 @@ export async function sendPendingWithNotification(count: number, aboveModal = fa
     if (res.pushed > 0) parts.push(`отправлено ${formatNum(res.pushed)}`);
     if (res.created > 0) parts.push(`создано ${formatNum(res.created)}`);
     if (res.skipped.length > 0) parts.push(`пропущено ${formatNum(res.skipped.length)}`);
-    toast(parts.length ? `Отправка: ${parts.join(", ")}` : "Отправка завершена", {
+    const summary = parts.length ? [`Отправка: ${parts.join(", ")}`] : [];
+    if (res.alreadySent > 0) summary.push(`Уже отправлены: ${formatNum(res.alreadySent)}`);
+    toast(summary.join(" · ") || "Отправка завершена", {
       tone: res.skipped.length > 0 ? "err" : "ok", aboveModal,
     });
   } catch {
