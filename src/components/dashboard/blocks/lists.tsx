@@ -1,10 +1,11 @@
 import { ChoiceMenu } from "../../ChoiceMenu";
+import { useAccountDirectory } from "../../../hooks/useAccountDirectory";
 import { usePlanActions } from "../../../hooks/usePlanActions";
 import { useMemo, useState } from "react";
 import { dayAndMonth } from "../../../lib/dayLabel";
 import { BlockTitle } from "./shared";
 import { pluralRu } from "../../../lib/plural";
-import { Archive, ChevronDown, Target, TrendingUp, ArrowUpRight, Clock, Lightbulb, Sigma } from "lucide-react";
+import { Archive, ChevronDown, Target, TrendingUp, ArrowUpRight, ArrowLeftRight, Clock, Lightbulb, Sigma } from "lucide-react";
 import { CategoryDot } from "../../CategoryDot";
 import { AccountLogo } from "../../AccountLogo";
 import { accountKindLabel } from "../../../lib/accountType";
@@ -446,9 +447,8 @@ export function UpcomingList({ m }: { m: DashboardModel }) {
 /**
  * Планы Дзен-мани до конца месяца — второй вид «Запланированных операций».
  *
- * Расход и доход различаем цветом и знаком, как везде в продукте. Переводы не
- * показываем: перекладывание денег между своими счетами не спишется и не
- * придёт, а в списке ожидаемых операций читалось бы и тем и другим.
+ * Расход и доход различаем цветом и знаком. У перевода показываем направление
+ * между счетами и суммы в валютах перевода.
  *
  * Прогноз Дзен-мани от плана, поставленного руками, отличаем подписью: первое —
  * догадка по регулярному платежу, второе — намерение человека.
@@ -469,6 +469,7 @@ export function ZenPlannedList({
   // Меню и окна живут выше списка: последний план, сохранённый как факт,
   // сменяет список пустым состоянием, и окно при этом закрываться не должно.
   const actions = usePlanActions();
+  const { byKey } = useAccountDirectory();
   if (rows === null) {
     return (
       <SectionEmpty variant="compact">
@@ -501,6 +502,17 @@ export function ZenPlannedList({
         const overdue = days < 0;
         const inDays = Math.max(0, days);
         const active = actions.menuOpId === p.id;
+        const transfer = p.kind === "transfer";
+        const detail = p.forecast ? "Прогноз" : p.comment;
+        const from = byKey.get(p.accountKey ?? "")?.label || p.account || "Счёт списания";
+        const to = byKey.get(p.toAccountKey ?? "")?.label || p.toAccount || "Счёт зачисления";
+        const title = transfer
+          ? `${from} → ${to}`
+          : p.payee || p.category || "Без названия";
+        const receipt = transfer && p.toAmount !== null && p.toCurrency &&
+          (p.toCurrency !== p.currency || p.toAmount !== p.amount)
+          ? formatMoney(p.toAmount, p.toCurrency)
+          : null;
         return (
           <button
             key={p.id}
@@ -519,34 +531,36 @@ export function ZenPlannedList({
                 }`}
               />
               <span className="min-w-0">
-                <span className="block text-[14.5px] font-medium truncate group-hover:text-accent">
-                  {p.payee || p.category || "Без названия"}
+                <span className="flex items-center gap-1.5 text-[14.5px] font-medium group-hover:text-accent">
+                  {transfer && <ArrowLeftRight className="w-3.5 h-3.5 text-muted shrink-0" aria-hidden />}
+                  <span className="truncate" title={transfer ? title : undefined}>{title}</span>
                 </span>
                 <span className="block text-[12px] text-muted truncate">
                   {formatDate(p.date, "short")} ·{" "}
                   {overdue ? (
                     <span className="text-expense font-medium">
-                      просрочен на {-days} {pluralRu(-days, ["день", "дня", "дней"])}
+                      Просрочен на {-days} {pluralRu(-days, ["день", "дня", "дней"])}
                     </span>
                   ) : inDays === 0 ? (
-                    "сегодня"
+                    "Сегодня"
                   ) : inDays === 1 ? (
-                    "завтра"
+                    "Завтра"
                   ) : (
-                    `через ${inDays} дн.`
+                    `Через ${inDays} дн.`
                   )}
-                  {p.forecast ? " · Прогноз" : ""}
-                  {p.comment ? ` · ${p.comment}` : ""}
+                  {detail ? ` · ${detail}` : ""}
                 </span>
               </span>
             </span>
             <span
-              className={`block font-mono tabular-nums font-semibold text-[15px] shrink-0 ${
-                p.kind === "income" ? "text-income" : "text-expense"
+              className={`block text-right font-mono tabular-nums font-semibold text-[15px] shrink-0 ${
+                transfer ? "text-muted" : p.kind === "income" ? "text-income" : "text-expense"
               }`}
             >
-              {p.kind === "income" ? "+" : "−"}
-              {formatMoney(p.amountBase, base)}
+              {transfer ? formatMoney(p.amount, p.currency) : (
+                <>{p.kind === "income" ? "+" : "−"}{formatMoney(p.amountBase, base)}</>
+              )}
+              {receipt && <span className="block text-xs font-normal">→ {receipt}</span>}
             </span>
           </button>
         );

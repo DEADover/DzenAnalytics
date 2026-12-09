@@ -220,8 +220,8 @@ function applyDateComment(zen: ZenTransaction, edit: TransactionEdit): void {
  *   1) имя есть в справочнике контрагентов → ставим `merchant` его id, а
  *      `payee` не трогаем: там остаётся то, что напечатал банк;
  *   2) имени в справочнике нет → кладём его свободным текстом в `payee` и
- *      снимаем `merchant`. Так не плодятся записи-призраки в справочнике, и
- *      так же делает мобильное приложение для нераспознанных строк выписки.
+ *      снимаем `merchant`. Сравнение учитывает регистр, чтобы сохранить
+ *      введённое написание без создания записи в справочнике.
  * Пустое поле — человек стёр контрагента: снимаем и `merchant`, и `payee`
  * (иначе снова всплыл бы текст из выписки — «стереть» имеется в виду не это).
  */
@@ -234,7 +234,7 @@ function applyBrand(zen: ZenTransaction, edit: TransactionEdit, merchantsByTitle
     zen.payee = null;
     return;
   }
-  const merchantId = merchantsByTitle.get(wanted.toLowerCase());
+  const merchantId = merchantsByTitle.get(wanted);
   if (merchantId) {
     zen.merchant = merchantId;
   } else {
@@ -578,11 +578,7 @@ export function buildPushItems(
   const accountsById = new Map(cache.accounts.map((a) => [a.id, a]));
   // Названия — только для правок без номера счёта (см. `pickAccount`).
   const accountsByTitle = accountsByTitleIndex(cache.accounts);
-  // Merchant dictionary indexed by title (case-insensitive trimmed key
-  // for tolerance). `brand` edits get resolved to a merchant id through
-  // this map. New brand titles (not in the dictionary) are refused —
-  // creating a merchant entity is outside Phase 1 scope.
-  const merchantsByTitle = merchantIndex(cache.merchants, newMerchants);
+  const merchantsByTitle = merchantIndex(cache.merchants, newMerchants, (title) => title.trim());
 
   const toPush: PushItem[] = [];
   const recreates: Resurrection[] = [];
@@ -770,8 +766,9 @@ export function buildPushItems(
         continue;
       }
       zen.payee = payeeStr;
-      const mId = merchantsByTitle.get(payeeStr.toLowerCase());
-      zen.merchant = mId ?? original.merchant ?? null;
+      if (edit.brand !== undefined || edit.payee !== undefined) {
+        zen.merchant = merchantsByTitle.get(payeeStr) ?? null;
+      }
       emit(id, zen, original);
       continue;
     }
@@ -1503,16 +1500,13 @@ export interface DraftPushResult {
  */
 function merchantIndex(
   cached: { id: string; title: string }[],
-  drafts: NewCounterpartyDraft[] = []
+  drafts: NewCounterpartyDraft[] = [],
+  keyOf: (title: string) => string = merchantKey
 ): Map<string, string> {
   const map = new Map<string, string>();
-  for (const m of cached) {
-    const key = merchantKey(m.title);
+  for (const m of [...cached, ...drafts]) {
+    const key = keyOf(m.title);
     // Первый выигрывает: дубли в Дзен-мани — норма, склейка только по id.
-    if (key && !map.has(key)) map.set(key, m.id);
-  }
-  for (const m of drafts) {
-    const key = merchantKey(m.title);
     if (key && !map.has(key)) map.set(key, m.id);
   }
   return map;

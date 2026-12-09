@@ -265,8 +265,11 @@ export function formatDate(
 ): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
+  // Дата без времени обозначает календарный день. Date разбирает её в UTC.
+  const timeZone = /^\d{4}-\d{2}-\d{2}$/.test(iso) ? "UTC" : undefined;
   if (fmt === "short")
     return d.toLocaleDateString("ru-RU", {
+      timeZone,
       day: "2-digit",
       month: "2-digit",
       year: "2-digit",
@@ -275,12 +278,13 @@ export function formatDate(
   // dates in operation tables where the 2-digit «short» year reads oddly.
   if (fmt === "full")
     return d.toLocaleDateString("ru-RU", {
+      timeZone,
       day: "2-digit",
       month: "2-digit",
       year: "numeric",
     });
-  if (fmt === "month") return d.toLocaleDateString("ru-RU", { month: "long", year: "numeric" });
-  return d.toLocaleDateString("ru-RU", { day: "2-digit", month: "short", year: "numeric" });
+  if (fmt === "month") return d.toLocaleDateString("ru-RU", { timeZone, month: "long", year: "numeric" });
+  return d.toLocaleDateString("ru-RU", { timeZone, day: "2-digit", month: "short", year: "numeric" });
 }
 
 export function formatPct(value: number, digits = 1): string {

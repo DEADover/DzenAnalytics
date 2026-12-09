@@ -38,20 +38,20 @@ function familyWithCloud(zen: FakeZen, data: unknown) {
 /** «Это я» = вы, включить перенос и дождаться его шага. */
 async function enableCloudAsMe(page: Page) {
   await page.evaluate(async (me) => {
-    type S = { getState: () => Record<string, (...a: unknown[]) => Promise<void>> & { lastSyncAt: string | null } };
+    type S = { getState: () => Record<string, (...a: unknown[]) => Promise<void>> };
     const store = (window as unknown as { __store: (n: string) => Promise<Record<string, S>> }).__store;
     const { useMembersStore } = await store("useMembersStore");
     await useMembersStore.getState().setOwnerId(me);
     const { useCloudSettingsStore } = await store("useCloudSettingsStore");
     await useCloudSettingsStore.getState().setEnabled(true);
   }, USER);
-  await page.waitForFunction(async () => {
+  await expect.poll(() => page.evaluate(async () => {
     type S = { getState: () => { lastSyncAt: string | null; busy: boolean } };
     const store = (window as unknown as { __store: (n: string) => Promise<Record<string, S>> }).__store;
     const { useCloudSettingsStore } = await store("useCloudSettingsStore");
     const s = useCloudSettingsStore.getState();
     return !!s.lastSyncAt && !s.busy;
-  });
+  }), { message: "Перенос настроек завершился" }).toBe(true);
 }
 
 async function localState(page: Page) {
@@ -75,6 +75,8 @@ function pushedSettings(zen: FakeZen) {
 }
 
 test("выбор супруга не приезжает: ни «Счета вне баланса», ни «Это я»", async ({ page, zen }) => {
+  // Проверяем ожидание отправки, даже если облако отвечает с задержкой.
+  zen.pushDelayMs = 200;
   // Так лежит запись, оставленная старой версией на устройстве супруга.
   familyWithCloud(zen, {
     fields: {

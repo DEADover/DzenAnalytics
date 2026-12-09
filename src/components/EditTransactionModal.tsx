@@ -512,23 +512,21 @@ export function EditTransactionModal({
   // Keying the field by the visible tab remounts it on switch, so each tab shows
   // the default height and a resize on one tab doesn't carry to the others.
   const commentKey = isDebt ? "debt" : kind;
-  // Whether the current counterparty is a Zenmoney-listed brand (case-
-  // insensitive equality — mirrors the push lookup in zenmoneyPush.ts).
-  // `null` while the dictionary is still hydrating or the value is empty:
-  // we stay silent rather than show a misleading ✗.
-  // Заводить нового контрагента вправе только СОЗДАНИЕ операции — своё и
-  // осознанное. Правка чужой операции этого не делает: там в поле часто
-  // стоит строка из выписки, и справочник быстро зарос бы мусором вроде
-  // «YOLOCHKA 7712 MOSCOW» (для них есть отдельный разбор в «Справочниках»).
+  // При создании операции и редактировании черновика ищем запись без
+  // учёта регистра. При правке отправленной операции сохраняем написание.
   const mintsCounterparty = isCreate || isDraftEdit;
 
   const payeeStatus = useMemo<"existing" | "new" | null>(() => {
-    const key = merchantKey(payee);
-    if (!key || cachedBrands === null) return null;
+    const title = payee.trim();
+    if (!title || cachedBrands === null) return null;
     // Заведённое локально и ещё не уехавшее для человека уже существует.
     const known = [...cachedBrands, ...newCounterparties.map((c) => c.title)];
-    return known.some((b) => merchantKey(b) === key) ? "existing" : "new";
-  }, [payee, cachedBrands, newCounterparties]);
+    const key = merchantKey(title);
+    const hasMatch = mintsCounterparty
+      ? known.some((name) => merchantKey(name) === key)
+      : known.some((name) => name.trim() === title);
+    return hasMatch ? "existing" : "new";
+  }, [payee, cachedBrands, newCounterparties, mintsCounterparty]);
 
   // Перевод или долг стал расходом, доходом или возвратом: у исходной
   // операции не было ни настоящей категории, ни места платежа — эти поля
@@ -1397,14 +1395,7 @@ export function EditTransactionModal({
               }
               attention={needPayee ? { text: "Можно указать", title: "У перевода места платежа не было" } : undefined}
               after={
-                // Состояние справочника рядом с ярлыком. ✓ — запись есть, и
-                // операция сохранится СВЯЗЬЮ с ней. Плюс — записи нет, но мы
-                // заведём её вместе с операцией (только при СОЗДАНии: правка
-                // чужой операции не должна плодить записи из банковских
-                // строк вроде «YOLOCHKA 7712 MOSCOW» — там по-прежнему ✗ и
-                // свободный текст). Значок повторяет ту же логику, что и
-                // отправка, поэтому он не врёт. Молчит, пока справочник
-                // грузится или поле пусто.
+                // Значок показывает, как сохранится введённое название.
                 payeeStatus === null ? undefined : (
                   <span
                     className="inline-flex"
@@ -1413,7 +1404,7 @@ export function EditTransactionModal({
                         ? "Есть в справочнике контрагентов — сохранится связью с записью"
                         : mintsCounterparty
                           ? "Нет в справочнике — заведём запись вместе с операцией"
-                          : "Нет в справочнике контрагентов — сохранится свободным текстом"
+                          : "Написание сохранится свободным текстом для этой операции"
                     }
                   >
                     {payeeStatus === "existing" ? (
@@ -1429,7 +1420,7 @@ export function EditTransactionModal({
                     ) : (
                       <BadgeX
                         className="w-3.5 h-3.5 text-muted"
-                        aria-label="Нет в справочнике контрагентов"
+                        aria-label="Сохранится свободным текстом"
                       />
                     )}
                   </span>

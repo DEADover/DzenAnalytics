@@ -26,6 +26,57 @@ async function send(page: Page) {
   await page.getByRole("dialog").getByRole("button", { name: "Отправить" }).click();
 }
 
+test("виджет показывает переводы между счетами отдельно от итогов (#160)", async ({ page, zen }) => {
+  zen.patchFull = (diff) => {
+    const marker = diff.reminderMarker!.find((p) => p.id === PLAN)!;
+    const transfer = {
+      ...marker,
+      payee: "",
+      comment: "На мелкие расходы",
+      tag: [],
+      date: "2026-10-16",
+      outcome: 9_000,
+    };
+    const usdAccount = diff.account.find((a) => a.id === "acc-usd")!;
+    return {
+      ...diff,
+      reminderMarker: [...diff.reminderMarker!, {
+        ...transfer,
+        id: "mk-transfer-cash",
+        incomeAccount: "acc-cash",
+        income: transfer.outcome,
+      }, {
+        ...transfer,
+        id: "mk-transfer-usd",
+        date: "2026-10-17",
+        isForecast: true,
+        incomeAccount: usdAccount.id,
+        incomeInstrument: usdAccount.instrument,
+        income: 100,
+      }],
+    };
+  };
+  await page.setViewportSize({ width: 1680, height: 1000 });
+  await connectZen(page);
+  const widget = page.locator('[data-tour="widget-upcoming"]');
+  const cash = widget.locator('[data-plan-row="mk-transfer-cash"]');
+  const usd = widget.locator('[data-plan-row="mk-transfer-usd"]');
+  await expect(cash).toContainText("Т-Банк → Наличные");
+  await expect(cash.locator(".text-muted.truncate")).toHaveText("16.10.26 · Завтра · На мелкие расходы");
+  await expect(usd).toContainText("Т-Банк → Валютный счёт");
+  await expect(usd.locator(".text-muted.truncate")).toHaveText("17.10.26 · Через 2 дн. · Прогноз");
+  await expect(row(page).locator(".text-muted.truncate")).toHaveText("12.10.26 · Просрочен на 3 дня · Абонемент");
+  const plain = (value: string) => value.replace(/[\u2060-\u2064]/g, "").replace(/\s+/g, " ");
+  expect(plain(await cash.locator(".font-mono").innerText())).toBe("9 000 ₽");
+  expect(plain(await usd.locator(".font-mono").innerText())).toBe("9 000 ₽ → 100 $");
+  expect((await widget.locator("span.text-2xl").allTextContents()).map(plain))
+    .toEqual(["−3 000 ₽", "+30 000 ₽"]);
+
+  if (process.env.E2E_SHOTS) {
+    await widget.screenshot({ path: `${process.env.E2E_SHOTS}/planned-transfers.png`, animations: "disabled" });
+  }
+});
+
 test("строка виджета: сохранить план как факт", async ({ page, zen }) => {
   await connectZen(page, "/");
   await setPushMode(page, "manual");

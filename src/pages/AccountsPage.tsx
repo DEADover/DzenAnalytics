@@ -130,7 +130,7 @@ import { SectionCard } from "../components/SectionCard";
 import { CardHeader } from "../components/CardHeader";
 import { HeadCell, TreeElbow } from "../components/table/TableParts";
 import { useRevealRows } from "../hooks/useRevealRows";
-import { cellClass, toneOfSigned, treeIndent, type ColumnType, type Tone } from "../components/table/tableKit";
+import { cellClass, nextSort, scaledWidth, sortRows, toneOfSigned, treeIndent, type ColumnType, type SortState, type SortValue, type Tone } from "../components/table/tableKit";
 import { toIsoDate } from "../lib/period";
 import { clipBalances, thinBalances } from "../lib/capital";
 import { balanceForecast, type ForecastOp, type ForecastPoint } from "../lib/balanceForecast";
@@ -466,15 +466,16 @@ function passesFilter(selected: Set<string>, value: string): boolean {
 const CAPITAL_FILTERS_HINT =
   "На «Капитале» работает только период: остаток на дату складывается из всей истории до неё. Какие счета показать на графике — в его карточке. Фильтры по счетам, категориям и суммам живут на вкладке «Движение».";
 
-const DEPOSIT_COLUMNS: ResizeColumn[] = [
+const DEPOSIT_COLUMNS = [
   { key: "name", label: "Вклад", type: "text" },
-  { key: "rate", label: "Ставка", type: "number", width: "84px" },
-  { key: "left", label: "До закрытия", type: "number", width: "124px" },
+  { key: "rate", label: "Ставка", type: "number", width: "100px" },
+  { key: "left", label: "До закрытия", type: "number", width: "148px" },
+  { key: "endDate", label: "Дата закрытия", type: "date", width: "156px" },
   { key: "amount", label: "Сумма", type: "money", width: "124px" },
-  { key: "accrued", label: "Уже начислено", type: "money", width: "160px" },
-  { key: "interest", label: "Ещё начислится", type: "money", width: "160px" },
-  { key: "total", label: "На конец срока", type: "main", width: "152px" },
-];
+  { key: "accrued", label: "Уже начислено", type: "money", width: "172px" },
+  { key: "interest", label: "Ещё начислится", type: "money", width: "180px" },
+  { key: "total", label: "На конец срока", type: "main", width: "176px" },
+] as const satisfies readonly ResizeColumn[];
 
 function formatAccruedInterest(value: number | null, base: string): string {
   if (value === null) return "—";
@@ -536,6 +537,7 @@ export function AccountsPage() {
   const sortBy = prefs.sortBy;
   const sortDir = prefs.sortDir;
   const groupBy = prefs.groupBy;
+  const [depositSort, setDepositSort] = useState<SortState>({ key: "left", dir: "asc" });
   // Множества собираем из хранимых массивов: в IDB `Set` не кладётся, а вся
   // страница ниже работает именно множествами (соглашение MultiSelect —
   // пусто = «все», {FILTER_NONE} = «ничего»).
@@ -896,6 +898,20 @@ export function AccountsPage() {
     return out.sort((x, y) => x.projection.daysLeft - y.projection.daysLeft);
   }, [liveList, toBase]);
   const depositSum = useMemo(() => depositTotals(depositRows), [depositRows]);
+  const sortedDeposits = useMemo(() => sortRows(depositRows, (row) => {
+    const p = row.projection;
+    const values: Record<string, SortValue> = {
+      name: dir.label(accountKeyOf(row.account)),
+      rate: p.percent,
+      left: p.daysLeft,
+      endDate: p.endDate,
+      amount: row.balance,
+      accrued: p.interestAccrued,
+      interest: p.daysLeft === 0 ? null : p.interestLeft,
+      total: p.atMaturity,
+    };
+    return values[depositSort.key ?? "left"];
+  }, depositSort.dir), [depositRows, depositSort, dir]);
 
   /** Спящие счета, не попавшие в список вовсе (нулевой остаток и без операций). */
   const dormantCount = accountRowsResult.dormant;
@@ -3175,10 +3191,10 @@ export function AccountsPage() {
               вклад с длинным названием сдвигал бы столбцы с деньгами у всех
               остальных. Резиновым остаётся только название. */}
           <div className="overflow-x-auto -mx-1 px-1" role="region" aria-label="Таблица вкладов" tabIndex={0}>
-            <table aria-label="Вклады" className="w-full table-fixed min-w-[59rem]">
+            <table aria-label="Вклады" className="w-full table-fixed" style={{ minWidth: scaledWidth("75rem") }}>
               <colgroup>
                 {DEPOSIT_COLUMNS.map((c) => {
-                  const w = depositsResize.custom ? depositsResize.widthOf(c.key) : c.width;
+                  const w = depositsResize.widthOf(c.key);
                   return <col key={c.key} data-col={c.key} style={w ? { width: w } : undefined} />;
                 })}
               </colgroup>
@@ -3187,16 +3203,21 @@ export function AccountsPage() {
                   {DEPOSIT_COLUMNS.map((c) => (
                     <HeadCell
                       key={c.key}
-                      type={c.type as ColumnType}
+                      type={c.type}
                       label={c.label}
                       colKey={c.key}
                       resize={depositsResize.handle(c.key)}
+                      sort={{
+                        active: depositSort.key === c.key,
+                        dir: depositSort.dir,
+                        onToggle: () => setDepositSort((current) => nextSort(current, c.key, c.type)),
+                      }}
                     />
                   ))}
                 </tr>
               </thead>
               <tbody>
-                {depositRows.map((r) => {
+                {sortedDeposits.map((r) => {
                   const p = r.projection;
                   const done = p.daysLeft === 0;
                   const key = accountKeyOf(r.account);
@@ -3241,6 +3262,9 @@ export function AccountsPage() {
                               "дней",
                             ])}`}
                       </td>
+                      <td className={cellClass("date")}>
+                        <time dateTime={p.endDate}>{formatDate(p.endDate, "full")}</time>
+                      </td>
                       <td className={cellClass("money")}>
                         {formatMoney(r.balance, base)}
                       </td>
@@ -3268,6 +3292,7 @@ export function AccountsPage() {
                   >
                     {formatPct(depositSum.avgPercent / 100, 1)}
                   </td>
+                  <td className="table-td" />
                   <td className="table-td" />
                   <td className={cellClass("money")}>
                     {formatMoney(depositSum.balance, base)}

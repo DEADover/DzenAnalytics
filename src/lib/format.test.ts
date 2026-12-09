@@ -6,6 +6,7 @@ import {
   niceStep,
   currencySymbol,
   displayPayee,
+  formatDate,
   formatFixed,
   formatNum,
   formatPct,
@@ -13,6 +14,22 @@ import {
   secondaryPayee,
   truncateWords,
 } from "./format";
+
+describe("formatDate", () => {
+  it("сохраняет календарный день и формат года в табличных датах", () => {
+    expect(formatDate("2027-01-01", "full")).toBe("01.01.2027");
+    expect(formatDate("2027-01-01", "short")).toBe("01.01.27");
+  });
+
+  it("показывает дату отметки времени по местному часовому поясу", () => {
+    const instant = "2027-01-01T00:00:00Z";
+    expect(formatDate(instant, "full")).toBe(new Date(instant).toLocaleDateString("ru-RU", {
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+    }));
+  });
+});
 
 describe("payeeSearchText", () => {
   it("includes both the dictionary name and the raw bank text when they differ", () => {

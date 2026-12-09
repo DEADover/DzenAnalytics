@@ -6,6 +6,42 @@ const OTHER_ACCOUNT = "Счёт 25";
 
 test.use({ reducedMotion: "reduce" });
 
+test("«Счета» открываются из меню, пока код раздела загружается", async ({ page }) => {
+  let releaseModule = () => {};
+  const moduleGate = new Promise<void>((resolve) => { releaseModule = resolve; });
+  await page.route(/\/src\/pages\/AccountsPage\.tsx(?:\?|$)/, async (route) => {
+    await moduleGate;
+    await route.continue();
+  });
+  await connectZen(page);
+
+  const header = page.getByRole("navigation");
+  await header.getByRole("link", { name: "Счета", exact: true }).click();
+  try {
+    await expect(page).toHaveURL(/\/accounts$/, { timeout: 3500 });
+    const loading = page.locator("[data-page-loading]");
+    await expect(loading).toHaveText("Загрузка раздела…");
+    if (process.env.E2E_SHOTS) {
+      await page.screenshot({ path: `${process.env.E2E_SHOTS}/accounts-loading.png`, animations: "disabled" });
+    }
+  } finally {
+    releaseModule();
+  }
+  await expect(page.getByRole("heading", { name: "Счета", exact: true })).toBeVisible();
+  await expect(page.locator("table.acc-table")).toBeVisible();
+});
+
+test("«Счета» открываются после сбоя первого запроса кода раздела", async ({ page }) => {
+  await connectZen(page);
+  const moduleUrl = /\/src\/pages\/AccountsPage\.tsx(?:\?|$)/;
+  await page.route(moduleUrl, (route) => route.abort(), { times: 1 });
+  const failed = page.waitForEvent("requestfailed", (request) => moduleUrl.test(request.url()));
+  await page.getByRole("navigation").getByRole("link", { name: "Счета", exact: true }).click();
+  await failed;
+  await expect(page).toHaveURL(/\/accounts$/);
+  await expect(page.locator("table.acc-table")).toBeVisible();
+});
+
 for (const { tab, view, chartName, titlePrefix, shot } of [
   { tab: "Капитал", view: "Таблица", chartName: "График остатков по счетам", titlePrefix: "Остаток по счёту", shot: "capital-table" },
   { tab: "Движение", view: "Таблица", chartName: "График движения по счетам", titlePrefix: "Изменение по счёту", shot: "flow-table" },

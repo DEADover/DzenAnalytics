@@ -876,6 +876,17 @@ describe("buildPushItems — правки, записанные правилам
     expect(toPush[0].zen.merchant).toBe("m-cloud");
   });
 
+  it("при смене регистра выбирает запись с точным написанием", () => {
+    const t = fullTx({ id: "x", outcome: 500, merchant: "upper", payee: "Кофе из выписки" });
+    const cache = ruleCache(t);
+    cache.merchants = [
+      { id: "upper", title: "TASTY COFFEE", user: t.user, changed: t.changed },
+      { id: "mixed", title: "Tasty Coffee", user: t.user, changed: t.changed },
+    ];
+    const { toPush } = buildPushItems({ x: { brand: " Tasty Coffee " } }, cache);
+    expect(toPush[0].zen).toMatchObject({ merchant: "mixed", payee: "Кофе из выписки" });
+  });
+
   it("получателя от правила отправляет мерчантом, как и правку из редактора", () => {
     const withPayee: StoredRule = {
       ...rule,
@@ -1675,6 +1686,14 @@ describe("buildPushItems — debt operations", () => {
     expect(zen.incomeAccount).toBe("acc-debt");
     expect(zen.outcome).toBe(1000);
     expect(zen.income).toBe(1000);
+  });
+
+  it("сохраняет введённый регистр контрагента у долга", () => {
+    const t = debtTx({ payee: "ИВАН", merchant: "m-ivan" });
+    const c = debtCache(t);
+    c.merchants = [{ id: "m-ivan", title: "ИВАН", user: t.user, changed: t.changed }];
+    const { toPush } = buildPushItems({ [t.id]: { brand: "Иван" } }, c);
+    expect(toPush[0].zen).toMatchObject({ merchant: null, payee: "Иван" });
   });
 
   it("swapping one account leg keeps the payee", () => {

@@ -11,32 +11,11 @@ import { lazyPageFor } from "../lazyPages";
  * панели или меню, из которых перешли: тогда они тают вместе со старым экраном.
  */
 export function useSmoothNavigate() {
-  const { pathname } = useLocation();
-  const go = useGo();
-  return useCallback(
-    (to: string, after?: () => void) => {
-      // Код раздела ещё не пришёл — сначала дожидаемся его: внутри смены
-      // кадров страница рисуется сразу, и вместо неё мелькнула бы заглушка.
-      const page = to !== pathname ? lazyPageFor(to) : undefined;
-      if (page && !page.loaded()) {
-        void page.preload().then(
-          () => go(to, after),
-          () => {}
-        );
-        return;
-      }
-      go(to, after);
-    },
-    [go, pathname]
-  );
-}
-
-function useGo() {
   const navigate = useNavigate();
   const { pathname } = useLocation();
   return useCallback(
     (to: string, after?: () => void) => {
-      withViewTransition(() => {
+      const update = () => {
         if (to !== pathname) {
           navigate(to);
           // Без этого новый раздел открывался на той же высоте, до которой
@@ -44,7 +23,12 @@ function useGo() {
           window.scrollTo(0, 0);
         }
         after?.();
-      });
+      };
+      // У ещё не загруженного раздела смена адреса запускает загрузку.
+      // Ожидание и ошибки показывает сам раздел.
+      const page = to !== pathname ? lazyPageFor(to) : undefined;
+      if (page && !page.loaded()) update();
+      else withViewTransition(update);
     },
     [navigate, pathname]
   );

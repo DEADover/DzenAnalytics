@@ -4,6 +4,20 @@
  */
 import { test, expect, connectZen, setPushMode } from "./harness";
 
+test("даты в таблице регулярных платежей с четырёхзначным годом", async ({ page }) => {
+  await connectZen(page, "/recurring");
+  await page.getByRole("tab", { name: "Планы DzenAnalytics" }).click();
+  const table = page.getByRole("table").filter({
+    has: page.getByRole("columnheader", { name: "Последний", exact: true }),
+  });
+  const row = table.getByRole("row").filter({ hasText: "Управляющая компания" });
+  await expect(row.getByRole("cell", { name: "10.10.2026", exact: true })).toBeVisible();
+  await expect(row.getByRole("cell", { name: "10.11.2026", exact: true })).toBeVisible();
+  if (process.env.E2E_SHOTS) {
+    await table.screenshot({ path: `${process.env.E2E_SHOTS}/recurring-table-dates.png`, animations: "disabled" });
+  }
+});
+
 test("операция становится планом: правило и 12 дат уходят в Дзен-мани", async ({ page, zen }) => {
   await connectZen(page, "/transactions");
   await setPushMode(page, "manual");

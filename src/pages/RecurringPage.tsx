@@ -347,7 +347,7 @@ export function RecurringPage() {
         label: "Последний",
         width: "8.25rem",
         sortValue: (c) => c.lastDate,
-        render: (c) => formatDate(c.lastDate, "short"),
+        render: (c) => formatDate(c.lastDate, "full"),
       },
       {
         key: "nextExpected",
@@ -355,7 +355,7 @@ export function RecurringPage() {
         label: "Следующий",
         width: "8.625rem",
         sortValue: (c) => c.nextExpected,
-        render: (c) => formatDate(c.nextExpected, "short"),
+        render: (c) => formatDate(c.nextExpected, "full"),
       },
       {
         key: "totalSpent",

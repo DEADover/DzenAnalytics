@@ -67,7 +67,7 @@ import { GlobalFilters } from "../components/GlobalFilters";
 import { Popover } from "../components/Popover";
 import { PageHeader } from "../components/PageHeader";
 import { StatCell, StatRow } from "../components/SectionCard";
-import { formatMoney, formatNum, payeeSearchText } from "../lib/format";
+import { formatDate, formatMoney, formatNum, payeeSearchText } from "../lib/format";
 import { ScopedSearchInput, type SearchScope } from "../components/operations/ScopedSearchInput";
 import { operationTone } from "../lib/txKindStyle";
 import { FileExportMenu } from "../components/FileExportMenu";
@@ -1287,7 +1287,7 @@ const Row = memo(function Row({
       />
       {!hideDate && (
         <div className="text-muted tabular-nums whitespace-nowrap">
-          {tx.date.slice(8, 10)}.{tx.date.slice(5, 7)}.{tx.date.slice(0, 4)}
+          {formatDate(tx.date, "full")}
         </div>
       )}
       {/* Без `title`: подсказка повторяла бы название, которое тут же и написано. */}

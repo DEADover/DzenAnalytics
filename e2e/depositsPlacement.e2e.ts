@@ -100,24 +100,47 @@ test("«На конец срока» учитывает все проценты 
 
   const table = page.getByRole("table", { name: "Вклады", exact: true });
   await expect(table.getByRole("columnheader")).toHaveText([
-    "Вклад", "Ставка", "До закрытия", "Сумма", "Уже начислено", "Ещё начислится", "На конец срока",
+    "Вклад", "Ставка", "До закрытия", "Дата закрытия", "Сумма", "Уже начислено", "Ещё начислится", "На конец срока",
   ]);
+  await expect(table.getByRole("columnheader").getByRole("button")).toHaveCount(8);
+  const clipped = await table.locator("thead button > span.truncate").evaluateAll((labels) =>
+    labels.filter((label) => label.scrollWidth > label.clientWidth + 1).map((label) => label.textContent)
+  );
+  expect(clipped).toEqual([]);
   const row = table.getByRole("row").filter({ hasText: "Вклад «В конце срока»" });
   const cells = row.getByRole("cell");
   await expect(cells.nth(2)).toHaveText("8 дней");
+  await expect(cells.nth(3)).toHaveText("23.10.2026");
   const plain = (value: string) => value.replace(/[\u2060-\u2064]/g, "").replace(/\s+/g, " ");
-  await expect.poll(async () => (await cells.allTextContents()).slice(4).map(plain))
+  await expect.poll(async () => (await cells.allTextContents()).slice(5).map(plain))
     .toEqual(["0,00 €", "+78,75 €", "6 378,75 €"]);
   const monthly = table.getByRole("row").filter({ hasText: "Вклад «Ежемесячный»" });
-  await expect.poll(async () => (await monthly.getByRole("cell").allTextContents()).slice(4).map(plain))
+  await expect(monthly.getByRole("cell").nth(3)).toHaveText("01.01.2027");
+  await expect.poll(async () => (await monthly.getByRole("cell").allTextContents()).slice(5).map(plain))
     .toEqual(["≈ 120,00 €", "+120,00 €", "8 240,00 €"]);
   const total = table.locator("tfoot td");
-  await expect.poll(async () => (await total.allTextContents()).slice(4).map(plain))
+
+  const dates = table.locator("tbody time");
+  const dateHeader = table.getByRole("columnheader", { name: "Дата закрытия", exact: true });
+  await expect(dates).toHaveText(["23.10.2026", "01.01.2027"]);
+  await dateHeader.getByRole("button").click();
+  await expect(dateHeader).toHaveAttribute("aria-sort", "descending");
+  await expect(dates).toHaveText(["01.01.2027", "23.10.2026"]);
+  await dateHeader.getByRole("button").click();
+  await expect(dateHeader).toHaveAttribute("aria-sort", "ascending");
+  await expect(dates).toHaveText(["23.10.2026", "01.01.2027"]);
+  const sumHeader = table.getByRole("columnheader", { name: "Сумма", exact: true });
+  await sumHeader.getByRole("button").click();
+  await expect(sumHeader).toHaveAttribute("aria-sort", "descending");
+  await expect(dates).toHaveText(["01.01.2027", "23.10.2026"]);
+  await expect.poll(async () => (await total.allTextContents()).slice(5).map(plain))
     .toEqual(["≈ 120,00 €", "+198,75 €", "14 618,75 €"]);
 
   if (process.env.E2E_SHOTS) {
+    await dateHeader.getByRole("button").click();
+    await dateHeader.getByRole("button").click();
     await page.locator(".card-tray").filter({ has: table }).screenshot({
-      path: `${process.env.E2E_SHOTS}/vklady.png`,
+      path: `${process.env.E2E_SHOTS}/deposits-sort-and-maturity.png`,
       animations: "disabled",
     });
   }

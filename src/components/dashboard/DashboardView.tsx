@@ -222,14 +222,8 @@ export function DashboardView() {
   // показываем вовсе: на «Регулярных» они висят зачёркнутыми, чтобы правку
   // можно было откатить, а здесь это был бы шум.
   const plannedDeletions = usePlannedDeletionsStore((st) => st.deletions);
-  // Переводы не показываем: перекладывание между своими счетами ни спишется, ни
-  // придёт. Расход и доход считаем врозь — складывать их в одно число значило
-  // бы придумать «чистый остаток», которого в этом виджете никто не просил.
   const zenPlanned = useMemo(
-    () =>
-      zenPlannedAll?.filter(
-        (p) => p.kind !== "transfer" && plannedDeletions[p.id] === undefined
-      ) ?? null,
+    () => zenPlannedAll?.filter((p) => plannedDeletions[p.id] === undefined) ?? null,
     [zenPlannedAll, plannedDeletions]
   );
   // Просроченные — для «Разобрать». С переводами: пропущенный перевод на
@@ -241,6 +235,7 @@ export function DashboardView() {
       ).length,
     [zenPlannedAll, plannedDeletions, todayIso]
   );
+  // Переводы видны в списке. Итоги включают только расходы и доходы.
   const zenPlannedOut = useMemo(
     () => sumMoney((zenPlanned ?? []).filter((p) => p.kind === "expense").map((p) => p.amountBase)),
     [zenPlanned]

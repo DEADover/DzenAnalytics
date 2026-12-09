@@ -139,9 +139,11 @@ function PlainLayout() {
           пересоздаваться на каждом переходе, а с новым узлом заново
           проигрывается и анимация. */}
       <div key={pathname} className={enter.animate ? "page-enter" : undefined}>
-        {/* Раздел, чей код ещё не пришёл (см. `pages.ts`), — пустое место
-            высотой с экран, а не прыжок подвала вверх. */}
-        <Suspense fallback={<div className="min-h-[70vh]" data-page-loading />}>
+        <Suspense fallback={
+          <div className="min-h-[70vh] pt-10 text-center text-sm text-muted" role="status" data-page-loading>
+            Загрузка раздела…
+          </div>
+        }>
           <Outlet />
         </Suspense>
       </div>
