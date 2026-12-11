@@ -60,6 +60,15 @@ test("годовая форма PDF: тег, год и нулевые строк
   await page.keyboard.press("Escape");
 });
 
+test("в шапке бюджета есть отбор по тегу на всех видах (#163)", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await connectZen(page, "/budgets");
+  for (const view of ["Дашборд", "Месяц", "Год"]) {
+    await page.getByRole("button", { name: view, exact: true }).first().click();
+    await expect(page.getByRole("button", { name: /Теги/ }).first()).toBeVisible();
+  }
+});
+
 test("годовой бюджет показывает месячные и годовые итоги с выбранной точностью (#145)", async ({ page, zen }) => {
   zen.patchFull = (diff) => {
     const [expensePlan] = diff.budget ?? [];

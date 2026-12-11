@@ -24,8 +24,11 @@ import {
   Sigma,
   FileSpreadsheet,
   FileText,
+  Hash,
+  Tags,
   type LucideIcon,
 } from "lucide-react";
+import { flushSync } from "react-dom";
 import { useDataStore } from "../store/useDataStore";
 import { useDrillStore } from "../store/useDrillStore";
 import { plannedAsTransaction, type PlannedOp } from "../lib/plannedOps";
@@ -118,6 +121,17 @@ import {
   buildBudgetYearForm,
   yearFormTagOptions,
 } from "../lib/budgetYearForm";
+import {
+  budgetTagFilterActive,
+  budgetTagOptions,
+  filterTransactionsByBudgetTags,
+  pruneMonthRowsWithoutFact,
+  pruneYearReportWithoutFact,
+} from "../lib/budgetTagFilter";
+import { tagLabel } from "../lib/operationTags";
+import { confirm } from "../store/useConfirmStore";
+import { useTagModeStore } from "../store/useTagModeStore";
+import { MultiSelect } from "../components/MultiSelect";
 import { InfoPopover } from "../components/InfoPopover";
 import { Badge, type BadgeTone } from "../components/Badge";
 import { useReportPeriodStore } from "../store/useReportPeriodStore";
@@ -165,6 +179,34 @@ export function BudgetsPage() {
   // внутри периметра.
   const scopedTx = useMemo(() => insidePerimeter(transactions, scope), [transactions, scope]);
 
+  // Отбор по тегу операции (#163): хэштег / вторая категория, не статья бюджета.
+  const tagMode = useTagModeStore((s) => s.mode);
+  const separateHashCategories = useDisplayStore((s) => s.separateHashCategories);
+  const includePrimaryHashCategories = separateHashCategories && tagMode === "categories";
+  const [opTags, setOpTags] = useState<Set<string>>(() => new Set());
+  /** На время выгрузки «полного» файла — игнорировать отбор на экране. */
+  const [exportBypassTags, setExportBypassTags] = useState(false);
+  const tagFilter = useMemo(
+    () => ({
+      tags: exportBypassTags ? new Set<string>() : opTags,
+      mode: tagMode,
+      includePrimaryHashCategories,
+    }),
+    [exportBypassTags, opTags, tagMode, includePrimaryHashCategories]
+  );
+  const tagFilterOn = budgetTagFilterActive(opTags) && !exportBypassTags;
+  const analysisTx = useMemo(
+    () => filterTransactionsByBudgetTags(transactions, tagFilter),
+    [transactions, tagFilter]
+  );
+  const analysisScopedTx = useMemo(
+    () => insidePerimeter(analysisTx, scope),
+    [analysisTx, scope]
+  );
+  const opTagOptions = useMemo(
+    () => budgetTagOptions(scopedTx, tagMode, includePrimaryHashCategories),
+    [scopedTx, tagMode, includePrimaryHashCategories]
+  );
 
   const cur = currentPeriod(monthStartDay);
   const [ym, setYm] = useState(() =>
@@ -415,26 +457,52 @@ export function BudgetsPage() {
   // Живые категории — чтобы статьи с именем, которого в справочнике больше
   // нет, и без единой траты за год не висели в отчёте (#77). В режиме CSV
   // справочника нет, хук вернёт null, и ничего не отсеивается.
+  const buildYearReportFrom = useCallback(
+    (targetYear: number, txs: Transaction[], planned = plannedAsPlan) => {
+      const raw = buildBudgetYear(
+        lines,
+        txs,
+        targetYear,
+        scope,
+        rowOrder,
+        planned,
+        livePaths ?? undefined,
+        monthStartDay
+      );
+      // При отборе по тегу прячем статьи без факта; план оставшихся полный.
+      return tagFilterOn ? pruneYearReportWithoutFact(raw) : raw;
+    },
+    [lines, scope, rowOrder, plannedAsPlan, livePaths, monthStartDay, tagFilterOn]
+  );
   const buildYearReport = useCallback(
-    (targetYear: number) =>
+    (targetYear: number) => buildYearReportFrom(targetYear, analysisTx),
+    [buildYearReportFrom, analysisTx]
+  );
+  const yearReport = useMemo(() => buildYearReport(year), [buildYearReport, year]);
+  /** Полный свод без отбора по тегу — для выгрузки «Нет, полный файл». */
+  const fullYearReport = useMemo(
+    () =>
       buildBudgetYear(
         lines,
         transactions,
-        targetYear,
+        year,
         scope,
         rowOrder,
         plannedAsPlan,
         livePaths ?? undefined,
         monthStartDay
       ),
-    [lines, transactions, scope, rowOrder, plannedAsPlan, livePaths, monthStartDay]
+    [lines, transactions, year, scope, rowOrder, plannedAsPlan, livePaths, monthStartDay]
   );
-  const yearReport = useMemo(() => buildYearReport(year), [buildYearReport, year]);
   /** Сдвиг года сохраняет месяц: вернувшись в месячный вид, попадаешь в тот же. */
   const shiftYear = (d: number) => setYm((m) => addMonths(m, d * 12));
 
   // ── Выгрузка годового отчёта в Excel ──
   const prevYearReport = useMemo(
+    () => buildYearReportFrom(year - 1, analysisTx, []),
+    [buildYearReportFrom, year, analysisTx]
+  );
+  const fullPrevYearReport = useMemo(
     () =>
       buildBudgetYear(
         lines,
@@ -543,27 +611,48 @@ export function BudgetsPage() {
     setYearFormOpts(opts);
   }, []);
 
+  /**
+   * Спросить, учитывать ли отбор по тегу в файле. `true` — как на экране,
+   * `false` — полный бюджет. Без отбора вопрос не задаём.
+   */
+  const askExportWithTagFilter = async (): Promise<boolean> => {
+    if (!budgetTagFilterActive(opTags)) return true;
+    return confirm({
+      title: "Учесть отбор по тегу?",
+      message:
+        "Да — в файл войдёт то, что сейчас на экране. Нет — полный бюджет без отбора по тегу.",
+      confirmLabel: "Да",
+      cancelLabel: "Нет",
+    });
+  };
+
   /** Собрать и отдать файл. Ошибку пробрасываем: по ней окно остаётся открытым,
    *  чтобы можно было попробовать ещё раз, не проходя путь до кнопки заново. */
   const runExport = async (format: BudgetExportFormat) => {
+    const withTags = await askExportWithTagFilter();
     const fileName = budgetExportFileName(year, reportMonthIndex, format);
     try {
       if (format === "xlsx") {
         const { exportBudgetYearXlsx } = await import("../lib/budgetYearXlsx");
         await exportBudgetYearXlsx(
-          yearReport,
-          prevYearReport,
+          withTags ? yearReport : fullYearReport,
+          withTags ? prevYearReport : fullPrevYearReport,
           reportMonthIndex,
           base,
           fileName
         );
       } else {
-        const { downloadDashboardPdf } = await import("../lib/budgetPdf");
-        // Печатная вёрстка живёт порталом на `body` и на экране скрыта — на
-        // время съёмки её показывают за краем окна (см. `downloadDashboardPdf`).
-        const root = document.querySelector<HTMLElement>(".print-dashboard-root");
-        if (!root) throw new Error("Печатная вёрстка не найдена");
-        await downloadDashboardPdf(root, fileName, `Бюджет ${year}`);
+        if (!withTags) flushSync(() => setExportBypassTags(true));
+        try {
+          const { downloadDashboardPdf } = await import("../lib/budgetPdf");
+          // Печатная вёрстка живёт порталом на `body` и на экране скрыта — на
+          // время съёмки её показывают за краем окна (см. `downloadDashboardPdf`).
+          const root = document.querySelector<HTMLElement>(".print-dashboard-root");
+          if (!root) throw new Error("Печатная вёрстка не найдена");
+          await downloadDashboardPdf(root, fileName, `Бюджет ${year}`);
+        } finally {
+          if (!withTags) flushSync(() => setExportBypassTags(false));
+        }
       }
     } catch (e) {
       console.error(e);
@@ -577,18 +666,24 @@ export function BudgetsPage() {
   };
 
   const runYearFormExport = async (opts: BudgetYearFormExportOpts) => {
+    const withTags = await askExportWithTagFilter();
     // Превью уже синхронизировано через onPreviewChange; два кадра — чтобы
     // React успел дорисовать печатный корень перед съёмкой.
     setYearFormOpts(opts);
     const fileName = budgetYearFormFileName(opts.year);
     try {
-      await new Promise<void>((r) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => r()))
-      );
-      const { downloadDashboardPdf } = await import("../lib/budgetPdf");
-      const root = document.querySelector<HTMLElement>(".print-year-form-root");
-      if (!root) throw new Error("Печатная вёрстка годовой формы не найдена");
-      await downloadDashboardPdf(root, fileName, `Годовая форма бюджета ${opts.year}`);
+      if (!withTags) flushSync(() => setExportBypassTags(true));
+      try {
+        await new Promise<void>((r) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => r()))
+        );
+        const { downloadDashboardPdf } = await import("../lib/budgetPdf");
+        const root = document.querySelector<HTMLElement>(".print-year-form-root");
+        if (!root) throw new Error("Печатная вёрстка годовой формы не найдена");
+        await downloadDashboardPdf(root, fileName, `Годовая форма бюджета ${opts.year}`);
+      } finally {
+        if (!withTags) flushSync(() => setExportBypassTags(false));
+      }
     } catch (e) {
       console.error(e);
       alert(
@@ -629,11 +724,25 @@ export function BudgetsPage() {
    * прогноз входящего баланса будущего месяца проходит по всем месяцам до
    * него (см. `forecastOpening`).
    */
+  /** Источники месяца: при отборе по тегу факт — только из помеченных операций. */
+  const analysisSources = useMemo(
+    () => (tagFilterOn ? { ...sources, transactions: analysisTx } : sources),
+    [sources, tagFilterOn, analysisTx]
+  );
   const buildRows = useCallback(
     (ym: string, sc: BudgetScope = scope): Row[] => budgetPlanRows(sources, ym, sc),
     [sources, scope]
   );
-  const rows = useMemo(() => buildRows(ym), [buildRows, ym]);
+  /** Строки для расчётов «свободно» / прогноза — без отбора по тегу. */
+  const allMonthRows = useMemo(() => buildRows(ym), [buildRows, ym]);
+  const buildAnalysisRows = useCallback(
+    (month: string, sc: BudgetScope = scope): Row[] => {
+      const list = budgetPlanRows(analysisSources, month, sc);
+      return tagFilterOn ? pruneMonthRowsWithoutFact(list) : list;
+    },
+    [analysisSources, scope, tagFilterOn]
+  );
+  const rows = useMemo(() => buildAnalysisRows(ym), [buildAnalysisRows, ym]);
 
   /**
    * Сколько ещё осталось по плану выбранного месяца — по правилу Дзен-мани:
@@ -654,7 +763,8 @@ export function BudgetsPage() {
       else pending.set([p.kind, p.category, p.subcategory ?? ""].join("\u0000"), p.amount);
     }
     const left = monthResidues(
-      rows.map((r) => ({
+      // Остаток месяца — по полному бюджету, отбор по тегу на «свободно» не влияет.
+      allMonthRows.map((r) => ({
         kind: r.line.kind,
         category: r.line.category,
         subcategory: r.line.subcategory ?? null,
@@ -666,7 +776,7 @@ export function BudgetsPage() {
       }))
     );
     return { income: left.income + groupAhead.income, expense: left.expense + groupAhead.expense };
-  }, [rows, zenPlanned, scope, monthStartDay, zenRules, ym]);
+  }, [allMonthRows, zenPlanned, scope, monthStartDay, zenRules, ym]);
 
   /**
    * «Свободно / Не хватает до конца месяца» — как в «Планах» Дзен-мани:
@@ -788,10 +898,10 @@ export function BudgetsPage() {
    * Считается ПОСЛЕ `rows`: статья попадает сюда, только если её ещё нет
    * наверху — ни своей строкой, ни внутри плана родительской категории.
    */
-  const unplannedRows = useMemo<Row[]>(
-    () => budgetUnplannedRows(sources, ym, scope, rows),
-    [sources, ym, scope, rows]
-  );
+  const unplannedRows = useMemo<Row[]>(() => {
+    const list = budgetUnplannedRows(analysisSources, ym, scope, rows);
+    return tagFilterOn ? pruneMonthRowsWithoutFact(list) : list;
+  }, [analysisSources, ym, scope, rows, tagFilterOn]);
 
   /**
    * «Все категории» (настройка бюджета): остальные категории справочника —
@@ -803,7 +913,8 @@ export function BudgetsPage() {
    */
   const categoryMeta = useCategoryMetaStore((s) => s.meta);
   const catalogRows = useMemo<Row[]>(() => {
-    if (!settings.allCategories) return [];
+    // При отборе по тегу пустой каталог не показываем — у этих строк нет факта.
+    if (!settings.allCategories || tagFilterOn) return [];
     const present = new Set(
       [...rows, ...unplannedRows].map((r) =>
         budgetKey(r.line.kind, r.line.category, r.line.subcategory ?? null)
@@ -859,7 +970,7 @@ export function BudgetsPage() {
         }
     }
     return out;
-  }, [settings.allCategories, rows, unplannedRows, transactions, inMonth, scope, categoryMeta, catsByKind, subsByCat, ym]);
+  }, [settings.allCategories, tagFilterOn, rows, unplannedRows, transactions, inMonth, scope, categoryMeta, catsByKind, subsByCat, ym]);
 
   /**
    * План статьи в прошлом месяце — тем же итогом, что показывает строка:
@@ -1181,6 +1292,28 @@ export function BudgetsPage() {
             onSelectMonth={setYm}
             onSelectYear={(y) => setYm((m) => `${y}-${m.slice(5, 7)}`)}
           />
+          {/* Отбор по тегу операции (#163): факт только с выбранными тегами,
+              разрез по статьям бюджета. Пустой выбор — без отбора. */}
+          <MultiSelect
+            className="w-[11.5rem]"
+            icon={tagMode === "hashtags" ? Hash : Tags}
+            label="Теги"
+            options={opTagOptions}
+            selected={opTags}
+            onChange={setOpTags}
+            labelOf={(tag) => tagLabel(tag, tagMode)}
+            menuDescription={
+              tagMode === "hashtags"
+                ? "Хэштеги из комментариев"
+                : includePrimaryHashCategories
+                  ? "Вторые категории и категории с #"
+                  : "Вторые категории"
+            }
+            unitForms={["тег", "тега", "тегов"]}
+            searchPlaceholder="Поиск тега"
+            compactSummary
+            explicitSelection
+          />
         </div>
         <div className="flex items-center gap-2">
           {/* Одна кнопка-значок на постоянном месте рядом с настройками: в
@@ -1372,7 +1505,7 @@ export function BudgetsPage() {
       {/* Full-width cash-flow widget: cumulative income/expense over the month
           with a linear end-of-month forecast (Zen «Планы» style). */}
       <MonthCashflowChart
-        transactions={scopedTx}
+        transactions={analysisScopedTx}
         ym={ym}
         base={base}
         monthStartDay={monthStartDay}
