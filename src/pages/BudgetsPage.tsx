@@ -22,6 +22,8 @@ import {
   History,
   Equal,
   Sigma,
+  FileSpreadsheet,
+  FileText,
   type LucideIcon,
 } from "lucide-react";
 import { useDataStore } from "../store/useDataStore";
@@ -102,9 +104,20 @@ import { EmptyState } from "../components/EmptyState";
 import { PageHeader } from "../components/PageHeader";
 import { BudgetExportModal } from "../components/BudgetExportModal";
 import {
+  BudgetYearFormModal,
+  type BudgetYearFormExportOpts,
+} from "../components/BudgetYearFormModal";
+import { BudgetYearFormPrint } from "../components/BudgetYearFormPrint";
+import {
   budgetExportFileName,
   type BudgetExportFormat,
 } from "../lib/budgetExportName";
+import {
+  YEAR_FORM_MONTH,
+  budgetYearFormFileName,
+  buildBudgetYearForm,
+  yearFormTagOptions,
+} from "../lib/budgetYearForm";
 import { InfoPopover } from "../components/InfoPopover";
 import { Badge, type BadgeTone } from "../components/Badge";
 import { useReportPeriodStore } from "../store/useReportPeriodStore";
@@ -471,6 +484,64 @@ export function BudgetsPage() {
     [yearReport, prevYearReport, reportMonthIndex]
   );
   const [exportOpen, setExportOpen] = useState(false);
+  /** Меню выбора: обычный годовой отчёт или годовая форма PDF (#164). */
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
+  const [yearFormOpen, setYearFormOpen] = useState(false);
+  const [yearFormOpts, setYearFormOpts] = useState<BudgetYearFormExportOpts>(() => ({
+    year,
+    tags: new Set(),
+    hideZeros: true,
+  }));
+
+  /** Годы, по которым есть операции, плюс текущий период ±1. */
+  const formYears = useMemo(() => {
+    const ys = new Set<number>([year, year - 1, year + 1, Number(cur.slice(0, 4))]);
+    for (const t of transactions) {
+      const y = Number(t.date.slice(0, 4));
+      if (Number.isFinite(y)) ys.add(y);
+    }
+    return [...ys].sort((a, b) => b - a);
+  }, [transactions, year, cur]);
+
+  const yearFormReport = useMemo(
+    () => buildYearReport(yearFormOpts.year),
+    [buildYearReport, yearFormOpts.year]
+  );
+  const yearFormPrevReport = useMemo(
+    () =>
+      buildBudgetYear(
+        lines,
+        transactions,
+        yearFormOpts.year - 1,
+        scope,
+        rowOrder,
+        [],
+        livePaths ?? undefined,
+        monthStartDay
+      ),
+    [lines, transactions, yearFormOpts.year, scope, rowOrder, livePaths, monthStartDay]
+  );
+  const yearFormDashboard = useMemo(
+    () => buildBudgetDashboard(yearFormReport, yearFormPrevReport, YEAR_FORM_MONTH),
+    [yearFormReport, yearFormPrevReport]
+  );
+  const yearFormTagList = useMemo(
+    () => yearFormTagOptions(yearFormDashboard),
+    [yearFormDashboard]
+  );
+  const yearForm = useMemo(
+    () =>
+      buildBudgetYearForm(yearFormDashboard, {
+        tags: yearFormOpts.tags,
+        hideZeros: yearFormOpts.hideZeros,
+      }),
+    [yearFormDashboard, yearFormOpts.tags, yearFormOpts.hideZeros]
+  );
+
+  const onYearFormPreview = useCallback((opts: BudgetYearFormExportOpts) => {
+    setYearFormOpts(opts);
+  }, []);
 
   /** Собрать и отдать файл. Ошибку пробрасываем: по ней окно остаётся открытым,
    *  чтобы можно было попробовать ещё раз, не проходя путь до кнопки заново. */
@@ -490,7 +561,7 @@ export function BudgetsPage() {
         const { downloadDashboardPdf } = await import("../lib/budgetPdf");
         // Печатная вёрстка живёт порталом на `body` и на экране скрыта — на
         // время съёмки её показывают за краем окна (см. `downloadDashboardPdf`).
-        const root = document.querySelector<HTMLElement>(".print-root");
+        const root = document.querySelector<HTMLElement>(".print-dashboard-root");
         if (!root) throw new Error("Печатная вёрстка не найдена");
         await downloadDashboardPdf(root, fileName, `Бюджет ${year}`);
       }
@@ -500,6 +571,28 @@ export function BudgetsPage() {
         format === "xlsx"
           ? "Годовой отчёт не выгрузился в Excel. Попробуйте ещё раз, а если повторится — обновите страницу и выгрузите снова."
           : "Отчёт не выгрузился в PDF. Попробуйте ещё раз, а если повторится — обновите страницу и выгрузите снова."
+      );
+      throw e;
+    }
+  };
+
+  const runYearFormExport = async (opts: BudgetYearFormExportOpts) => {
+    // Превью уже синхронизировано через onPreviewChange; два кадра — чтобы
+    // React успел дорисовать печатный корень перед съёмкой.
+    setYearFormOpts(opts);
+    const fileName = budgetYearFormFileName(opts.year);
+    try {
+      await new Promise<void>((r) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => r()))
+      );
+      const { downloadDashboardPdf } = await import("../lib/budgetPdf");
+      const root = document.querySelector<HTMLElement>(".print-year-form-root");
+      if (!root) throw new Error("Печатная вёрстка годовой формы не найдена");
+      await downloadDashboardPdf(root, fileName, `Годовая форма бюджета ${opts.year}`);
+    } catch (e) {
+      console.error(e);
+      alert(
+        "Годовая форма не выгрузилась в PDF. Попробуйте ещё раз, а если повторится — обновите страницу и выгрузите снова."
       );
       throw e;
     }
@@ -1105,15 +1198,62 @@ export function BudgetsPage() {
               </button>
             </Tooltip>
           ) : (
-            <Tooltip content="Скачать годовой отчёт: таблицами в Excel или сводкой в PDF">
-              <button
-                onClick={() => setExportOpen(true)}
-                className="btn-ghost btn-square-lg"
-                aria-label="Скачать годовой отчёт"
+            <div ref={exportMenuRef} className="relative">
+              <Tooltip content="Скачать: годовой отчёт или годовая форма PDF">
+                <button
+                  onClick={() => setExportMenuOpen((o) => !o)}
+                  className="btn-ghost btn-square-lg"
+                  aria-label="Скачать годовой отчёт"
+                  aria-expanded={exportMenuOpen}
+                  aria-haspopup="menu"
+                >
+                  <Download className="w-4 h-4" />
+                </button>
+              </Tooltip>
+              <Popover
+                open={exportMenuOpen}
+                anchorRef={exportMenuRef}
+                onClose={() => setExportMenuOpen(false)}
+                align="right"
+                className="w-72 card p-1.5 shadow-lg"
               >
-                <Download className="w-4 h-4" />
-              </button>
-            </Tooltip>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-panel2"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    setExportOpen(true);
+                  }}
+                >
+                  <FileSpreadsheet className="w-4 h-4 mt-0.5 shrink-0 text-accent" aria-hidden />
+                  <span>
+                    <span className="block text-sm font-medium">Годовой отчёт</span>
+                    <span className="block text-xs text-muted mt-0.5">
+                      Excel или PDF-сводка с выбором месяца
+                    </span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-panel2"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    setYearFormOpts({ year, tags: new Set(), hideZeros: true });
+                    setYearFormOpen(true);
+                  }}
+                >
+                  <FileText className="w-4 h-4 mt-0.5 shrink-0 text-accent" aria-hidden />
+                  <span>
+                    <span className="block text-sm font-medium">Годовая форма PDF</span>
+                    <span className="block text-xs text-muted mt-0.5">
+                      План и факт за год, отбор по тегу, без нулевых строк
+                    </span>
+                  </span>
+                </button>
+              </Popover>
+            </div>
           )}
           <BudgetSettingsPopover />
         </div>
@@ -1149,6 +1289,17 @@ export function BudgetsPage() {
         />
       )}
 
+      {yearFormOpen && (
+        <BudgetYearFormModal
+          year={yearFormOpts.year}
+          years={formYears}
+          tagOptions={yearFormTagList}
+          onPreviewChange={onYearFormPreview}
+          onExport={runYearFormExport}
+          onClose={() => setYearFormOpen(false)}
+        />
+      )}
+
       {view === "year" && (
         <BudgetYearTable
           report={yearReport}
@@ -1179,6 +1330,9 @@ export function BudgetsPage() {
           на лист. Держим её в обоих годовых видах: из каждого кнопкой рядом с
           настройками скачивается годовой отчёт. */}
       {yearView && <BudgetDashboardPrint dashboard={printDashboard} base={base} />}
+
+      {/* Годовая форма (#164): отдельный корень, чтобы не смешаться с дашбордом. */}
+      {yearFormOpen && <BudgetYearFormPrint form={yearForm} base={base} />}
 
       {view === "month" && (
         <>

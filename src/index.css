@@ -2033,6 +2033,83 @@ h2,
    пустовала, а самой очевидной таблицы — «сколько вышло в каждом месяце» — в
    отчёте не было вовсе. Широкая помесячная таблица со всеми статьями в лист
    не влезает (для неё есть Excel), а свод из двенадцати строк — влезает. */
+/* Годовая форма (#164): план и факт — две таблицы колонками на книжном листе. */
+.print-year-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5mm;
+  align-content: start;
+}
+.print-year-charts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5mm;
+  align-content: start;
+}
+.print-year-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 9.5pt;
+}
+.print-year-table th,
+.print-year-table td {
+  padding: 0.7mm 1.2mm;
+  border-bottom: 0.2mm solid #e5e7eb;
+}
+.print-year-table th {
+  font-size: 8.5pt;
+  font-weight: 600;
+  color: #6b7280;
+  text-align: right;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  border-bottom: 0.4mm solid #d1d5db;
+}
+.print-year-table th:first-child,
+.print-year-table td:first-child {
+  text-align: left;
+}
+.print-year-table td {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.print-year-table td:first-child {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 28mm;
+}
+.print-year-table tr.print-year-sub td:first-child {
+  padding-left: 3mm;
+  color: #4b5563;
+}
+.print-year-table-plan th:last-child {
+  color: #b45309;
+}
+.print-year-table-fact th:last-child {
+  color: #0e7490;
+}
+.print-year-totals {
+  display: flex;
+  gap: 6mm;
+  margin: 4mm 0 0;
+  padding-top: 3mm;
+  border-top: 0.4mm solid #d1d5db;
+}
+.print-year-totals dt {
+  font-size: 8pt;
+  color: #9ca3af;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.print-year-totals dd {
+  margin: 0.5mm 0 0;
+  font-size: 11pt;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
 .print-months-pair {
     display: grid;
     grid-template-columns: 1fr 1fr;

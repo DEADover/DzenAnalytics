@@ -406,7 +406,7 @@ export function BudgetDashboardPrint({ dashboard: d, base }: Props) {
     section.rows.some((r) => r.planByMonth.some((v) => v !== 0));
 
   return createPortal(
-    <div className="print-root" aria-hidden="true">
+    <div className="print-root print-dashboard-root" aria-hidden="true">
       <section className="print-page">
         {/* Титул отчёта: слева — что это, справа — за что и с чем сравнивается.
             Раньше всё лежало одной серой строкой через точки («Август 2026 · с

@@ -1,7 +1,8 @@
 /**
  * Действие бюджета — одна кнопка-значок рядом с настройками: в «Месяце» —
- * «Заполнить план», в «Годе» и на «Дашборде» — годовой отчёт файлом. Место
- * постоянное: при переключении видов ничего в шапке не сдвигается.
+ * «Заполнить план», в «Годе» и на «Дашборде» — меню выгрузки (годовой отчёт
+ * или годовая форма PDF). Место постоянное: при переключении видов ничего в
+ * шапке не сдвигается.
  */
 import { test, expect, connectZen, setPushMode } from "./harness";
 
@@ -35,9 +36,28 @@ test("кнопка рядом с настройками: «Заполнить п
     expect(await xOf()).toBe(monthX);
     expect(await segX()).toBe(monthSeg);
     await report.click();
+    await expect(page.getByRole("menuitem", { name: /Годовой отчёт/ })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: /Годовая форма PDF/ })).toBeVisible();
+    await page.getByRole("menuitem", { name: /Годовой отчёт/ }).click();
     await expect(page.getByRole("dialog")).toBeVisible();
     await page.keyboard.press("Escape");
   }
+});
+
+test("годовая форма PDF: тег, год и нулевые строки (#164)", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await connectZen(page, "/budgets");
+  await page.getByRole("button", { name: "Год", exact: true }).first().click();
+  await page.getByRole("button", { name: "Скачать годовой отчёт" }).click();
+  await page.getByRole("menuitem", { name: /Годовая форма PDF/ }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText(/Годовая форма за/)).toBeVisible();
+  await expect(dialog.getByLabel("Год формы")).toBeVisible();
+  await expect(dialog.getByText("Теги")).toBeVisible();
+  await expect(dialog.getByRole("group", { name: "Нулевые строки" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Скачать PDF" })).toBeVisible();
+  await page.keyboard.press("Escape");
 });
 
 test("годовой бюджет показывает месячные и годовые итоги с выбранной точностью (#145)", async ({ page, zen }) => {
