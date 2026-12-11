@@ -23,11 +23,18 @@ function row(p: Partial<DashboardRow> & Pick<DashboardRow, "category">): Dashboa
 }
 
 describe("dashboardPrintSpreads", () => {
-  it("month — план|факт месяца и рост к месяцу, без YTD", () => {
+  it("month — план|факт, отклонение за месяц и рост к месяцу, без YTD", () => {
     const ids = dashboardPrintSpreads("month").map((s) => s.id);
-    expect(ids).toEqual(["plan-fact-month", "growth-month"]);
+    expect(ids).toEqual(["plan-fact-month", "variance-month", "growth-month"]);
     expect(ids).not.toContain("plan-fact-ytd");
     expect(ids).not.toContain("growth-year");
+  });
+
+  it("month содержит variance-month; year — plan-ytd (#167)", () => {
+    const month = dashboardPrintSpreads("month");
+    expect(month.some((s) => s.columns.some((c) => c.measure === "variance-month"))).toBe(true);
+    const year = dashboardPrintSpreads("year");
+    expect(year.some((s) => s.columns.some((c) => c.measure === "plan-ytd"))).toBe(true);
   });
 
   it("year — YTD план|факт, отклонение отдельно, рост к году", () => {

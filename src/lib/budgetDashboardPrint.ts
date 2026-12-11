@@ -13,6 +13,7 @@
 
 import {
   atMonth,
+  filterDashboardRows,
   growth,
   prevMonth,
   variance,
@@ -29,6 +30,7 @@ export type PrintMeasure =
   | "fact-month"
   | "plan-ytd"
   | "fact-ytd"
+  | "variance-month"
   | "variance-ytd"
   | "growth-month"
   | "growth-year";
@@ -71,6 +73,20 @@ export function dashboardPrintSpreads(form: BudgetPdfForm): PrintSpreadSpec[] {
       columns: [
         { measure: "plan-month", title: "План — месяц", needsPlan: true },
         { measure: "fact-month", title: "Факт — месяц" },
+      ],
+    },
+    {
+      id: "variance-month",
+      title: "Отклонение от плана — месяц",
+      layout: "single",
+      form: "month",
+      columns: [
+        {
+          measure: "variance-month",
+          title: "Отклонение от плана — месяц",
+          needsPlan: true,
+          bySign: true,
+        },
       ],
     },
     {
@@ -152,6 +168,8 @@ export function pickPrintMeasure(
       return ytd(row.planByMonth, m);
     case "fact-ytd":
       return ytd(row.factByMonth, m);
+    case "variance-month":
+      return variance(atMonth(row.factByMonth, m), atMonth(row.planByMonth, m), row.kind);
     case "variance-ytd":
       return variance(ytd(row.factByMonth, m), ytd(row.planByMonth, m), row.kind);
     case "growth-month":
@@ -232,11 +250,15 @@ export function spreadPages(
   rows: DashboardRow[],
   spread: PrintSpreadSpec,
   monthIndex: number,
-  hasPlan: boolean
+  hasPlan: boolean,
+  /** «Статьи без операций = Скрывать» — общий фильтр с экраном (#167). */
+  hideEmpty = false
 ): { columns: PrintColumnSpec[]; rows: DashboardRow[] }[] {
   const columns = visibleColumns(spread, hasPlan);
   if (columns.length === 0) return [];
-  const alive = aliveRowsForSpread(rows, columns, monthIndex, hasPlan);
+  // Сначала hideEmpty по горизонту месяца/YTD, потом — «есть значение в колонках».
+  const scoped = filterDashboardRows(rows, monthIndex, hideEmpty);
+  const alive = aliveRowsForSpread(scoped, columns, monthIndex, hasPlan);
   if (alive.length === 0) return [];
   // Если из пары осталась одна колонка (нет плана) — рисуем single.
   const layout = columns.length >= 2 ? spread.layout : "single";

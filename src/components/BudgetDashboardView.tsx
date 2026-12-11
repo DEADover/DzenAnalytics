@@ -2,6 +2,7 @@ import { Fragment, useState } from "react";
 import {
   achievement,
   atMonth,
+  filterDashboardRows,
   growth,
   prevMonth,
   variance,
@@ -37,7 +38,11 @@ const PCT_CAP = 1;
 interface Props {
   dashboard: BudgetDashboard;
   base: string;
-  /** Месяц показателей: он же уходит в выгрузку. */
+  /**
+   * «Статьи без операций = Скрывать» — не показывать строки без плана и факта
+   * за месяц и с начала года (issue #167).
+   */
+  hideEmpty?: boolean;
   /** Клик по категории — её операции за выбранный месяц. */
   onOpenRow: (row: DashboardRow) => void;
 }
@@ -321,7 +326,12 @@ function BarChart({
   );
 }
 
-export function BudgetDashboardView({ dashboard: d, base, onOpenRow }: Props) {
+export function BudgetDashboardView({
+  dashboard: d,
+  base,
+  hideEmpty = false,
+  onOpenRow,
+}: Props) {
   const m = d.monthIndex;
   const monthName = MONTHS[m].toLowerCase();
   const e = d.expense;
@@ -338,7 +348,8 @@ export function BudgetDashboardView({ dashboard: d, base, onOpenRow }: Props) {
   const yFact = (t: typeof e) => ytd(t.factByMonth, m);
   const yPlan = (t: typeof e) => ytd(t.planByMonth, m);
 
-  const rows = section?.rows ?? [];
+  // KPI/donut — по полным totals; полосы статей — после hideEmpty (#167).
+  const rows = filterDashboardRows(section?.rows ?? [], m, hideEmpty);
   const hasPlan = rows.some((r) => r.planByMonth.some((v) => v !== 0));
   const bars = (pick: (r: DashboardRow) => number | null, percent = false) =>
     printBars(
@@ -426,6 +437,7 @@ export function BudgetDashboardView({ dashboard: d, base, onOpenRow }: Props) {
             <span className="text-sm text-muted">Клик по категории — её операции</span>
           </div>
 
+          {/* Порядок пар — issue #167: месяц → YTD → отклонения → рост. */}
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
             <BarChart
               title="Факт — месяц"
@@ -450,6 +462,28 @@ export function BudgetDashboardView({ dashboard: d, base, onOpenRow }: Props) {
               base={base}
               onOpenRow={onOpenRow}
             />
+            {hasPlan && (
+              <BarChart
+                title="План — с начала года"
+                rows={rows}
+                bars={bars((r) => ytd(r.planByMonth, m))}
+                base={base}
+                onOpenRow={onOpenRow}
+              />
+            )}
+            {hasPlan && (
+              <BarChart
+                title="Отклонение от плана — месяц"
+                rows={rows}
+                bars={bars((r) =>
+                  variance(atMonth(r.factByMonth, m), atMonth(r.planByMonth, m), r.kind)
+                )}
+                base={base}
+                bySign={bySign}
+                invertSign={false}
+                onOpenRow={onOpenRow}
+              />
+            )}
             {hasPlan && (
               <BarChart
                 title="Отклонение от плана — с начала года"

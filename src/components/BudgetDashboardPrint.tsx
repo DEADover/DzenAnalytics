@@ -48,6 +48,8 @@ interface Props {
   base: string;
   /** Какую форму листов собрать. По умолчанию обе (#165). */
   pdfForm?: BudgetPdfForm;
+  /** «Статьи без операций = Скрывать» — как на экране (#167). */
+  hideEmpty?: boolean;
 }
 
 function money(v: number | null, base: string): string {
@@ -256,6 +258,7 @@ export function BudgetDashboardPrint({
   dashboard: d,
   base,
   pdfForm = "both",
+  hideEmpty = false,
 }: Props) {
   const m = d.monthIndex;
   const monthName = monthLabelFull(d.month).replace(/\s\d+ г\.$/, "");
@@ -285,7 +288,7 @@ export function BudgetDashboardPrint({
   const sectionPages: ReactNode[] = [];
   for (const spread of spreads) {
     for (const section of d.sections) {
-      const pages = spreadPages(section.rows, spread, m, hasPlan(section));
+      const pages = spreadPages(section.rows, spread, m, hasPlan(section), hideEmpty);
       pages.forEach((page, chunkIndex) => {
         const layoutClass =
           page.columns.length >= 2 ? "print-year-charts" : "print-column";

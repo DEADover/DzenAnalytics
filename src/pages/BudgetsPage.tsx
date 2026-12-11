@@ -1468,6 +1468,7 @@ export function BudgetsPage() {
         <BudgetDashboardView
           dashboard={printDashboard}
           base={base}
+          hideEmpty={settings.hideEmptyRows}
           onOpenRow={(row) =>
             openCategory(row.category, row.subcategory, yearReport.months[reportMonthIndex], row.kind)
           }
@@ -1478,7 +1479,12 @@ export function BudgetsPage() {
           на лист. Держим её в обоих годовых видах: из каждого кнопкой рядом с
           настройками скачивается годовой отчёт. */}
       {yearView && (
-        <BudgetDashboardPrint dashboard={printDashboard} base={base} pdfForm={pdfForm} />
+        <BudgetDashboardPrint
+          dashboard={printDashboard}
+          base={base}
+          pdfForm={pdfForm}
+          hideEmpty={settings.hideEmptyRows}
+        />
       )}
 
       {/* Годовая форма (#164): отдельный корень, чтобы не смешаться с дашбордом. */}
