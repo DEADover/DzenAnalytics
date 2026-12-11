@@ -39,7 +39,14 @@ test("кнопка рядом с настройками: «Заполнить п
     await expect(page.getByRole("menuitem", { name: /Годовой отчёт/ })).toBeVisible();
     await expect(page.getByRole("menuitem", { name: /Годовая форма PDF/ })).toBeVisible();
     await page.getByRole("menuitem", { name: /Годовой отчёт/ }).click();
-    await expect(page.getByRole("dialog")).toBeVisible();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    // PDF-формы (#165): к месяцу / к году / обе — после выбора PDF.
+    await dialog.getByRole("radio", { name: /PDF/i }).click();
+    await expect(dialog.getByRole("group", { name: "Форма PDF" })).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "К месяцу" })).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "К году" })).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Обе" })).toBeVisible();
     await page.keyboard.press("Escape");
   }
 });

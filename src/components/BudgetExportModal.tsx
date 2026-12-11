@@ -1,10 +1,4 @@
-// «Выгрузка годового отчёта» — выбор формата и месяца перед скачиванием.
-//
-// Раньше это было меню под кнопкой: два пункта и втиснутая над ними сетка
-// месяцев. Формат и месяц — равноправные решения, а в меню месяц выглядел
-// припиской к пунктам, и рассказать про каждый формат было негде. В окне у обоих
-// есть место: формат выбирается карточкой с описанием, месяц — обычной сеткой, и
-// тут же видно, какой файл получится.
+// «Выгрузка годового отчёта» — выбор формата, месяца и формы PDF (#165).
 
 import { useState } from "react";
 import { Download, FileSpreadsheet, FileText, Loader2 } from "lucide-react";
@@ -14,20 +8,23 @@ import {
   budgetExportFileName,
   type BudgetExportFormat,
 } from "../lib/budgetExportName";
+import type { BudgetPdfForm } from "../lib/budgetDashboardPrint";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "./Modal";
 import { FormatChoice, type FormatOption } from "./FormatChoice";
+import { Segmented } from "./Segmented";
 
-export type { BudgetExportFormat };
+export type { BudgetExportFormat, BudgetPdfForm };
 
 interface Props {
   year: number;
-  /** Месяц отчёта, 0…11. Живёт СНАРУЖИ: по нему же строится печатная вёрстка,
-   *  которую снимает выгрузка в PDF, и к моменту скачивания она должна быть
-   *  перерисована. */
+  /** Месяц отчёта, 0…11. Живёт СНАРУЖИ: по нему же строится печатная вёрстка. */
   month: number;
   onMonthChange: (m: number) => void;
+  /** Форма PDF — тоже снаружи, чтобы печатный корень пересобрался до съёмки. */
+  pdfForm: BudgetPdfForm;
+  onPdfFormChange: (f: BudgetPdfForm) => void;
   /** Скачать. Окно само держит ожидание и закрывается по успеху. */
-  onExport: (format: BudgetExportFormat) => Promise<void>;
+  onExport: (format: BudgetExportFormat, pdfForm: BudgetPdfForm) => Promise<void>;
   onClose: () => void;
 }
 
@@ -42,7 +39,7 @@ const FORMATS: FormatOption<BudgetExportFormat>[] = [
     value: "pdf",
     label: "PDF",
     icon: FileText,
-    what: "Сводка альбомным листом, а разрезы по статьям — книжными: расходы, доходы и переводы каждый со своей страницы",
+    what: "Сводка и разрезы: план|факт колонками; формы «к месяцу», «к году» или обе",
   },
 ];
 
@@ -50,6 +47,8 @@ export function BudgetExportModal({
   year,
   month,
   onMonthChange,
+  pdfForm,
+  onPdfFormChange,
   onExport,
   onClose,
 }: Props) {
@@ -60,11 +59,10 @@ export function BudgetExportModal({
     if (busy) return;
     setBusy(true);
     try {
-      await onExport(format);
+      await onExport(format, pdfForm);
       onClose();
     } catch {
-      // Провал разбирает вызывающая сторона — она же объясняет, что случилось.
-      // Окно оставляем открытым: можно сменить формат и попробовать снова.
+      // Провал разбирает вызывающая сторона.
     } finally {
       setBusy(false);
     }
@@ -75,51 +73,68 @@ export function BudgetExportModal({
       <ModalHeader
         icon={Download}
         title={`Годовой отчёт за ${year} год`}
-        subtitle={<span className="block truncate">{budgetExportFileName(year, month, format)}</span>}
+        subtitle={
+          <span className="block truncate">
+            {budgetExportFileName(year, month, format, format === "pdf" ? pdfForm : undefined)}
+          </span>
+        }
       />
 
       <ModalBody>
         <FormatChoice options={FORMATS} value={format} onChange={setFormat} disabled={busy} />
 
-        {/* Месяц — только у PDF. В книге он переключается прямо на листе
-            «Дашборд», и выбирать его заранее не нужно: там лежат все
-            двенадцать месяцев. */}
         {format === "pdf" && (
-          <div>
-            <div className="label mb-1">Месяц отчёта</div>
-            <p className="text-xs text-muted mb-2">
-              Задаёт показатели «за месяц» и отрезок «с начала года».
-            </p>
-            <div className="grid grid-cols-4 gap-1.5">
-              {MONTHS.map((name, i) => (
-                <button
-                  key={name}
-                  type="button"
-                  onClick={() => onMonthChange(i)}
-                  disabled={busy}
-                  aria-pressed={i === month}
-                  className={clsx(
-                    "rounded-lg border px-1 py-1.5 text-xs transition-colors disabled:opacity-60",
-                    i === month
-                      ? "border-accent bg-accent/10 text-accent font-medium"
-                      : "border-transparent text-muted hover:bg-panel2"
-                  )}
-                >
-                  {name}
-                </button>
-              ))}
+          <>
+            <div>
+              <div className="label mb-1">Форма PDF</div>
+              <p className="text-xs text-muted mb-2">
+                К месяцу — план и факт месяца и рост к прошлому месяцу. К году —
+                план и факт с начала года, отклонение и рост к прошлому году.
+              </p>
+              <Segmented
+                size="sm"
+                label="Форма PDF"
+                value={pdfForm}
+                onChange={onPdfFormChange}
+                options={[
+                  { value: "month" as const, label: "К месяцу" },
+                  { value: "year" as const, label: "К году" },
+                  { value: "both" as const, label: "Обе" },
+                ]}
+              />
             </div>
-          </div>
+
+            <div>
+              <div className="label mb-1">Месяц отчёта</div>
+              <p className="text-xs text-muted mb-2">
+                Задаёт показатели «за месяц» и отрезок «с начала года».
+              </p>
+              <div className="grid grid-cols-4 gap-1.5">
+                {MONTHS.map((name, i) => (
+                  <button
+                    key={name}
+                    type="button"
+                    onClick={() => onMonthChange(i)}
+                    disabled={busy}
+                    aria-pressed={i === month}
+                    className={clsx(
+                      "rounded-lg border px-1 py-1.5 text-xs transition-colors disabled:opacity-60",
+                      i === month
+                        ? "border-accent bg-accent/10 text-accent font-medium"
+                        : "border-transparent text-muted hover:bg-panel2"
+                    )}
+                  >
+                    {name}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </>
         )}
       </ModalBody>
 
       <ModalFooter>
-        <button
-          type="button"
-          className="btn-ghost text-sm"
-          onClick={onClose}
-          disabled={busy}
-        >
+        <button type="button" className="btn-ghost text-sm" onClick={onClose} disabled={busy}>
           Отмена
         </button>
         <button type="button" className="btn-primary text-sm" onClick={run} disabled={busy}>

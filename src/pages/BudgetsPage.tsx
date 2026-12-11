@@ -115,6 +115,7 @@ import {
   budgetExportFileName,
   type BudgetExportFormat,
 } from "../lib/budgetExportName";
+import type { BudgetPdfForm } from "../lib/budgetDashboardPrint";
 import {
   YEAR_FORM_MONTH,
   budgetYearFormFileName,
@@ -552,6 +553,8 @@ export function BudgetsPage() {
     [yearReport, prevYearReport, reportMonthIndex]
   );
   const [exportOpen, setExportOpen] = useState(false);
+  /** Форма PDF годового отчёта: к месяцу / к году / обе (#165). */
+  const [pdfForm, setPdfForm] = useState<BudgetPdfForm>("both");
   /** Меню выбора: обычный годовой отчёт или годовая форма PDF (#164). */
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const exportMenuRef = useRef<HTMLDivElement>(null);
@@ -628,9 +631,16 @@ export function BudgetsPage() {
 
   /** Собрать и отдать файл. Ошибку пробрасываем: по ней окно остаётся открытым,
    *  чтобы можно было попробовать ещё раз, не проходя путь до кнопки заново. */
-  const runExport = async (format: BudgetExportFormat) => {
+  const runExport = async (format: BudgetExportFormat, form: BudgetPdfForm = pdfForm) => {
     const withTags = await askExportWithTagFilter();
-    const fileName = budgetExportFileName(year, reportMonthIndex, format);
+    // Форма PDF должна попасть в печатный корень до съёмки.
+    if (format === "pdf" && form !== pdfForm) flushSync(() => setPdfForm(form));
+    const fileName = budgetExportFileName(
+      year,
+      reportMonthIndex,
+      format,
+      format === "pdf" ? form : undefined
+    );
     try {
       if (format === "xlsx") {
         const { exportBudgetYearXlsx } = await import("../lib/budgetYearXlsx");
@@ -644,6 +654,9 @@ export function BudgetsPage() {
       } else {
         if (!withTags) flushSync(() => setExportBypassTags(true));
         try {
+          await new Promise<void>((r) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => r()))
+          );
           const { downloadDashboardPdf } = await import("../lib/budgetPdf");
           // Печатная вёрстка живёт порталом на `body` и на экране скрыта — на
           // время съёмки её показывают за краем окна (см. `downloadDashboardPdf`).
@@ -1417,6 +1430,8 @@ export function BudgetsPage() {
           year={year}
           month={reportMonthIndex}
           onMonthChange={setReportMonth}
+          pdfForm={pdfForm}
+          onPdfFormChange={setPdfForm}
           onExport={runExport}
           onClose={() => setExportOpen(false)}
         />
@@ -1462,7 +1477,9 @@ export function BudgetsPage() {
       {/* Печатная вёрстка: на экране скрыта, в PDF — единственное, что попадёт
           на лист. Держим её в обоих годовых видах: из каждого кнопкой рядом с
           настройками скачивается годовой отчёт. */}
-      {yearView && <BudgetDashboardPrint dashboard={printDashboard} base={base} />}
+      {yearView && (
+        <BudgetDashboardPrint dashboard={printDashboard} base={base} pdfForm={pdfForm} />
+      )}
 
       {/* Годовая форма (#164): отдельный корень, чтобы не смешаться с дашбордом. */}
       {yearFormOpen && <BudgetYearFormPrint form={yearForm} base={base} />}
