@@ -43,8 +43,11 @@ interface Props {
    * за месяц и с начала года (issue #167).
    */
   hideEmpty?: boolean;
-  /** Клик по категории — её операции за выбранный месяц. */
-  onOpenRow: (row: DashboardRow) => void;
+  /**
+   * Клик по категории: `month` — операции месяца, `ytd` — с января по
+   * выбранный месяц (графики «с начала года», #163).
+   */
+  onOpenRow: (row: DashboardRow, horizon: "month" | "ytd") => void;
 }
 
 function money(v: number | null, base: string): string {
@@ -450,7 +453,7 @@ export function BudgetDashboardView({
               rows={monthRows}
               bars={barsOf(monthRows, (r) => atMonth(r.factByMonth, m))}
               base={base}
-              onOpenRow={onOpenRow}
+              onOpenRow={(row) => onOpenRow(row, "month")}
             />
             {hasPlan && (
               <BarChart
@@ -458,7 +461,7 @@ export function BudgetDashboardView({
                 rows={monthRows}
                 bars={barsOf(monthRows, (r) => atMonth(r.planByMonth, m))}
                 base={base}
-                onOpenRow={onOpenRow}
+                onOpenRow={(row) => onOpenRow(row, "month")}
               />
             )}
             <BarChart
@@ -466,7 +469,7 @@ export function BudgetDashboardView({
               rows={ytdRows}
               bars={barsOf(ytdRows, (r) => ytd(r.factByMonth, m))}
               base={base}
-              onOpenRow={onOpenRow}
+              onOpenRow={(row) => onOpenRow(row, "ytd")}
             />
             {hasPlan && (
               <BarChart
@@ -474,7 +477,7 @@ export function BudgetDashboardView({
                 rows={ytdRows}
                 bars={barsOf(ytdRows, (r) => ytd(r.planByMonth, m))}
                 base={base}
-                onOpenRow={onOpenRow}
+                onOpenRow={(row) => onOpenRow(row, "ytd")}
               />
             )}
             {hasPlan && (
@@ -487,7 +490,7 @@ export function BudgetDashboardView({
                 base={base}
                 bySign={bySign}
                 invertSign={false}
-                onOpenRow={onOpenRow}
+                onOpenRow={(row) => onOpenRow(row, "month")}
               />
             )}
             {hasPlan && (
@@ -500,7 +503,7 @@ export function BudgetDashboardView({
                 base={base}
                 bySign={bySign}
                 invertSign={false}
-                onOpenRow={onOpenRow}
+                onOpenRow={(row) => onOpenRow(row, "ytd")}
               />
             )}
             <BarChart
@@ -516,7 +519,7 @@ export function BudgetDashboardView({
               percent
               bySign={bySign}
               invertSign={invertGrowth}
-              onOpenRow={onOpenRow}
+              onOpenRow={(row) => onOpenRow(row, "month")}
             />
             <BarChart
               title="Рост к прошлому году"
@@ -530,7 +533,7 @@ export function BudgetDashboardView({
               percent
               bySign={bySign}
               invertSign={invertGrowth}
-              onOpenRow={onOpenRow}
+              onOpenRow={(row) => onOpenRow(row, "ytd")}
             />
           </div>
         </div>

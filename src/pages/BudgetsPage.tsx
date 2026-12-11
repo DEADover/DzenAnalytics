@@ -575,11 +575,14 @@ export function BudgetsPage() {
   }, [transactions, year, cur]);
 
   /**
-   * Операции для годовой формы (#164): теги формы — те же теги операций, что
-   * в шапке. Пустой выбор в форме → тот же отбор, что на экране (analysisTx);
-   * иначе — свой набор. Оба года формы режутся одним фильтром.
+   * Операции для годовой формы (#164):
+   *   • «Нет» в вопросе про тег (`exportBypassTags`) — полный бюджет;
+   *   • явный выбор в форме — только эти теги операций;
+   *   • пустая форма — наследует отбор шапки (`analysisTx`).
+   * Оба года формы режутся одним фильтром.
    */
   const yearFormTx = useMemo(() => {
+    if (exportBypassTags) return transactions;
     if (budgetTagFilterActive(yearFormOpts.tags)) {
       return filterTransactionsByBudgetTags(transactions, {
         tags: yearFormOpts.tags,
@@ -589,6 +592,7 @@ export function BudgetsPage() {
     }
     return analysisTx;
   }, [
+    exportBypassTags,
     yearFormOpts.tags,
     transactions,
     tagMode,
@@ -596,7 +600,15 @@ export function BudgetsPage() {
     analysisTx,
   ]);
   const yearFormPrune =
-    budgetTagFilterActive(yearFormOpts.tags) || tagFilterOn;
+    !exportBypassTags &&
+    (budgetTagFilterActive(yearFormOpts.tags) || tagFilterOn);
+  /** Фактически применённые теги — в заголовок PDF, не «как в поле формы». */
+  const yearFormAppliedTags = useMemo(() => {
+    if (exportBypassTags) return [] as string[];
+    if (budgetTagFilterActive(yearFormOpts.tags)) return [...yearFormOpts.tags];
+    if (budgetTagFilterActive(opTags)) return [...opTags];
+    return [] as string[];
+  }, [exportBypassTags, yearFormOpts.tags, opTags]);
   const yearFormReport = useMemo(() => {
     const raw = buildBudgetYear(
       lines,
@@ -649,11 +661,11 @@ export function BudgetsPage() {
   const yearForm = useMemo(
     () =>
       buildBudgetYearForm(yearFormDashboard, {
-        // Теги уже применены к операциям; сюда — только метаданные для PDF.
-        tags: yearFormOpts.tags,
+        // Метаданные для PDF: реально применённый отбор (форма или шапка).
+        tags: new Set(yearFormAppliedTags),
         hideZeros: yearFormOpts.hideZeros,
       }),
-    [yearFormDashboard, yearFormOpts.tags, yearFormOpts.hideZeros]
+    [yearFormDashboard, yearFormAppliedTags, yearFormOpts.hideZeros]
   );
 
   const onYearFormPreview = useCallback((opts: BudgetYearFormExportOpts) => {
@@ -1142,28 +1154,37 @@ export function BudgetsPage() {
     return { out: side("expense"), in: side("income") };
   }, [transactions, inMonth, scope]);
 
-  /** Операции статьи за месяц — по умолчанию за выбранный, но годовой свод
-   *  открывает свою ячейку, поэтому месяц передаётся явно. */
+  /**
+   * Операции статьи — за месяц или с начала года до него (`horizon: "ytd"`).
+   * Тот же отбор по тегу, что у суммы на дашборде / в годовой таблице (#163).
+   */
   function openCategory(
     cat: string,
     sub: string | null,
     month = ym,
-    kind?: BudgetKind
+    kind?: BudgetKind,
+    horizon: "month" | "ytd" = "month"
   ) {
-    // Тот же отбор по тегу, что у суммы на дашборде / в годовой таблице (#163).
+    const fromYm =
+      horizon === "ytd" ? `${month.slice(0, 4)}-01` : undefined;
     const txs = transactionsForCell(
       analysisTx,
       scope,
       { kind, category: cat, subcategory: sub },
       month,
-      monthStartDay
+      monthStartDay,
+      fromYm
     );
     const label = sub ? `${cat} › ${sub}` : cat;
+    const period =
+      horizon === "ytd"
+        ? `с начала года · ${monthTitle(month)}`
+        : monthTitle(month);
     showDrill(
-      `${label} · ${monthTitle(month)}`,
+      `${label} · ${period}`,
       txs,
       "Бюджет",
-      month === ym ? cellSummary(cat, sub, kind) : undefined
+      month === ym && horizon === "month" ? cellSummary(cat, sub, kind) : undefined
     );
   }
 
@@ -1524,8 +1545,14 @@ export function BudgetsPage() {
           dashboard={printDashboard}
           base={base}
           hideEmpty={settings.hideEmptyRows}
-          onOpenRow={(row) =>
-            openCategory(row.category, row.subcategory, yearReport.months[reportMonthIndex], row.kind)
+          onOpenRow={(row, horizon) =>
+            openCategory(
+              row.category,
+              row.subcategory,
+              yearReport.months[reportMonthIndex],
+              row.kind,
+              horizon
+            )
           }
         />
       )}

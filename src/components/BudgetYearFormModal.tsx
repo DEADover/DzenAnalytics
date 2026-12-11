@@ -103,8 +103,9 @@ export function BudgetYearFormModal({
         <div>
           <div className="label mb-1">Теги</div>
           <p className="text-xs text-muted mb-2">
-            Теги операций — как в шапке бюджета. Пустой выбор — тот же отбор,
-            что на экране (или все операции, если в шапке ничего не выбрано).
+            Теги операций — как в шапке. Пустой выбор наследует отбор шапки
+            (или все операции). Отмеченный тег режет форму сам — даже если в
+            списке он один.
           </p>
           <MultiSelect
             label="Теги"
@@ -116,6 +117,7 @@ export function BudgetYearFormModal({
             unitForms={["тег", "тега", "тегов"]}
             searchPlaceholder="Найти тег"
             compactSummary
+            explicitSelection
             className="w-full"
           />
         </div>

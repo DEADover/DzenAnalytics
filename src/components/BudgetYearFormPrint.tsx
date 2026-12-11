@@ -16,7 +16,9 @@ import {
   type PrintBar,
 } from "../lib/budgetPrint";
 import { formatMoney, formatPct } from "../lib/format";
+import { tagLabel } from "../lib/operationTags";
 import type { BudgetYearForm, YearFormRow } from "../lib/budgetYearForm";
+import { useTagModeStore } from "../store/useTagModeStore";
 
 const C_GOOD = "#16A34A";
 const C_BAD = "#DC2626";
@@ -161,11 +163,12 @@ function BarColumn({
 }
 
 export function BudgetYearFormPrint({ form, base }: Props) {
+  const tagMode = useTagModeStore((s) => s.mode);
   const tagNote =
     form.tags.length === 0
       ? "Все теги"
       : form.tags.length === 1
-        ? form.tags[0]
+        ? tagLabel(form.tags[0]!, tagMode)
         : `${form.tags.length} тега`;
 
   return createPortal(

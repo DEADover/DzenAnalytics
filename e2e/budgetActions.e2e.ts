@@ -51,7 +51,7 @@ test("кнопка рядом с настройками: «Заполнить п
   }
 });
 
-test("годовая форма PDF: тег операции, год и нулевые строки (#164)", async ({ page, zen }) => {
+test("годовая форма PDF: явный тег операции режет сумму (#164)", async ({ page, zen }) => {
   zen.patchFull = (diff) => {
     const sample = diff.transaction.find((tx) => tx.outcome > 0 && tx.income === 0)!;
     return {
@@ -62,9 +62,17 @@ test("годовая форма PDF: тег операции, год и нуле
           ...sample,
           id: "year-form-assets",
           date: "2026-10-05",
-          outcome: 200,
+          outcome: 217,
           income: 0,
           comment: "Вклад #Assets",
+        },
+        {
+          ...sample,
+          id: "year-form-plain",
+          date: "2026-10-06",
+          outcome: 383,
+          income: 0,
+          comment: "Без тега",
         },
       ],
     };
@@ -80,12 +88,21 @@ test("годовая форма PDF: тег операции, год и нуле
   await expect(dialog.getByLabel("Год формы")).toBeVisible();
   const tags = dialog.getByRole("button", { name: /^Теги/ });
   await expect(tags).toBeVisible();
+  await expect(tags).toHaveAccessibleName(/Теги:.*Все/);
   await tags.click();
   const assets = page.getByRole("checkbox", { name: "#Assets" });
   await expect(assets).toBeVisible();
+  await expect(assets).not.toBeChecked();
   await assets.check();
+  await expect(assets).toBeChecked();
+  // Явный выбор одного тега не схлопывается в «Все» (даже если тег в списке один).
   await expect(tags).toHaveAccessibleName(/Теги:.*1/);
   await page.keyboard.press("Escape");
+  // Печатный корень уже пересобран: факт по тегу 217, без 383 без тега.
+  const printRoot = page.locator(".print-year-form-root");
+  await expect(printRoot).toContainText("217");
+  await expect(printRoot).not.toContainText("383");
+  await expect(printRoot).toContainText("#Assets");
   await expect(dialog.getByRole("group", { name: "Нулевые строки" })).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Скачать PDF" })).toBeVisible();
   await page.keyboard.press("Escape");
