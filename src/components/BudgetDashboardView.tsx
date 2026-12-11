@@ -348,17 +348,23 @@ export function BudgetDashboardView({
   const yFact = (t: typeof e) => ytd(t.factByMonth, m);
   const yPlan = (t: typeof e) => ytd(t.planByMonth, m);
 
-  // KPI/donut — по полным totals; полосы статей — после hideEmpty (#167).
-  const rows = filterDashboardRows(section?.rows ?? [], m, hideEmpty);
-  const hasPlan = rows.some((r) => r.planByMonth.some((v) => v !== 0));
-  const bars = (pick: (r: DashboardRow) => number | null, percent = false) =>
+  // KPI/donut — по полным totals; полосы — hideEmpty по горизонту блока (#167).
+  const allRows = section?.rows ?? [];
+  const monthRows = filterDashboardRows(allRows, m, hideEmpty, "month");
+  const ytdRows = filterDashboardRows(allRows, m, hideEmpty, "ytd");
+  const hasPlan = allRows.some((r) => r.planByMonth.some((v) => v !== 0));
+  const barsOf = (
+    rows: DashboardRow[],
+    pick: (r: DashboardRow) => number | null,
+    percent = false
+  ) =>
     printBars(
       rows.map((r) => ({ label: r.label, value: pick(r) })),
       percent ? { cap: PCT_CAP } : {}
     );
 
   const bySign = section?.key !== "transfer";
-  const invertSign = section?.key === "expense";
+  const invertGrowth = section?.key === "expense";
 
   return (
     <div className="space-y-6">
@@ -441,32 +447,32 @@ export function BudgetDashboardView({
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
             <BarChart
               title="Факт — месяц"
-              rows={rows}
-              bars={bars((r) => atMonth(r.factByMonth, m))}
+              rows={monthRows}
+              bars={barsOf(monthRows, (r) => atMonth(r.factByMonth, m))}
               base={base}
               onOpenRow={onOpenRow}
             />
             {hasPlan && (
               <BarChart
                 title="План — месяц"
-                rows={rows}
-                bars={bars((r) => atMonth(r.planByMonth, m))}
+                rows={monthRows}
+                bars={barsOf(monthRows, (r) => atMonth(r.planByMonth, m))}
                 base={base}
                 onOpenRow={onOpenRow}
               />
             )}
             <BarChart
               title="Факт — с начала года"
-              rows={rows}
-              bars={bars((r) => ytd(r.factByMonth, m))}
+              rows={ytdRows}
+              bars={barsOf(ytdRows, (r) => ytd(r.factByMonth, m))}
               base={base}
               onOpenRow={onOpenRow}
             />
             {hasPlan && (
               <BarChart
                 title="План — с начала года"
-                rows={rows}
-                bars={bars((r) => ytd(r.planByMonth, m))}
+                rows={ytdRows}
+                bars={barsOf(ytdRows, (r) => ytd(r.planByMonth, m))}
                 base={base}
                 onOpenRow={onOpenRow}
               />
@@ -474,8 +480,8 @@ export function BudgetDashboardView({
             {hasPlan && (
               <BarChart
                 title="Отклонение от плана — месяц"
-                rows={rows}
-                bars={bars((r) =>
+                rows={monthRows}
+                bars={barsOf(monthRows, (r) =>
                   variance(atMonth(r.factByMonth, m), atMonth(r.planByMonth, m), r.kind)
                 )}
                 base={base}
@@ -487,8 +493,8 @@ export function BudgetDashboardView({
             {hasPlan && (
               <BarChart
                 title="Отклонение от плана — с начала года"
-                rows={rows}
-                bars={bars((r) =>
+                rows={ytdRows}
+                bars={barsOf(ytdRows, (r) =>
                   variance(ytd(r.factByMonth, m), ytd(r.planByMonth, m), r.kind)
                 )}
                 base={base}
@@ -499,8 +505,9 @@ export function BudgetDashboardView({
             )}
             <BarChart
               title="Рост к прошлому месяцу"
-              rows={rows}
-              bars={bars(
+              rows={monthRows}
+              bars={barsOf(
+                monthRows,
                 (r) =>
                   growth(atMonth(r.factByMonth, m), prevMonth(r.factByMonth, r.prevFactByMonth, m)),
                 true
@@ -508,17 +515,21 @@ export function BudgetDashboardView({
               base={base}
               percent
               bySign={bySign}
-              invertSign={invertSign}
+              invertSign={invertGrowth}
               onOpenRow={onOpenRow}
             />
             <BarChart
               title="Рост к прошлому году"
-              rows={rows}
-              bars={bars((r) => growth(ytd(r.factByMonth, m), ytd(r.prevFactByMonth, m)), true)}
+              rows={ytdRows}
+              bars={barsOf(
+                ytdRows,
+                (r) => growth(ytd(r.factByMonth, m), ytd(r.prevFactByMonth, m)),
+                true
+              )}
               base={base}
               percent
               bySign={bySign}
-              invertSign={invertSign}
+              invertSign={invertGrowth}
               onOpenRow={onOpenRow}
             />
           </div>

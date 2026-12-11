@@ -156,18 +156,31 @@ export function variance(fact: number, plan: number, kind: BudgetKind): number {
 }
 
 /**
- * Есть ли у строки план или факт на выбранном горизонте дашборда (issue #167).
+ * Горизонт «есть ли движение» для hideEmpty (#167).
  *
- * Смотрим и месяц, и YTD до `monthIndex`: статья с нулями в месяце, но с
- * накоплением с начала года остаётся — иначе годовые диаграммы опустели бы
- * зря. Скрываем только когда и месяц, и YTD пусты (план = факт = 0).
+ * `month` / `ytd` — для конкретного блока диаграмм (месяц и с начала года
+ * режутся раздельно). `any` — запасной вариант «месяц ИЛИ YTD».
  */
-export function dashboardRowHasActivity(row: DashboardRow, monthIndex: number): boolean {
+export type DashboardActivityHorizon = "month" | "ytd" | "any";
+
+/**
+ * Есть ли у строки план или факт на выбранном горизонте (issue #167).
+ *
+ * Критерий — нулевые план и факт за период блока, а не величина отклонения:
+ * статья с планом = фактом остаётся в блоке отклонений с нулём.
+ */
+export function dashboardRowHasActivity(
+  row: DashboardRow,
+  monthIndex: number,
+  horizon: DashboardActivityHorizon = "any"
+): boolean {
   const m = monthIndex;
   const monthPlan = atMonth(row.planByMonth, m);
   const monthFact = atMonth(row.factByMonth, m);
   const ytdPlan = ytd(row.planByMonth, m);
   const ytdFact = ytd(row.factByMonth, m);
+  if (horizon === "month") return monthPlan !== 0 || monthFact !== 0;
+  if (horizon === "ytd") return ytdPlan !== 0 || ytdFact !== 0;
   return monthPlan !== 0 || monthFact !== 0 || ytdPlan !== 0 || ytdFact !== 0;
 }
 
@@ -176,17 +189,19 @@ export function dashboardRowHasActivity(row: DashboardRow, monthIndex: number): 
  *
  * Родитель без своего движения остаётся, если жива хотя бы одна подкатегория —
  * иначе ветка потеряла бы заголовок. При `hideEmpty === false` список не трогаем.
+ * `horizon` задаёт период конкретного блока (месяц vs с начала года).
  */
 export function filterDashboardRows(
   rows: DashboardRow[],
   monthIndex: number,
-  hideEmpty: boolean
+  hideEmpty: boolean,
+  horizon: DashboardActivityHorizon = "any"
 ): DashboardRow[] {
   if (!hideEmpty) return rows;
   const keep = new Set<number>();
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i]!;
-    if (!dashboardRowHasActivity(r, monthIndex)) continue;
+    if (!dashboardRowHasActivity(r, monthIndex, horizon)) continue;
     keep.add(i);
     if (r.subcategory !== null) {
       for (let j = i - 1; j >= 0; j--) {

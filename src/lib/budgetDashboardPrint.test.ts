@@ -107,9 +107,33 @@ describe("spreadPages — одни ключи в колонках", () => {
   it("статья только с планом остаётся в plan|fact", () => {
     const plan = Array(12).fill(500);
     const rows = [row({ category: "Еда", planByMonth: plan })];
-    const alive = aliveRowsForSpread(rows, planFact.columns, 0, true);
+    const alive = aliveRowsForSpread(rows, planFact.columns, 0, true, "month", true);
     expect(alive.map((r) => r.category)).toEqual(["Еда"]);
     expect(pickPrintMeasure("plan-month", alive[0]!, 0)).toBe(500);
     expect(pickPrintMeasure("fact-month", alive[0]!, 0)).toBe(0);
+  });
+
+  it("hideEmpty по горизонту: январь скрыт в месяце февраля, жив в YTD (#167)", () => {
+    const fact = Array(12).fill(0);
+    fact[0] = 300;
+    const rows = [row({ category: "Еда", factByMonth: fact })];
+    const monthSpread = dashboardPrintSpreads("month")[0]!;
+    const ytdSpread = dashboardPrintSpreads("year")[0]!;
+    expect(spreadPages(rows, monthSpread, 1, true, true)).toEqual([]);
+    const ytdPages = spreadPages(rows, ytdSpread, 1, true, true);
+    expect(ytdPages[0]!.rows.map((r) => r.category)).toEqual(["Еда"]);
+  });
+
+  it("при Показывать нулевые план|факт остаются; отклонение 0 тоже (#167)", () => {
+    const zeros = Array(12).fill(0);
+    const eighty = Array(12).fill(80);
+    const empty = row({ category: "Пусто", planByMonth: zeros, factByMonth: zeros });
+    const exact = row({ category: "Точно", planByMonth: eighty, factByMonth: eighty });
+    const planFactPages = spreadPages([empty, exact], planFact, 0, true, false);
+    expect(planFactPages[0]!.rows.map((r) => r.category)).toEqual(["Пусто", "Точно"]);
+    const variance = dashboardPrintSpreads("month").find((s) => s.id === "variance-month")!;
+    const varPages = spreadPages([exact], variance, 0, true, true);
+    expect(varPages[0]!.rows.map((r) => r.category)).toEqual(["Точно"]);
+    expect(pickPrintMeasure("variance-month", exact, 0)).toBe(0);
   });
 });

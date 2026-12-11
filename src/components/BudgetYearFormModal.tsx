@@ -12,6 +12,8 @@ import { Modal, ModalBody, ModalFooter, ModalHeader } from "./Modal";
 import { Segmented } from "./Segmented";
 import { Select } from "./Select";
 import { budgetYearFormFileName } from "../lib/budgetYearForm";
+import { tagLabel } from "../lib/operationTags";
+import { useTagModeStore } from "../store/useTagModeStore";
 
 export interface BudgetYearFormExportOpts {
   year: number;
@@ -25,9 +27,10 @@ interface Props {
   year: number;
   /** Доступные годы для выбора. */
   years: number[];
-  /** Родительские теги текущего (или выбранного) года. */
+  /** Теги операций — тот же список, что в шапке бюджета. */
   tagOptions: string[];
-  onExport: (opts: BudgetYearFormExportOpts) => Promise<void>;
+  /** `true` — PDF отдан; `false` — отмена вопроса про тег, окно остаётся. */
+  onExport: (opts: BudgetYearFormExportOpts) => Promise<boolean>;
   onClose: () => void;
   /** Чтобы печатная вёрстка успевала пересобраться под выбранный год/теги. */
   onPreviewChange?: (opts: BudgetYearFormExportOpts) => void;
@@ -47,6 +50,7 @@ export function BudgetYearFormModal({
     return [...set].sort((a, b) => b - a);
   }, [years, initialYear]);
 
+  const tagMode = useTagModeStore((s) => s.mode);
   const [year, setYear] = useState(initialYear);
   const [tags, setTags] = useState<Set<string>>(() => new Set());
   const [hideZeros, setHideZeros] = useState(true);
@@ -67,8 +71,8 @@ export function BudgetYearFormModal({
     if (busy) return;
     setBusy(true);
     try {
-      await onExport(opts);
-      onClose();
+      const done = await onExport(opts);
+      if (done) onClose();
     } catch {
       // Ошибку показывает вызывающая сторона; окно оставляем открытым.
     } finally {
@@ -99,8 +103,8 @@ export function BudgetYearFormModal({
         <div>
           <div className="label mb-1">Теги</div>
           <p className="text-xs text-muted mb-2">
-            Пустой выбор — все статьи. Иначе в форму войдут только выбранные
-            категории и их подкатегории.
+            Теги операций — как в шапке бюджета. Пустой выбор — тот же отбор,
+            что на экране (или все операции, если в шапке ничего не выбрано).
           </p>
           <MultiSelect
             label="Теги"
@@ -108,6 +112,7 @@ export function BudgetYearFormModal({
             options={tagOptions}
             selected={tags}
             onChange={setTags}
+            labelOf={(tag) => tagLabel(tag, tagMode)}
             unitForms={["тег", "тега", "тегов"]}
             searchPlaceholder="Найти тег"
             compactSummary

@@ -23,8 +23,11 @@ interface Props {
   /** Форма PDF — тоже снаружи, чтобы печатный корень пересобрался до съёмки. */
   pdfForm: BudgetPdfForm;
   onPdfFormChange: (f: BudgetPdfForm) => void;
-  /** Скачать. Окно само держит ожидание и закрывается по успеху. */
-  onExport: (format: BudgetExportFormat, pdfForm: BudgetPdfForm) => Promise<void>;
+  /**
+   * Скачать. `true` — файл отдан, окно можно закрыть; `false` — отмена
+   * (крестик в вопросе про тег), окно остаётся.
+   */
+  onExport: (format: BudgetExportFormat, pdfForm: BudgetPdfForm) => Promise<boolean>;
   onClose: () => void;
 }
 
@@ -59,8 +62,8 @@ export function BudgetExportModal({
     if (busy) return;
     setBusy(true);
     try {
-      await onExport(format, pdfForm);
-      onClose();
+      const done = await onExport(format, pdfForm);
+      if (done) onClose();
     } catch {
       // Провал разбирает вызывающая сторона.
     } finally {

@@ -66,7 +66,10 @@ export interface BudgetYearForm {
 }
 
 export interface YearFormOptions {
-  /** Родительские теги (имена категорий). Пустой набор = без отбора. */
+  /**
+   * Имена выбранных тегов операций (метаданные для PDF). Отбор по тегу
+   * применяется к операциям до сборки дашборда — здесь строки не режутся.
+   */
   tags?: ReadonlySet<string>;
   /** Прятать статьи без плана и факта за год. По умолчанию да. */
   hideZeros?: boolean;
@@ -181,8 +184,8 @@ function sectionOf(
 ): YearFormSection | null {
   if (section.key === "transfer") return null;
   const kind: BudgetKind = section.key;
-  const tagged = filterRowsByTags(section.rows, opts.tags);
-  const allRows = tagged.map((r) => toFormRow(r, month));
+  // Отбор по тегу операций уже в дашборде; filterRowsByTags оставлен для тестов.
+  const allRows = section.rows.map((r) => toFormRow(r, month));
   const totals = totalsOf(allRows, kind);
   const rows = opts.hideZeros === false ? allRows : filterZeroRows(allRows);
   // Нечего класть на лист — раздел пропускаем. Итоги при этом уже посчитаны

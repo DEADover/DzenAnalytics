@@ -381,7 +381,19 @@ describe("filterDashboardRows — hideEmpty (#167)", () => {
     expect(filterDashboardRows([dead], 2, true)).toEqual([]);
   });
 
-  it("оставляет строку с фактом только в YTD", () => {
+  it("месячный горизонт прячет январскую активность в феврале; YTD — оставляет", () => {
+    const fact = Array(12).fill(0);
+    fact[0] = 200; // январь
+    const live = row({ category: "Еда", factByMonth: fact });
+    expect(dashboardRowHasActivity(live, 1, "month")).toBe(false);
+    expect(dashboardRowHasActivity(live, 1, "ytd")).toBe(true);
+    expect(filterDashboardRows([live], 1, true, "month")).toEqual([]);
+    expect(filterDashboardRows([live], 1, true, "ytd").map((r) => r.category)).toEqual([
+      "Еда",
+    ]);
+  });
+
+  it("оставляет строку с фактом только в YTD при горизонте any", () => {
     const fact = Array(12).fill(0);
     fact[0] = 200; // январь — в YTD марта
     const live = row({ category: "Еда", factByMonth: fact });

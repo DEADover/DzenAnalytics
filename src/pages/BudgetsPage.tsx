@@ -120,7 +120,6 @@ import {
   YEAR_FORM_MONTH,
   budgetYearFormFileName,
   buildBudgetYearForm,
-  yearFormTagOptions,
 } from "../lib/budgetYearForm";
 import {
   budgetTagFilterActive,
@@ -575,35 +574,82 @@ export function BudgetsPage() {
     return [...ys].sort((a, b) => b - a);
   }, [transactions, year, cur]);
 
-  const yearFormReport = useMemo(
-    () => buildYearReport(yearFormOpts.year),
-    [buildYearReport, yearFormOpts.year]
-  );
-  const yearFormPrevReport = useMemo(
-    () =>
-      buildBudgetYear(
-        lines,
-        transactions,
-        yearFormOpts.year - 1,
-        scope,
-        rowOrder,
-        [],
-        livePaths ?? undefined,
-        monthStartDay
-      ),
-    [lines, transactions, yearFormOpts.year, scope, rowOrder, livePaths, monthStartDay]
-  );
+  /**
+   * Операции для годовой формы (#164): теги формы — те же теги операций, что
+   * в шапке. Пустой выбор в форме → тот же отбор, что на экране (analysisTx);
+   * иначе — свой набор. Оба года формы режутся одним фильтром.
+   */
+  const yearFormTx = useMemo(() => {
+    if (budgetTagFilterActive(yearFormOpts.tags)) {
+      return filterTransactionsByBudgetTags(transactions, {
+        tags: yearFormOpts.tags,
+        mode: tagMode,
+        includePrimaryHashCategories,
+      });
+    }
+    return analysisTx;
+  }, [
+    yearFormOpts.tags,
+    transactions,
+    tagMode,
+    includePrimaryHashCategories,
+    analysisTx,
+  ]);
+  const yearFormPrune =
+    budgetTagFilterActive(yearFormOpts.tags) || tagFilterOn;
+  const yearFormReport = useMemo(() => {
+    const raw = buildBudgetYear(
+      lines,
+      yearFormTx,
+      yearFormOpts.year,
+      scope,
+      rowOrder,
+      plannedAsPlan,
+      livePaths ?? undefined,
+      monthStartDay
+    );
+    return yearFormPrune ? pruneYearReportWithoutFact(raw) : raw;
+  }, [
+    lines,
+    yearFormTx,
+    yearFormOpts.year,
+    scope,
+    rowOrder,
+    plannedAsPlan,
+    livePaths,
+    monthStartDay,
+    yearFormPrune,
+  ]);
+  const yearFormPrevReport = useMemo(() => {
+    const raw = buildBudgetYear(
+      lines,
+      yearFormTx,
+      yearFormOpts.year - 1,
+      scope,
+      rowOrder,
+      [],
+      livePaths ?? undefined,
+      monthStartDay
+    );
+    return yearFormPrune ? pruneYearReportWithoutFact(raw) : raw;
+  }, [
+    lines,
+    yearFormTx,
+    yearFormOpts.year,
+    scope,
+    rowOrder,
+    livePaths,
+    monthStartDay,
+    yearFormPrune,
+  ]);
   const yearFormDashboard = useMemo(
     () => buildBudgetDashboard(yearFormReport, yearFormPrevReport, YEAR_FORM_MONTH),
     [yearFormReport, yearFormPrevReport]
   );
-  const yearFormTagList = useMemo(
-    () => yearFormTagOptions(yearFormDashboard),
-    [yearFormDashboard]
-  );
   const yearForm = useMemo(
     () =>
       buildBudgetYearForm(yearFormDashboard, {
+        // Теги уже применены к операциям; сюда — только метаданные для PDF.
         tags: yearFormOpts.tags,
         hideZeros: yearFormOpts.hideZeros,
       }),
@@ -615,10 +661,11 @@ export function BudgetsPage() {
   }, []);
 
   /**
-   * Спросить, учитывать ли отбор по тегу в файле. `true` — как на экране,
-   * `false` — полный бюджет. Без отбора вопрос не задаём.
+   * Спросить, учитывать ли отбор по тегу в файле.
+   * `true` — как на экране; `false` — полный бюджет; `null` — отмена выгрузки
+   * (крестик / Escape / клик по фону). Без отбора вопрос не задаём.
    */
-  const askExportWithTagFilter = async (): Promise<boolean> => {
+  const askExportWithTagFilter = async (): Promise<boolean | null> => {
     if (!budgetTagFilterActive(opTags)) return true;
     return confirm({
       title: "Учесть отбор по тегу?",
@@ -629,10 +676,14 @@ export function BudgetsPage() {
     });
   };
 
-  /** Собрать и отдать файл. Ошибку пробрасываем: по ней окно остаётся открытым,
-   *  чтобы можно было попробовать ещё раз, не проходя путь до кнопки заново. */
-  const runExport = async (format: BudgetExportFormat, form: BudgetPdfForm = pdfForm) => {
+  /** Собрать и отдать файл. `false` — отмена вопроса про тег; ошибку
+   *  пробрасываем, чтобы окно выгрузки осталось открытым. */
+  const runExport = async (
+    format: BudgetExportFormat,
+    form: BudgetPdfForm = pdfForm
+  ): Promise<boolean> => {
     const withTags = await askExportWithTagFilter();
+    if (withTags === null) return false;
     // Форма PDF должна попасть в печатный корень до съёмки.
     if (format === "pdf" && form !== pdfForm) flushSync(() => setPdfForm(form));
     const fileName = budgetExportFileName(
@@ -676,10 +727,12 @@ export function BudgetsPage() {
       );
       throw e;
     }
+    return true;
   };
 
-  const runYearFormExport = async (opts: BudgetYearFormExportOpts) => {
+  const runYearFormExport = async (opts: BudgetYearFormExportOpts): Promise<boolean> => {
     const withTags = await askExportWithTagFilter();
+    if (withTags === null) return false;
     // Превью уже синхронизировано через onPreviewChange; два кадра — чтобы
     // React успел дорисовать печатный корень перед съёмкой.
     setYearFormOpts(opts);
@@ -704,6 +757,7 @@ export function BudgetsPage() {
       );
       throw e;
     }
+    return true;
   };
 
   // ── Заполнение по среднему ──
@@ -1096,8 +1150,9 @@ export function BudgetsPage() {
     month = ym,
     kind?: BudgetKind
   ) {
+    // Тот же отбор по тегу, что у суммы на дашборде / в годовой таблице (#163).
     const txs = transactionsForCell(
-      transactions,
+      analysisTx,
       scope,
       { kind, category: cat, subcategory: sub },
       month,
@@ -1441,7 +1496,7 @@ export function BudgetsPage() {
         <BudgetYearFormModal
           year={yearFormOpts.year}
           years={formYears}
-          tagOptions={yearFormTagList}
+          tagOptions={opTagOptions}
           onPreviewChange={onYearFormPreview}
           onExport={runYearFormExport}
           onClose={() => setYearFormOpen(false)}

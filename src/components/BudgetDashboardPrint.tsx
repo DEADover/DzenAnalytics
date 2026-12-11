@@ -4,6 +4,7 @@ import {
   atMonth,
   achievement,
   growth,
+  prevMonth,
   ytd,
   type BudgetDashboard,
   type DashboardRow,
@@ -224,6 +225,7 @@ function Kpi({
   base,
   tone,
   withTransfers,
+  compareLabel = "к прошлому году",
 }: {
   title: string;
   fact: number;
@@ -232,6 +234,8 @@ function Kpi({
   base: string;
   tone: "expense" | "income" | "delta";
   withTransfers?: number;
+  /** Подпись роста: «к прошлому месяцу» или «к прошлому году». */
+  compareLabel?: string;
 }) {
   const g = growth(fact, prev);
   const goodGrowth = g !== null && (tone === "expense" ? g < 0 : g >= 0);
@@ -246,7 +250,7 @@ function Kpi({
         {plan !== null && <span>План {money(plan, base)}</span>}
         {g !== null && (
           <span className={goodGrowth ? "print-up" : "print-down"}>
-            {g >= 0 ? "▲" : "▼"} {formatPct(Math.abs(g))} к прошлому году
+            {g >= 0 ? "▲" : "▼"} {formatPct(Math.abs(g))} {compareLabel}
           </span>
         )}
       </div>
@@ -300,7 +304,9 @@ export function BudgetDashboardPrint({
             <header className="print-head print-head-slim">
               <h2>
                 {section.title} · {spread.title.toLowerCase()}
-                {pages.length > 1 ? ` · ${chunkIndex + 1} из ${pages.length}` : ""}
+                {pages.length > 1
+                  ? ` · Страница ${chunkIndex + 1} из ${pages.length}`
+                  : ""}
               </h2>
               <p>
                 {monthName} {d.year}
@@ -322,7 +328,11 @@ export function BudgetDashboardPrint({
                   base={base}
                   percent={c.percent}
                   bySign={!!c.bySign && section.key !== "transfer"}
-                  invertSign={section.key === "expense"}
+                  // Отклонение уже со знаком «плюс = хорошо»; инверсия только у роста расходов.
+                  invertSign={
+                    section.key === "expense" &&
+                    (c.measure === "growth-month" || c.measure === "growth-year")
+                  }
                 />
               ))}
             </div>
@@ -374,10 +384,15 @@ export function BudgetDashboardPrint({
               title="Расходы за месяц"
               fact={mFact(e)}
               plan={mPlan(e)}
-              prev={atMonth(e.prevFactByMonth, m)}
+              prev={
+                pdfForm === "month"
+                  ? prevMonth(e.factByMonth, e.prevFactByMonth, m)
+                  : atMonth(e.prevFactByMonth, m)
+              }
               base={base}
               tone="expense"
               withTransfers={e.hasTransfers ? atMonth(e.factAllByMonth, m) : undefined}
+              compareLabel={pdfForm === "month" ? "к прошлому месяцу" : "к прошлому году"}
             />
             <Kpi
               title="Расходы с начала года"

@@ -5,10 +5,14 @@ import { create } from "zustand";
  *
  * Instead of a `useConfirm()` hook + Provider boilerplate, this file
  * exposes a plain `confirm({ title, message, tone })` function that
- * returns a `Promise<boolean>`. The Promise resolves to `true` when
- * the user clicks Confirm, `false` on Cancel / Escape / backdrop
- * click. Callable from anywhere — React component, async handler,
- * non-React code path.
+ * returns a `Promise<boolean | null>`:
+ *   • `true`  — кнопка подтверждения;
+ *   • `false` — кнопка отмены («Нет» / «Отмена»);
+ *   • `null`  — закрытие без выбора (крестик, Escape, клик по фону).
+ *
+ * Для обычных «продолжить / не продолжать» достаточно `if (!ok) return`:
+ * и `false`, и `null` отсекают действие. Трёхпозиционный сценарий
+ * (Да / Нет / отмена выгрузки) различает `false` и `null` явно.
  *
  *   const ok = await confirm({
  *     title: "Отключить токен Дзен-мани?",
@@ -23,6 +27,9 @@ import { create } from "zustand";
  */
 
 export type ConfirmTone = "primary" | "danger" | "warning";
+
+/** `true` — Да; `false` — Нет/Отмена; `null` — закрыли без выбора. */
+export type ConfirmResult = boolean | null;
 
 export interface ConfirmOptions {
   /** Bold one-liner at the top of the dialog. Optional. */
@@ -41,9 +48,9 @@ interface ConfirmState {
   isOpen: boolean;
   options: ConfirmOptions | null;
   /** Internal — set by `confirm()`, called by close(). */
-  _resolve: ((value: boolean) => void) | null;
-  show: (opts: ConfirmOptions) => Promise<boolean>;
-  close: (result: boolean) => void;
+  _resolve: ((value: ConfirmResult) => void) | null;
+  show: (opts: ConfirmOptions) => Promise<ConfirmResult>;
+  close: (result: ConfirmResult) => void;
 }
 
 export const useConfirmStore = create<ConfirmState>((set, get) => ({
@@ -51,11 +58,11 @@ export const useConfirmStore = create<ConfirmState>((set, get) => ({
   options: null,
   _resolve: null,
   show: (opts) =>
-    new Promise<boolean>((resolve) => {
+    new Promise<ConfirmResult>((resolve) => {
       // If another dialog was somehow still in flight, dismiss it as
       // cancelled before opening the new one.
       const prev = get()._resolve;
-      if (prev) prev(false);
+      if (prev) prev(null);
       set({ isOpen: true, options: opts, _resolve: resolve });
     }),
   close: (result) => {
@@ -70,6 +77,6 @@ export const useConfirmStore = create<ConfirmState>((set, get) => ({
  * importing the store directly. Mirrors the native `window.confirm`
  * signature shape but with a richer options object.
  */
-export function confirm(opts: ConfirmOptions): Promise<boolean> {
+export function confirm(opts: ConfirmOptions): Promise<ConfirmResult> {
   return useConfirmStore.getState().show(opts);
 }

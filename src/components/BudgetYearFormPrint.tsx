@@ -268,7 +268,7 @@ export function BudgetYearFormPrint({ form, base }: Props) {
                   color={C_GOOD}
                   base={base}
                   bySign
-                  invertSign={section.key === "expense"}
+                  invertSign={false}
                 />
                 <BarColumn
                   title="Рост к прошлому году"

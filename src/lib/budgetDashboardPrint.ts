@@ -215,23 +215,26 @@ export function paginateSpreadRows(
 }
 
 /**
- * Оставить статьи, у которых хоть в одной колонке разворота есть значение.
- * Статья с планом без факта остаётся — иначе пропадёт смысл смотреть план.
+ * Оставить статьи с планом или фактом на горизонте разворота.
+ *
+ * Не смотрим на величину отклонения/роста: план = факт → отклонение 0
+ * остаётся на листе; при «Показывать» нулевые план и факт тоже остаются
+ * (#167).
  */
 export function aliveRowsForSpread(
   rows: DashboardRow[],
   columns: PrintColumnSpec[],
   monthIndex: number,
-  hasPlan: boolean
+  hasPlan: boolean,
+  /** Горизонт разворота: month / year → month / ytd. */
+  form: "month" | "year" = "month",
+  hideEmpty = false
 ): DashboardRow[] {
   const cols = columns.filter((c) => !c.needsPlan || hasPlan);
   if (cols.length === 0) return [];
-  return rows.filter((r) =>
-    cols.some((c) => {
-      const v = pickPrintMeasure(c.measure, r, monthIndex);
-      return v !== null && v !== 0;
-    })
-  );
+  const horizon = form === "month" ? "month" : "ytd";
+  // hideEmpty=false — все строки, включая нули; иначе режем по периоду блока.
+  return filterDashboardRows(rows, monthIndex, hideEmpty, horizon);
 }
 
 /** Колонки разворота с учётом «есть ли план у раздела». */
@@ -251,14 +254,19 @@ export function spreadPages(
   spread: PrintSpreadSpec,
   monthIndex: number,
   hasPlan: boolean,
-  /** «Статьи без операций = Скрывать» — общий фильтр с экраном (#167). */
+  /** «Статьи без операций = Скрывать» — по горизонту этого разворота (#167). */
   hideEmpty = false
 ): { columns: PrintColumnSpec[]; rows: DashboardRow[] }[] {
   const columns = visibleColumns(spread, hasPlan);
   if (columns.length === 0) return [];
-  // Сначала hideEmpty по горизонту месяца/YTD, потом — «есть значение в колонках».
-  const scoped = filterDashboardRows(rows, monthIndex, hideEmpty);
-  const alive = aliveRowsForSpread(scoped, columns, monthIndex, hasPlan);
+  const alive = aliveRowsForSpread(
+    rows,
+    columns,
+    monthIndex,
+    hasPlan,
+    spread.form,
+    hideEmpty
+  );
   if (alive.length === 0) return [];
   // Если из пары осталась одна колонка (нет плана) — рисуем single.
   const layout = columns.length >= 2 ? spread.layout : "single";

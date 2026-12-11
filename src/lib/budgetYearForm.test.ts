@@ -199,7 +199,7 @@ describe("buildBudgetYearForm", () => {
     expect(expHidden.totals.planYtd).toBe(expShown.totals.planYtd);
   });
 
-  it("итог после отбора по тегу не включает чужие статьи", () => {
+  it("tags в форме — метаданные, строки дашборда не режет", () => {
     const dash = dashboardFor(
       2026,
       [line({ amount: 100 }), line({ category: "Такси", amount: 50, id: "taxi" })],
@@ -208,16 +208,28 @@ describe("buildBudgetYearForm", () => {
         tx({ date: "2026-01-11", amountBase: 40, category: "Такси", id: "t-taxi" }),
       ]
     );
-    const all = buildBudgetYearForm(dash);
-    const onlyFood = buildBudgetYearForm(dash, { tags: new Set(["Еда"]) });
-    const expAll = all.sections.find((s) => s.key === "expense")!;
-    const expFood = onlyFood.sections.find((s) => s.key === "expense")!;
-    expect(expFood.rows.every((r) => r.category === "Еда")).toBe(true);
-    expect(expFood.totals.factYtd).toBe(80);
-    expect(expAll.totals.factYtd).toBe(120);
+    const withMeta = buildBudgetYearForm(dash, { tags: new Set(["#Assets"]) });
+    expect(withMeta.tags).toEqual(["#Assets"]);
+    const exp = withMeta.sections.find((s) => s.key === "expense")!;
+    expect(exp.totals.factYtd).toBe(120);
+    expect(exp.rows.map((r) => r.category).sort()).toEqual(["Еда", "Такси"]);
   });
 
-  it("yearFormTagOptions отдаёт родительские теги", () => {
+  it("filterRowsByTags оставляет ветку категории", () => {
+    const dash = dashboardFor(
+      2026,
+      [line({ amount: 100 }), line({ category: "Такси", amount: 50, id: "taxi" })],
+      [
+        tx({ date: "2026-01-10", amountBase: 80, category: "Еда" }),
+        tx({ date: "2026-01-11", amountBase: 40, category: "Такси", id: "t-taxi" }),
+      ]
+    );
+    const expense = dash.sections.find((s) => s.key === "expense")!;
+    const onlyFood = filterRowsByTags(expense.rows, new Set(["Еда"]));
+    expect(onlyFood.every((r) => r.category === "Еда")).toBe(true);
+  });
+
+  it("yearFormTagOptions отдаёт родительские категории дашборда", () => {
     const tags = yearFormTagOptions(
       dashboardFor(2026, [line({ amount: 10 })], [tx({ date: "2026-01-10", amountBase: 10 })])
     );
