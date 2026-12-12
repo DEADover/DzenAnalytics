@@ -1,0 +1,255 @@
+import type { Locator, Page } from "@playwright/test";
+import { test, expect, connectZen, horizontalOverflow, readMeta } from "./harness";
+import { TODAY } from "./fixtures/zenAccount";
+
+test.use({ reducedMotion: "reduce" });
+const graph = (page: Page) => page.getByRole("region", { name: "График остатков по счетам" });
+const side = (page: Page) => page.getByRole("switch", { name: "График справа" });
+const row = (page: Page, name: string) => page.locator("table.acc-table").getByRole("row")
+  .filter({ has: page.getByText(name, { exact: true }) });
+async function shot(page: Page, name: string) {
+  if (process.env.E2E_SHOTS) {
+    await page.mouse.move(5, 5);
+    await page.screenshot({ animations: "disabled", path: `${process.env.E2E_SHOTS}/${name}.png` });
+  }
+}
+async function checkBalance(page: Page, chart: Locator, balance: RegExp) {
+  const grid = chart.locator(".recharts-cartesian-grid");
+  await grid.scrollIntoViewIfNeeded();
+  const { x, y, width, height } = (await grid.boundingBox())!;
+  await page.mouse.move(x + width / 2, y + height / 2);
+  await page.mouse.move(x + width - 1, y + height / 2);
+  await expect(chart.locator(".recharts-tooltip-wrapper")).toContainText(balance);
+  await page.mouse.move(5, 5);
+}
+
+test("график справа закреплён, настройка сохраняется, узкий экран возвращает нижний вид", async ({ page, zen }) => {
+  zen.patchFull = (diff) => ({
+    ...diff, account: [...diff.account, ...Array.from({ length: 28 }, (_, i) => ({
+      ...diff.account[0], id: "extra-" + i, title: "Счёт " + (i + 1), balance: 10000 - i * 100,
+    }))],
+  });
+  await connectZen(page, "/accounts");
+  const chart = graph(page);
+  await expect(side(page)).not.toBeChecked();
+  await side(page).click();
+  await expect.poll(async () => (await readMeta<{ chartOnRight: boolean }>(page, "accountsView"))?.chartOnRight).toBe(true);
+  await page.reload();
+  await expect(side(page)).toBeChecked();
+  await expect(page.getByRole("button", { name: "К графику", exact: true })).toHaveCount(0);
+  await expect(chart.locator(".recharts-cartesian-grid")).toBeVisible();
+  const table = page.locator("table.acc-table");
+  expect((await chart.boundingBox())!.x).toBeGreaterThan((await table.boundingBox())!.width);
+  await expect(chart).toBeInViewport({ ratio: 0.99 });
+  await shot(page, "accounts-side");
+  const list = page.getByRole("region", { name: "Список счетов", exact: true });
+  const controls = page.getByRole("group", { name: "Управление списком счетов" });
+  const header = table.locator("thead");
+  const positions = async () => Promise.all([chart, controls, header].map(async (item) => (await item.boundingBox())!.y));
+  const before = await positions();
+  const target = row(page, "Счёт 15");
+  await expect(target).not.toBeInViewport();
+  await list.hover();
+  await page.mouse.wheel(0, 400);
+  const scrollTop = () => list.evaluate((item) => item.scrollTop);
+  await expect.poll(scrollTop).toBeGreaterThan(0);
+  expect(await positions()).toEqual(before);
+  await target.scrollIntoViewIfNeeded();
+  await expect(target).toBeInViewport({ ratio: 0.99 });
+  const offset = await scrollTop();
+  expect(await positions()).toEqual(before);
+  await target.click();
+  await expect(chart).toContainText("Остаток по счёту: Счёт 15");
+  expect(await scrollTop()).toBe(offset);
+  await shot(page, "accounts-side-sticky");
+  await header.getByText("Остаток", { exact: true }).click();
+  await expect.poll(scrollTop).toBe(0);
+  await chart.getByRole("button", { name: "Все счета", exact: true }).click();
+  await page.setViewportSize({ width: 1280, height: 680 });
+  await expect(chart).toBeInViewport({ ratio: 0.99 });
+  expect(await horizontalOverflow(page)).toBe(0);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await expect(chart).toBeInViewport({ ratio: 0.99 });
+  await shot(page, "accounts-side-short");
+  await page.setViewportSize({ width: 1280, height: 640 });
+  await expect(chart).toBeInViewport({ ratio: 0.99 });
+  await expect(chart.locator(".recharts-cartesian-grid")).toBeVisible();
+  await page.setViewportSize({ width: 1024, height: 820 });
+  await expect(side(page)).toBeHidden();
+  await expect(list).toHaveCount(0);
+  await expect(row(page, "Т-Банк").getByRole("button", { name: "К графику" })).toBeVisible();
+  expect((await chart.boundingBox())!.y).toBeGreaterThan((await table.boundingBox())!.y);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(side(page)).toBeChecked();
+});
+
+test("«График справа» общий для Движения и Капитала, в Движении прокручивается только список", async ({ page, zen }) => {
+  zen.patchFull = (diff) => {
+    const extra = Array.from({ length: 14 }, (_, i) => ({
+      ...diff.account[0], id: "flow-" + i, title: "Счёт " + (i + 1), balance: 8000 - i * 100,
+    }));
+    return {
+      ...diff, account: [...diff.account, ...extra],
+      transaction: [...diff.transaction, ...extra.map((a) => ({
+        ...diff.transaction[0], id: "tx-" + a.id, date: TODAY, income: a.balance, outcome: 0,
+        incomeAccount: a.id, outcomeAccount: a.id, incomeInstrument: a.instrument, outcomeInstrument: a.instrument,
+      }))],
+    };
+  };
+  await connectZen(page, "/accounts");
+  await side(page).click();
+  await page.getByRole("tab", { name: "Движение" }).click();
+  await expect(side(page)).toBeChecked();
+  const movement = page.getByRole("region", { name: "График движения по счетам" });
+  const list = page.getByRole("region", { name: "Список счетов", exact: true });
+  const toChart = row(page, "Т-Банк").getByRole("button", { name: "К графику" });
+  await expect(toChart).toHaveCount(0);
+  await expect(movement.locator(".recharts-cartesian-grid")).toBeVisible();
+  await expect(movement).toBeInViewport({ ratio: 0.99 });
+  const box = (await list.boundingBox())!;
+  expect((await movement.boundingBox())!.x).toBeGreaterThanOrEqual(box.x + box.width);
+  await shot(page, "accounts-flow-side");
+  const top = (await movement.boundingBox())!.y;
+  await list.hover();
+  await page.mouse.wheel(0, 360);
+  await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  expect((await movement.boundingBox())!.y).toBe(top);
+  await row(page, "Т-Банк").click();
+  await expect(movement).toContainText("Изменение по счёту: Т-Банк");
+  await shot(page, "accounts-flow-selected");
+  await page.setViewportSize({ width: 1280, height: 680 });
+  await expect(movement).toBeInViewport({ ratio: 0.99 });
+  expect(await list.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  // Тип уже показан под названием счёта, его отдельная колонка скрыта.
+  expect(await list.locator("thead button .truncate:visible").evaluateAll((labels) =>
+    labels.filter((label) => label.scrollWidth > label.clientWidth).map((label) => label.textContent)
+  )).toEqual([]);
+  await shot(page, "accounts-flow-short");
+  expect(await horizontalOverflow(page)).toBe(0);
+  await page.setViewportSize({ width: 1280, height: 640 });
+  await expect(movement).toBeInViewport({ ratio: 0.99 });
+  await page.setViewportSize({ width: 1024, height: 820 });
+  await expect(side(page)).toBeHidden();
+  await expect(toChart).toBeVisible();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(side(page)).toBeChecked();
+  await page.getByRole("button", { name: "Карточки", exact: true }).click();
+  await expect(movement).toContainText("Изменение по счёту: Т-Банк");
+  await shot(page, "accounts-flow-cards");
+  await side(page).click();
+  await expect(page.getByRole("button", { name: "К графику", exact: true }).first()).toBeVisible();
+  await page.getByRole("tab", { name: "Капитал" }).click();
+  await expect(side(page)).not.toBeChecked();
+  await expect(graph(page)).toContainText("Остаток по счёту: Т-Банк");
+  await page.getByRole("tab", { name: "Движение" }).click();
+  await side(page).click();
+  await expect.poll(async () => (await readMeta<{ chartOnRight: boolean }>(page, "accountsView"))?.chartOnRight).toBe(true);
+  await page.reload();
+  await expect(side(page)).toBeChecked();
+  await expect(movement).toBeInViewport({ ratio: 0.99 });
+});
+
+test("выбор в таблице и вкладах общий, исключения и сохранённый фильтр действуют на обе линии", async ({ page, zen }) => {
+  zen.patchFull = (diff) => ({
+    ...diff, account: [...diff.account, {
+      ...diff.account[0], id: "deposit-spring", title: "Весенний вклад", type: "deposit",
+      balance: 300000, startBalance: 300000, startDate: "2026-09-01", percent: 16,
+      capitalization: true, endDateOffset: 12, endDateOffsetInterval: "month", payoffStep: 1, payoffInterval: "month",
+    }],
+  });
+  await connectZen(page, "/accounts");
+  await side(page).click();
+  const chart = graph(page);
+  await page.getByRole("button", { name: "Всё", exact: true }).click();
+  await chart.getByRole("button", { name: "Накопления", exact: true }).click();
+  await row(page, "Т-Банк").click();
+  const deposit = page.getByRole("table", { name: "Вклады" }).getByText("Весенний вклад");
+  await deposit.click({ modifiers: ["ControlOrMeta"] });
+  await expect(row(page, "Весенний вклад")).toHaveAttribute("aria-selected", "true");
+  await expect(chart).toContainText("Выбрано счетов: 2");
+  await expect(chart).toContainText(/Итого.*384\s250/);
+  const table = page.getByRole("region", { name: "Таблица вкладов" });
+  const list = page.getByRole("region", { name: "Список счетов", exact: true });
+  const panel = page.locator(".accounts-panel");
+  const card = page.locator(".card-tray").filter({ has: table });
+  await expect(table).toHaveCount(1);
+  await expect(list.getByRole("table", { name: "Вклады" })).toHaveCount(0);
+  await expect(table.getByRole("columnheader").getByRole("button")).toHaveCount(8);
+  for (const width of [1280, 1440]) {
+    await page.setViewportSize({ width, height: width === 1280 ? 900 : 1340 });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    // После resize высота панели обновляется в следующем кадре. Обе
+    // границы измеряем одновременно, чтобы не смешать две раскладки.
+    const layout = await panel.or(card).evaluateAll(([panel, card]) => {
+      const top = panel.getBoundingClientRect();
+      const bottom = card.getBoundingClientRect();
+      return { gap: bottom.top - top.bottom, x: bottom.x - top.x, width: bottom.width - top.width };
+    });
+    expect(layout.gap).toBeGreaterThan(0);
+    expect(layout.x).toBeCloseTo(0, 0);
+    expect(layout.width).toBeCloseTo(0, 0);
+    for (const area of [list, table]) {
+      expect(await area.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    }
+  }
+  await expect(card).toBeInViewport({ ratio: 0.99 });
+  if (process.env.E2E_SHOTS) {
+    await page.mouse.move(5, 5);
+    await page.screenshot({ fullPage: true, animations: "disabled", path: process.env.E2E_SHOTS + "/accounts-deposit.png" });
+    await card.screenshot({ animations: "disabled", path: process.env.E2E_SHOTS + "/deposits.png" });
+  }
+  const rate = table.getByRole("columnheader", { name: "Ставка", exact: true });
+  await rate.getByRole("button").click();
+  await expect(rate).toHaveAttribute("aria-sort", "descending");
+  await rate.getByRole("button").click();
+  await expect(rate).toHaveAttribute("aria-sort", "ascending");
+  await checkBalance(page, chart, /384\s250/);
+  await chart.getByRole("button", { name: "Совокупно", exact: true }).click();
+  await checkBalance(page, chart, /384\s250/);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await row(page, "Весенний вклад").scrollIntoViewIfNeeded();
+  await shot(page, "accounts-side-picked");
+  await row(page, "Весенний вклад").click({ modifiers: ["ControlOrMeta"] });
+  await expect(chart).toContainText("Остаток по счёту: Т-Банк");
+  await expect(deposit.locator("xpath=ancestor::tr")).toHaveAttribute("aria-selected", "false");
+  await row(page, "Сбер").click({ modifiers: ["ControlOrMeta"] });
+  await row(page, "Сбер").getByRole("button", { name: "Исключить счёт из аналитики" }).click();
+  await expect(chart).toContainText("На графике: 1");
+  await checkBalance(page, chart, /84\s250/);
+  await chart.getByRole("button", { name: "Все счета", exact: true }).click();
+  await checkBalance(page, chart, /250\s000/);
+  await table.getByRole("button", { name: "К графику" }).click();
+  await expect(chart).toBeFocused();
+  await expect(chart).toContainText("Остаток по счёту: Весенний вклад");
+  await page.getByRole("tab", { name: "Движение", exact: true }).click();
+  await expect(table).toHaveCount(0);
+  await page.getByRole("tab", { name: "Капитал", exact: true }).click();
+  await expect(table).toHaveCount(1);
+  await side(page).click();
+  await expect(panel).toHaveCount(0);
+  const position = async (item: Locator) => (await item.boundingBox())!.y;
+  expect(await position(card)).toBeGreaterThan(await position(page.locator("table.acc-table")));
+  expect(await position(card)).toBeLessThan(await position(chart));
+});
+
+test("Shift следует порядку строк, карточки и таблица используют один выбор", async ({ page }) => {
+  await connectZen(page, "/accounts");
+  await side(page).click();
+  const rows = page.locator("table.acc-table tbody tr[aria-selected]");
+  await rows.first().click();
+  await rows.nth(2).click({ modifiers: ["Shift"] });
+  await expect(graph(page)).toContainText("Выбрано счетов: 3");
+  // На macOS физический Ctrl+клик вызывает системное меню. Проверяем
+  // отдельно событие Ctrl для других платформ, а ниже — родной модификатор.
+  await rows.nth(1).dispatchEvent("click", { ctrlKey: true });
+  await expect(rows.nth(1)).toHaveAttribute("aria-selected", "false");
+  await rows.nth(1).dispatchEvent("click", { ctrlKey: true });
+  await expect(rows.nth(1)).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("button", { name: "Карточки", exact: true }).click();
+  await page.getByRole("button", { name: /^Наличные/ }).first().click({ modifiers: ["ControlOrMeta"] });
+  await expect(graph(page)).toContainText("Выбрано счетов: 4");
+  await shot(page, "accounts-side-cards");
+  await side(page).click();
+  await expect(graph(page)).toContainText("Выбрано счетов: 4");
+  await expect(page.getByRole("button", { name: "К графику", exact: true }).first()).toBeVisible();
+});

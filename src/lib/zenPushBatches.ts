@@ -147,3 +147,49 @@ export function splitZenPush(payload: PushPayload, deps: Dependencies): ZenPushB
   flush();
   return batches;
 }
+
+/** После отказа валидации выделяем только независимые операции.
+ * Правила, справочники и связанные удаления остаются в исходной группе.
+ * Если сервер не указал ID, проверяем половины по отдельности. */
+export function isolateTransaction(
+  batch: ZenPushBatch,
+  independent: ReadonlySet<string>,
+  message: string,
+  recreated: ReadonlyMap<string, string> = new Map()
+): { rejected?: string; retry: ZenPushBatch[] } | null {
+  const rows = batch.payload.transaction ?? [];
+  const candidates = rows.filter((tx) => independent.has(tx.id));
+  if (!candidates.length) return null;
+  const named = /invalid object transaction\s+(?:id\s*[:=]?\s*)?["'{(]?([\w-]+)/i.exec(message)?.[1];
+  const target = candidates.find((tx) => tx.id === named);
+  // При смене времени старый ID удаляется одновременно с созданием нового.
+  // Подмножество всегда забирает с собой обе стороны такой замены.
+  const paired = new Set(candidates.map((tx) => recreated.get(tx.id)).filter(Boolean));
+  const subset = (transaction: typeof rows, includeOther: boolean): ZenPushBatch => {
+    const payload: PushPayload = includeOther ? { ...batch.payload, transaction } : { transaction };
+    const originals = new Set(transaction.map((tx) => recreated.get(tx.id)));
+    const deletion = batch.payload.deletion?.filter((d) =>
+      d.object === "transaction" && paired.has(d.id) ? originals.has(d.id) : includeOther
+    );
+    if (deletion?.length) payload.deletion = deletion;
+    else delete payload.deletion;
+    return { payload, planChangeIds: includeOther ? batch.planChangeIds : [] };
+  };
+  const rest = subset(rows.filter((tx) => !independent.has(tx.id)), true);
+  const hasItems = (part: ZenPushBatch) => Object.values(part.payload).some((items) => items.length);
+  if (target || (!hasItems(rest) && candidates.length === 1)) {
+    const rejected = (target ?? candidates[0]).id;
+    const remainder = subset(rows.filter((tx) => tx.id !== rejected), true);
+    return { rejected, retry: hasItems(remainder) ? [remainder] : [] };
+  }
+  if (hasItems(rest)) return { retry: [rest, subset(candidates, false)] };
+  const mid = Math.ceil(candidates.length / 2);
+  return { retry: [subset(candidates.slice(0, mid), false), subset(candidates.slice(mid), false)] };
+}
+
+/** Проверяем одну строку до упаковки, чтобы огромный комментарий не сорвал всю отправку. */
+export function oversizedTransaction(tx: NonNullable<PushPayload["transaction"]>[number]) {
+  const serialized = JSON.stringify({ transaction: [tx] });
+  return serialized.length * 3 + envelopeBytes > ZEN_PUSH_MAX_BYTES &&
+    encoder.encode(serialized).length + envelopeBytes - 1 > ZEN_PUSH_MAX_BYTES;
+}

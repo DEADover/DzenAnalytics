@@ -12,6 +12,7 @@
 import { create } from "zustand";
 import * as db from "../lib/db";
 import { serialQueue } from "../lib/serialQueue";
+import { unchangedSince } from "../lib/pushQueue";
 import type { ZenTermUnit } from "../lib/zenmoney";
 
 /**
@@ -63,7 +64,7 @@ interface State {
   patch: (accountId: string, partial: AccountEdit) => Promise<void>;
   /** Drop the whole pending patch for one account (построчный откат). */
   revert: (accountId: string) => Promise<void>;
-  clearMany: (ids: string[]) => Promise<void>;
+  clearMany: (ids: string[], snapshot?: Record<string, AccountEdit>) => Promise<void>;
   clearAll: () => Promise<void>;
 }
 
@@ -100,7 +101,8 @@ export const useAccountEditsStore = create<State>((set, get) => ({
     set({ edits: next });
   }),
 
-  clearMany: (ids) => queue(async () => {
+  clearMany: (ids, snapshot) => queue(async () => {
+    if (snapshot) ids = unchangedSince(ids, snapshot, get().edits);
     if (ids.length === 0) return;
     const next = { ...get().edits };
     let changed = false;

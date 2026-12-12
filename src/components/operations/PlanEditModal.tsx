@@ -22,6 +22,7 @@ import { useCategoryNodes } from "../../hooks/useCategoryNodes";
 import { useLiveAccounts } from "../../hooks/useLiveAccounts";
 import { accountRef, useAccountDirectory } from "../../hooks/useAccountDirectory";
 import { accountKeyOf } from "../../lib/accountKey";
+import { isDebtAccountType } from "../../lib/accountType";
 import { useDataStore } from "../../store/useDataStore";
 import { usePlanActionsStore } from "../../store/usePlanActionsStore";
 import { useCounterpartyEditsStore } from "../../store/useCounterpartyEditsStore";
@@ -117,9 +118,11 @@ export function PlanEditModal({
   const dir = useAccountDirectory();
   const accountOptions = useMemo(() => {
     const seen = new Set<string>();
-    for (const a of liveAccounts ?? []) if (!a.archive) seen.add(accountKeyOf(a));
+    for (const a of liveAccounts ?? []) {
+      if (!a.archive && (transfer || !isDebtAccountType(a.type))) seen.add(accountKeyOf(a));
+    }
     return [...seen].sort((a, b) => dir.label(a).localeCompare(dir.label(b), "ru"));
-  }, [liveAccounts, dir]);
+  }, [liveAccounts, dir, transfer]);
   const titleOf = (key: string) => accountRef(dir, key).title;
   const idOf = (key: string) => accountRef(dir, key).id;
   const payeeOptions = useMemo(() => {

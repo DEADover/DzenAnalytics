@@ -38,7 +38,7 @@ test("непринятый токен — ошибка в самом окне, �
   const dialog = page.getByRole("dialog", { name: "Подключить Дзен-мани" });
   await dialog.getByLabel("Токен Дзен-мани").fill("bad-token");
   await dialog.getByRole("button", { name: "Подключить" }).click();
-  await expect(dialog.getByRole("alert")).toContainText("Дзен-мани не принял токен");
+  await expect(dialog.getByRole("alert")).toContainText("Дзен-мани вернул HTTP 401");
   await expect(dialog).toBeVisible();
 });
 

@@ -1,3 +1,5 @@
+import { usePendingIssues } from "../hooks/usePendingIssues";
+import { usePendingReviewStore } from "../store/usePendingReviewStore";
 import { DataSettingsRow } from "./DataSettingsDisclosure";
 import { tableRowMenu } from "../store/useTableRowMenu";
 import { useMemo, useState } from "react";
@@ -28,7 +30,8 @@ import { useColumnResize, type ResizeColumn } from "../hooks/useColumnResize";
 import { pluralRu } from "../lib/plural";
 import { Callout } from "./Callout";
 import { Badge } from "./Badge";
-import { formatFixed } from "../lib/format";
+import { useDataStore } from "../store/useDataStore";
+import { formatDate, formatMoney, formatFixed } from "../lib/format";
 import { Collapse } from "./Collapse";
 
 /**
@@ -70,6 +73,19 @@ const LOG_COLUMNS: ResizeColumn[] = [
 const LOG_MD_ONLY = { fresh: "hidden md:table-column", total: "hidden md:table-column", duration: "hidden md:table-column" };
 
 export function SyncLog() {
+  const issues = usePendingIssues();
+  // Подпись только для экрана. В журнал и отчёт данные операции не записываем.
+  const transactions = useDataStore((s) => s.transactions);
+  const issueLabels = useMemo(() => {
+    const labels = new Map<string, string>();
+    if (!issues.size) return labels;
+    for (const tx of transactions) {
+      if (!issues.has(tx.id)) continue;
+      labels.set(tx.id, [formatDate(tx.date), tx.payee || tx.categoryFull, tx.account,
+        formatMoney(tx.amount, tx.currency)].filter(Boolean).join(" · "));
+    }
+    return labels;
+  }, [issues, transactions]);
   const entries = useSyncLogStore((s) => s.entries);
   const clear = useSyncLogStore((s) => s.clear);
 
@@ -248,6 +264,7 @@ export function SyncLog() {
                   <LogTableRow
                     key={e.id ?? `row-${i}`}
                     entry={e}
+                    issues={issueLabels}
                     expanded={expanded.has(e.id)}
                     onToggle={() => toggle(e.id)}
                     reserveChevron={anyExpandable}
@@ -295,11 +312,13 @@ export function SyncLog() {
 
 function LogTableRow({
   entry,
+  issues,
   expanded,
   onToggle,
   reserveChevron,
 }: {
   entry: SyncLogEntry;
+  issues: ReadonlyMap<string, string>;
   expanded: boolean;
   onToggle: () => void;
   /** True when some row on this page is expandable — keeps titles aligned. */
@@ -319,6 +338,8 @@ function LogTableRow({
         ? entry.details?.counts?.accepted
         : undefined;
   const totalCount = entry.details?.counts?.total;
+  // У старых записей может не быть строки с техническими подробностями.
+  const [description, technical] = entry.error?.split(/\n(?=Шаг: )/, 2) ?? [];
   const repeated = (entry.repeat ?? 1) > 1;
 
   return (
@@ -342,7 +363,7 @@ function LogTableRow({
           </div>
         </td>
         <td className={cellClass("text", { muted: true })}>
-          <span className="block truncate" title={entry.summary ? capitalize(legacyText(entry.summary)) : undefined}>
+          <span className={entry.status === "ok" ? "block truncate" : "block whitespace-normal [overflow-wrap:anywhere]"} title={entry.summary ? capitalize(legacyText(entry.summary)) : undefined}>
             {entry.summary ? capitalize(legacyText(entry.summary)) : "—"}
             {/* Та же ошибка подряд — одной строкой со счётчиком. */}
             {repeated && <span className="text-expense tabular-nums"> · ×{formatN(entry.repeat!)}</span>}
@@ -377,9 +398,12 @@ function LogTableRow({
               )}
               {entry.error && (
                 <Callout tone="expense">
-                  <span className="whitespace-pre-wrap break-words font-mono text-[11px] text-expense">
-                    {entry.error}
-                  </span>
+                  <p className="whitespace-pre-wrap [overflow-wrap:anywhere] text-sm leading-relaxed">{description}</p>
+                  {technical && (
+                    <p className="mt-2 border-t border-border/70 pt-2 whitespace-pre-wrap [overflow-wrap:anywhere] text-xs text-muted">
+                      {technical}
+                    </p>
+                  )}
                 </Callout>
               )}
               {entry.details?.skipped && entry.details.skipped.length > 0 && (
@@ -394,10 +418,18 @@ function LogTableRow({
                           key={s.id}
                           className="py-1 border-b border-border/40 last:border-b-0 text-muted"
                         >
-                          <div className="font-mono text-[10px] truncate">
-                            {s.id}
-                          </div>
-                          <div>{s.reason}</div>
+                          {issues.has(s.id) ? (
+                            <div className="font-medium text-text">{issues.get(s.id)}</div>
+                          ) : (
+                            <div className="font-mono text-[10px] truncate">{s.id}</div>
+                          )}
+                          <div className="[overflow-wrap:anywhere]">{s.reason}</div>
+                          {issues.has(s.id) && (
+                            <button className="btn-ghost text-accent" type="button"
+                              onClick={() => usePendingReviewStore.getState().open(s.id)}>
+                              Исправить операцию
+                            </button>
+                          )}
                         </div>
                       ))}
                     </div>

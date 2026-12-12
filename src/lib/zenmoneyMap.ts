@@ -132,7 +132,7 @@ function buildCategory(
   return { category: tag.title, subcategory: null, full: tag.title };
 }
 
-export function mapZenmoneyDiff(diff: ZenDiffResponse): MappedDiff {
+export function mapZenmoneyDiff(diff: ZenDiffResponse, options?: { drafts?: boolean }): MappedDiff {
   // Defensive defaults — the API can omit whole sections (e.g. on a
   // brand-new account with no transactions yet, `transaction` simply
   // isn't in the response). Falling back to `[]` keeps the mapper
@@ -290,7 +290,10 @@ export function mapZenmoneyDiff(diff: ZenDiffResponse): MappedDiff {
     // по кредиту и перевод на кредитку — обычные переводы.
     const involvesDebt = isDebtAccountType(outAcc?.type) || isDebtAccountType(inAcc?.type);
     let display = cat;
-    if (involvesDebt) {
+    // У старого черновика расхода/дохода на счёте долгов сохраняем
+    // категорию: в редакторе нужно исправить счёт без смены типа операции.
+    const singleAccountDraft = options?.drafts && zt.outcomeAccount === zt.incomeAccount;
+    if (involvesDebt && !singleAccountDraft) {
       display = { category: "Долг", subcategory: null, full: "Долг" };
     } else if (isTransfer) {
       display = { category: "Перевод", subcategory: null, full: "Перевод" };

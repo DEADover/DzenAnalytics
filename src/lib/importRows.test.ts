@@ -287,6 +287,16 @@ describe("rowToVerdict — строка становится операцией"
     if (good.ok) expect(good.zen).toMatchObject({ outcome: 9000, income: 100 });
   });
 
+  it.each([
+    ["Расход", "Долги", ""],
+    ["Доход", "", "Долги"],
+    ["Возврат", "", "Долги"],
+    ["Перевод", "Долги", "Долги"],
+  ])("не импортирует %s с двумя долговыми сторонами", (type, outAccount, inAccount) => {
+    expect(verdict({ type, outAccount, inAccount, payee: "Иван", category: "" }))
+      .toMatchObject({ ok: false, reason: expect.stringContaining("обычный счёт") });
+  });
+
   it("долг без контрагента отбивается", () => {
     const v = verdict({
       type: "Перевод",

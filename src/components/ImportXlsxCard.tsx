@@ -9,7 +9,7 @@ import { useImportBatchesStore } from "../store/useImportBatchesStore";
 import { useCounterpartyEditsStore } from "../store/useCounterpartyEditsStore";
 import { loadZenCache } from "../lib/zenmoneyCache";
 import { liveCategoryNodes } from "../lib/categoryTree";
-import { accountKindLabel } from "../lib/accountType";
+import { accountKindLabel, isDebtAccountType } from "../lib/accountType";
 import { accountKeyOf } from "../lib/accountKey";
 import { getAccountDirectory } from "../hooks/useAccountDirectory";
 import { exportImportTemplate } from "../lib/importTemplate";
@@ -69,6 +69,7 @@ export function ImportXlsxCard() {
     plan: ImportPlan;
     seenBefore?: { at: string; count: number };
     context: Omit<ImportCheckContext, "existing" | "counterparties">;
+    debtAccounts: Set<string>;
     nodes: CategoryNode[];
   } | null>(null);
 
@@ -153,6 +154,8 @@ export function ImportXlsxCard() {
       });
       const seen = useImportBatchesStore.getState().batches.find((b) => b.id === fingerprint);
       setPending({
+        debtAccounts: new Set(cache.accounts.filter((a) => isDebtAccountType(a.type))
+          .map((a) => getAccountDirectory().label(accountKeyOf(a)))),
         fileName: file.name,
         fingerprint,
         plan,
@@ -324,6 +327,7 @@ export function ImportXlsxCard() {
           seenBefore={pending.seenBefore}
           autoPush={pushMode === "auto"}
           accounts={pending.context.dicts.accounts}
+          debtAccounts={pending.debtAccounts}
           payees={pending.context.dicts.payees}
           categories={pending.nodes}
           payeeStatus={payeeStatus}

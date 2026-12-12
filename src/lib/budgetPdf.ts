@@ -35,6 +35,38 @@ const SCALE = 2;
 /** Класс, который на время съёмки выводит скрытую вёрстку в поток. */
 const EXPORT_CLASS = "print-export";
 
+/**
+ * На титульный альбомный лист ничего не добавляем. На книжных размещаем
+ * подряд столько целых блоков, сколько помещается с учётом шрифта, итогов
+ * и переносов заголовков. Работаем только с копией печатной вёрстки.
+ */
+function packPortraitPages(root: HTMLElement): HTMLElement[] {
+  const pages: HTMLElement[] = [];
+  let sheet: HTMLElement | undefined;
+  for (const block of root.querySelectorAll<HTMLElement>(".print-page")) {
+    if (!block.classList.contains(PORTRAIT_CLASS)) {
+      pages.push(block);
+      sheet = undefined;
+      continue;
+    }
+    const newSheet = () => {
+      const page = document.createElement("div");
+      page.className = "print-page print-portrait print-sheet";
+      root.append(page);
+      pages.push(page);
+      return page;
+    };
+    sheet ??= newSheet();
+    block.className = "print-part";
+    sheet.append(block);
+    if (sheet.childElementCount > 1 && sheet.scrollHeight > sheet.clientHeight) {
+      sheet = newSheet();
+      sheet.append(block);
+    }
+  }
+  return pages;
+}
+
 function downloadBytes(bytes: Uint8Array, fileName: string): void {
   downloadBlob(new Blob([bytes as unknown as BlobPart], { type: "application/pdf" }), fileName);
 }
@@ -51,12 +83,14 @@ export async function downloadDashboardPdf(
   fileName: string,
   title?: string
 ): Promise<void> {
-  const pages = [...root.querySelectorAll<HTMLElement>(".print-page")];
-  if (pages.length === 0) throw new Error("Печатная вёрстка пуста — нечего выгружать");
-
   const { toJpeg } = await import("html-to-image");
-  root.classList.add(EXPORT_CLASS);
+  const copy = root.cloneNode(true) as HTMLElement;
+  copy.classList.add(EXPORT_CLASS);
+  document.body.append(copy);
   try {
+    await document.fonts.ready;
+    const pages = packPortraitPages(copy);
+    if (!pages.length) throw new Error("Печатная вёрстка пуста — нечего выгружать");
     const shots: PdfPage[] = [];
     for (const page of pages) {
       const portrait = page.classList.contains(PORTRAIT_CLASS);
@@ -79,6 +113,6 @@ export async function downloadDashboardPdf(
     }
     downloadBytes(buildPdf(shots, { page: A4_LANDSCAPE, title }), fileName);
   } finally {
-    root.classList.remove(EXPORT_CLASS);
+    copy.remove();
   }
 }

@@ -43,15 +43,17 @@ import {
   type LiveAccount,
 } from "../store/useZenmoneyStore";
 import { toast } from "../store/useToastStore";
+import { usePendingIssues } from "../hooks/usePendingIssues";
+import { usePendingReviewStore } from "../store/usePendingReviewStore";
 import { snapshotPending } from "../lib/undoable";
 import { sendPendingWithNotification } from "../hooks/useSyncCommands";
 import { editUndo } from "../lib/undoable";
 import { EditTransactionModal } from "./EditTransactionModal";
 import { CategoryDot } from "./CategoryDot";
 import { formatMoney, formatDate, displayPayee, monthTitle } from "../lib/format";
-import { accountKindLabel } from "../lib/accountType";
+import { accountKindLabel, isDebtAccountType } from "../lib/accountType";
 import { txAccountKey, txInKey, txOutKey } from "../lib/accountKey";
-import { getAccountDirectory } from "../hooks/useAccountDirectory";
+import { getAccountDirectory, useAccountDirectory } from "../hooks/useAccountDirectory";
 import { pluralRu } from "../lib/plural";
 import { kindLabel, kindColorClass } from "../lib/txKindStyle";
 import type { Transaction } from "../types";
@@ -167,12 +169,17 @@ function changedFields(diff: FieldDiff[]): string[] {
   return diff.map((d) => d.label);
 }
 
+export function PendingChangesHost() {
+  const { review, close } = usePendingReviewStore();
+  return review && <PendingChangesModal key={review.editId} editId={review.editId} onClose={close} />;
+}
+
 /**
  * Local pending changes that haven't been pushed to Zenmoney yet — edits,
  * newly-created drafts, and local deletions. Each can be reverted (rolled back)
  * individually, or all at once. Purely local: reverting never touches the cloud.
  */
-export function PendingChangesModal({ onClose }: { onClose: () => void }) {
+function PendingChangesModal({ onClose, editId }: { onClose: () => void; editId?: string }) {
   const transactions = useDataStore((s) => s.transactions);
   const transactionsRaw = useDataStore((s) => s.transactionsRaw);
   const refresh = useDataStore((s) => s.refresh);
@@ -234,7 +241,9 @@ export function PendingChangesModal({ onClose }: { onClose: () => void }) {
 
   // Полноценный редактор операции прямо из списка: увидел странную правку —
   // открыл и поправил, не выходя в ленту и не ища строку заново (issue #50).
-  const [editing, setEditing] = useState<Transaction | null>(null);
+  const [editing, setEditing] = useState<Transaction | null>(() =>
+    editId && (drafts[editId] || edits[editId]) ? transactions.find((t) => t.id === editId) ?? null : null
+  );
 
   const [openKey, setOpenKey] = useState<string | null>(null);
   const toggle = (key: string) => setOpenKey((cur) => (cur === key ? null : key));
@@ -263,6 +272,21 @@ export function PendingChangesModal({ onClose }: { onClose: () => void }) {
     () => Object.keys(drafts).map((id) => byId.get(id)).filter((t): t is Transaction => !!t),
     [drafts, byId]
   );
+  // Считаем по текущей очереди: подсказка видна и после перезагрузки,
+  // а после исправления исчезает сразу, до следующей отправки.
+  const dir = useAccountDirectory();
+  const problems = usePendingIssues();
+  const debtIds = useMemo(() => {
+    const debt = (key: string) => isDebtAccountType(dir.byKey.get(key)?.type);
+    const invalid = (tx: Transaction) => tx.kind === "transfer"
+      ? debt(txOutKey(tx)) && debt(txInKey(tx))
+      : debt(txAccountKey(tx));
+    const ids = new Set<string>();
+    for (const tx of draftItems) if (invalid(tx)) ids.add(tx.id);
+    for (const { tx } of editItems) if (invalid(tx)) ids.add(tx.id);
+    return ids;
+  }, [dir, draftItems, editItems]);
+  const invalidIds = new Set([...problems.keys(), ...debtIds]);
   const deletedItems = useMemo(
     () => deletedIds.map((id) => rawById.get(id)).filter((t): t is Transaction => !!t),
     [deletedIds, rawById]
@@ -589,6 +613,8 @@ export function PendingChangesModal({ onClose }: { onClose: () => void }) {
     onClose();
   }
 
+  const firstProblems = (a: { id: string }, b: { id: string }) =>
+    Number(invalidIds.has(b.id)) - Number(invalidIds.has(a.id));
   const label = (t: Transaction) =>
     t.brand?.trim() || t.payee?.trim() || t.categoryFull || "—";
 
@@ -597,8 +623,8 @@ export function PendingChangesModal({ onClose }: { onClose: () => void }) {
       <Modal onClose={onClose} width="3xl">
         <ModalHeader
           icon={CloudOff}
-          title="Изменения ждут отправки в Дзен-мани"
-          subtitle={total + orphanIds.length > 0 ? `Всего изменений: ${total + orphanIds.length}` : "Всё отправлено"}
+          title={invalidIds.size ? "Очередь отправки" : "Изменения ждут отправки в Дзен-мани"}
+          subtitle={invalidIds.size ? `Нужно проверить: ${invalidIds.size} · Всего изменений: ${total + orphanIds.length}` : total + orphanIds.length > 0 ? `Всего изменений: ${total + orphanIds.length}` : "Всё отправлено"}
           actions={
             total > 0 ? (
               <>
@@ -609,14 +635,14 @@ export function PendingChangesModal({ onClose }: { onClose: () => void }) {
                   <Undo2 className="w-3.5 h-3.5" />
                   Откатить все
                 </button>
-                {token && (
+                {token && total > invalidIds.size && (
                   <button
-                    onClick={() => void sendPendingWithNotification(total, true)}
+                    onClick={() => void sendPendingWithNotification(total - invalidIds.size, true)}
                     disabled={pushing}
                     className="btn-primary text-xs whitespace-nowrap"
                   >
                     <UploadCloud className="w-3.5 h-3.5" />
-                    {pushing ? "Отправка…" : "Отправить все"}
+                    {pushing ? "Отправка…" : invalidIds.size ? "Отправить доступные" : "Отправить все"}
                   </button>
                 )}
               </>
@@ -643,11 +669,13 @@ export function PendingChangesModal({ onClose }: { onClose: () => void }) {
                 count={draftItems.length + editItems.length + deletedItems.length}
               >
                 <ActionGroup icon={<Plus className="w-3.5 h-3.5 text-income" />} title="Создано" tone={ACTION_TONE.create} count={draftItems.length}>
-                  {draftItems.map((t) => (
+                  {[...draftItems].sort(firstProblems).map((t) => (
                     <Row
                       key={t.id}
                       t={t}
                       label={label(t)}
+                      problem={debtIds.has(t.id) ? undefined : problems.get(t.id)}
+                      invalidDebt={debtIds.has(t.id)}
                       onEdit={() => setEditing(t)}
                       action="Удалить"
                       onAction={() => deleteTransaction(t.id)}
@@ -655,11 +683,13 @@ export function PendingChangesModal({ onClose }: { onClose: () => void }) {
                   ))}
                 </ActionGroup>
                 <ActionGroup icon={<Pencil className="w-3.5 h-3.5 text-warn" />} title="Изменено" tone={ACTION_TONE.edit} count={editItems.length}>
-                  {editItems.map(({ id, tx, diff }) => (
+                  {[...editItems].sort(firstProblems).map(({ id, tx, diff }) => (
                     <Row
                       key={id}
                       t={tx}
                       label={label(tx)}
+                      problem={debtIds.has(id) ? undefined : problems.get(id)}
+                      invalidDebt={debtIds.has(id)}
                       fields={changedFields(diff)}
                       diff={diff}
                       expanded={openKey === id}
@@ -872,6 +902,8 @@ function DictGroup({
 function Row({
   t,
   label,
+  invalidDebt,
+  problem,
   fields,
   diff,
   expanded,
@@ -882,6 +914,8 @@ function Row({
 }: {
   t: Transaction;
   label: string;
+  invalidDebt?: boolean;
+  problem?: string;
   /** Изменённые поля — рисуются чипами, а не строкой через запятую. */
   fields?: string[];
   /** «Было → стало» по каждому полю; при пустом списке строка не раскрывается. */
@@ -893,6 +927,8 @@ function Row({
   action: string;
   onAction: () => void | Promise<void>;
 }) {
+  const needsFix = invalidDebt || !!problem;
+  const fixLabel = invalidDebt ? "Исправить счёт" : problem ? "Исправить операцию" : "Открыть в редакторе операции";
   const canExpand = !!diff && diff.length > 0 && !!onToggle;
   return (
     <div
@@ -912,6 +948,13 @@ function Row({
           </div>
           <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
             <span className="text-xs text-muted truncate">{t.categoryFull}</span>
+            {needsFix && <span className="text-xs text-muted">· {formatDate(t.date)} · {t.account}</span>}
+            {problem && <span className="basis-full min-w-0 text-xs text-expense [overflow-wrap:anywhere]">{problem}</span>}
+            {invalidDebt && (
+              <span className="text-xs text-warn">
+                {t.kind === "transfer" ? "Обе стороны — долговые счета" : "Выберите обычный счёт вместо долгового"}
+              </span>
+            )}
             {fields?.map((f) => (
               <Badge key={f} tone="warn">
                 {f}
@@ -942,11 +985,12 @@ function Row({
           {onEdit && (
             <button
               onClick={onEdit}
-              className="btn-icon shrink-0 opacity-70 hover:opacity-100 group-hover:opacity-100"
-              title="Открыть в редакторе операции"
-              aria-label="Открыть в редакторе операции"
+              className={needsFix ? "btn-ghost text-accent text-xs" : "btn-icon shrink-0 opacity-70 hover:opacity-100 group-hover:opacity-100"}
+              title={fixLabel}
+              aria-label={fixLabel}
             >
               <SquarePen className="w-4 h-4" />
+              {needsFix && "Исправить"}
             </button>
           )}
           <RevertButton action={action} onAction={onAction} />

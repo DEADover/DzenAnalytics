@@ -36,3 +36,14 @@ export function changedFields<T extends object>(sent: T | undefined, now: T): Pa
   }
   return out;
 }
+
+/** Ошибка относится только к той версии, которую проверяли. */
+export interface PendingIssue {
+  reason: string;
+  version: string;
+  rejected: boolean;
+}
+
+export function pendingVersion(draft: unknown, edit: unknown): string {
+  return JSON.stringify([draft, edit]);
+}

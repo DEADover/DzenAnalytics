@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ACCOUNTS, fullDiff, MARKERS, NOW, TAGS } from "../../e2e/fixtures/zenAccount";
 import type { PushPayload } from "./zenmoney";
-import { splitZenPush } from "./zenPushBatches";
+import { splitZenPush, isolateTransaction, oversizedTransaction } from "./zenPushBatches";
 
 const serverTimestamp = Math.floor(NOW.getTime() / 1000);
 const tx = fullDiff(serverTimestamp).transaction[0];
@@ -57,5 +57,40 @@ describe("splitZenPush", () => {
     for (const { payload } of batches) {
       expect(payload.transaction!.map((t) => t.reminderMarker)).toEqual(payload.reminderMarker!.map((m) => m.id));
     }
+  });
+});
+
+describe("изолирование отклонённых операций", () => {
+  const change = { ...tx, id: "replacement" };
+  const sibling = { ...tx, id: "sibling" };
+  const deletion = { id: "original", object: "transaction", stamp: serverTimestamp, user: tx.user };
+  const batch = { payload: { transaction: [change, sibling], deletion: [deletion] }, planChangeIds: [] };
+  const ids = new Set([change.id, sibling.id]);
+  const recreated = new Map([[change.id, deletion.id]]);
+
+  it("не удаляет исходную операцию при отказе в пересоздании", () => {
+    const result = isolateTransaction(batch, ids, "Invalid object Transaction replacement.", recreated);
+    expect(result?.rejected).toBe(change.id);
+    expect(result?.retry.map((b) => b.payload)).toEqual([{ transaction: [sibling] }]);
+  });
+
+  it("при делении запроса пересоздание и удаление остаются вместе", () => {
+    const result = isolateTransaction(batch, ids, "Invalid transaction", recreated);
+    expect(result?.retry.map((b) => b.payload)).toEqual([
+      { transaction: [change], deletion: [deletion] }, { transaction: [sibling] },
+    ]);
+  });
+
+  it("не разделяет связанные операции и передаёт справочники только один раз", () => {
+    const mixed = { ...batch, payload: { ...batch.payload, tag: TAGS.slice(0, 1) } };
+    expect(isolateTransaction(mixed, new Set(), "Invalid transaction")).toBeNull();
+    const result = isolateTransaction(mixed, ids, "Invalid transaction", recreated);
+    expect(result?.retry[0].payload).toEqual({ transaction: [], tag: TAGS.slice(0, 1) });
+    expect(result?.retry[1].payload).toEqual(batch.payload);
+  });
+
+  it("распознаёт превышение лимита до сборки пакета", () => {
+    expect(oversizedTransaction(tx)).toBe(false);
+    expect(oversizedTransaction({ ...tx, comment: "я".repeat(130_000) })).toBe(true);
   });
 });

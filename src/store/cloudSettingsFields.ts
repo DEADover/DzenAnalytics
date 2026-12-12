@@ -138,6 +138,12 @@ export const SYNCED_FIELDS: readonly SyncedField[] = [
   field(useBudgetSettingsStore, "budget.accounts", (s) => s.accounts, (v, s) =>
     isStrings(v) ? s.update({ accounts: v }) : undefined
   ),
+  field(useBudgetSettingsStore, "budget.hashtags", (s) => s.hashtags, (v, s) =>
+    isStrings(v) ? s.update({ hashtags: v }) : undefined
+  ),
+  field(useBudgetSettingsStore, "budget.categoryTags", (s) => s.categoryTags, (v, s) =>
+    isStrings(v) ? s.update({ categoryTags: v }) : undefined
+  ),
   field(useBudgetSettingsStore, "budget.perimeterTransfers", (s) => s.perimeterTransfers, (v, s) =>
     isBool(v) ? s.update({ perimeterTransfers: v }) : undefined
   ),

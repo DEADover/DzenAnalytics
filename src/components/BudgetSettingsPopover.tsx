@@ -13,6 +13,7 @@ import { useOffBalanceExcluded } from "../hooks/useInBalanceTransactions";
 import { useAccountDirectory } from "../hooks/useAccountDirectory";
 import { accountOptions } from "../lib/accountOptions";
 import { accountKindLabel } from "../lib/accountType";
+import { tagLabel, type TagMode } from "../lib/operationTags";
 
 
 /**
@@ -26,10 +27,20 @@ import { accountKindLabel } from "../lib/accountType";
  * Живут на самой странице, а не в общих настройках сервиса: это настройки
  * одного раздела, и менять их хочется, глядя на бюджет.
  */
-export function BudgetSettingsPopover() {
+export function BudgetSettingsPopover({
+  tagOptions, selectedTags, tagMode, onTagsChange,
+}: {
+  tagOptions: string[];
+  selectedTags: Set<string>;
+  tagMode: TagMode;
+  onTagsChange: (tags: Set<string>) => void;
+}) {
   const [open, setOpen] = useState(false);
   const anchorRef = useRef<HTMLDivElement>(null);
   const s = useBudgetSettingsStore();
+  const tagHint = selectedTags.size
+    ? "Теги: " + [...selectedTags].map((tag) => tagLabel(tag, tagMode)).join(", ")
+    : undefined;
 
   // Счета — из справочника: все счета Дзен-мани, в том числе без единой
   // операции (новая карта, вклад без движения), плюс известные только по
@@ -63,15 +74,18 @@ export function BudgetSettingsPopover() {
 
   return (
     <div ref={anchorRef} className="relative">
-      <Tooltip content="Настройки бюджета">
+      <Tooltip content={tagHint ?? "Настройки бюджета"}>
         <button
           onClick={() => setOpen((o) => !o)}
           // Ростом с соседями по строке шапки: переключателем вида, выбором
           // месяца и «Заполнить по среднему».
-          className="btn-ghost btn-square-lg"
+          className="btn-ghost btn-square-lg relative"
           aria-label="Настройки бюджета"
+          aria-description={tagHint}
+          aria-expanded={open}
         >
           <Settings2 className="w-4 h-4" />
+          {tagHint && <span aria-hidden className="absolute top-1 right-1 h-2 w-2 rounded-full bg-accent" />}
         </button>
       </Tooltip>
       <Popover
@@ -148,6 +162,34 @@ export function BudgetSettingsPopover() {
             }
           />
         )}
+
+        <SettingRow
+          dense
+          title="Теги"
+          help={
+            <p>
+              Факт в месяце, году и на дашборде учитывает операции хотя бы с одним
+              из выбранных тегов. План по оставшимся статьям сохраняется.
+              Снимите все отметки, чтобы снова видеть все операции.
+            </p>
+          }
+          control={
+            <MultiSelect
+              className="w-52"
+              label="Теги"
+              options={tagOptions}
+              selected={selectedTags}
+              onChange={onTagsChange}
+              labelOf={(tag) => tagLabel(tag, tagMode)}
+              menuDescription={tagMode === "hashtags" ? "Хэштеги из комментариев" : "Теги из категорий операций"}
+              unitForms={["тег", "тега", "тегов"]}
+              searchPlaceholder="Поиск тега"
+              namesInSummary
+              compactSummary
+              explicitSelection
+            />
+          }
+        />
 
         <SettingRow
           dense
@@ -259,14 +301,9 @@ export function BudgetSettingsPopover() {
           help={
             <>
               <p>
-                Действует в <InfoTerm>годовом своде</InfoTerm>. Статья, по
-                которой за год не прошло ни одной операции, — это строка из
-                прочерков; то же и с подкатегориями внутри категории.
-              </p>
-              <p>
-                Со скрытием они не пропадают: под списком раздела стоит
-                разделитель «Без операций за год» — он говорит, сколько таких
-                статей и сколько на них запланировано, и открывает их.
+                В <InfoTerm>годовом своде</InfoTerm> «Скрывать» убирает только
+                статьи и подстатьи без плана, факта и назначенных операций.
+                Если план уже есть, строка видна до первой операции.
               </p>
               <p>Итоги раздела считаются по всем статьям, включая скрытые.</p>
             </>

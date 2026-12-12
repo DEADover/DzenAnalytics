@@ -88,6 +88,16 @@ export function forgetBases(bases: EditBases, ids: readonly string[]): EditBases
   return next;
 }
 
+/** Fields that already have the requested value in the cloud. */
+export function confirmedFields(edit: TransactionEdit, server: Transaction): EditableField[] {
+  const matches = (field: EditableField) => {
+    if (!(field in edit)) return true;
+    if (field === "extraCategories") return same(edit[field] ?? [], server[field] ?? []);
+    return same(edit[field], server[field]);
+  };
+  return (Object.keys(edit) as EditableField[]).filter((field) => groupOf(field).every(matches));
+}
+
 /**
  * Какие поля правки устарели: облако их поменяло позже, чем правили здесь.
  * Возвращает поля к снятию — с соседями по группе.

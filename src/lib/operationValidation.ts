@@ -1,4 +1,16 @@
 import type { TxKind } from "../types";
+import { isDebtAccountType } from "./accountType";
+
+/** У расхода и дохода обе ссылки ведут на один счёт, даже когда одна сумма нулевая. */
+export function bothAccountsAreDebt(
+  out: { type?: string } | undefined,
+  incoming: { type?: string } | undefined
+): boolean {
+  return isDebtAccountType(out?.type) && isDebtAccountType(incoming?.type);
+}
+
+export const DEBT_ACCOUNT_ERROR =
+  "Вместо долгового счёта выберите карту, наличные или другой обычный счёт.";
 
 /**
  * Semantic validation for an operation about to be created/edited — pure so it
@@ -14,6 +26,8 @@ export interface OperationInput {
   kind: TxKind;
   /** Debt-editor mode (kind is "transfer" underneath). */
   isDebt: boolean;
+  /** Для долга проверяем выбранный реальный счёт, для остальных — обе стороны. */
+  bothDebt?: boolean;
   amount: number;
   /** Counterparty / «Плательщик» (required for a debt op). */
   payee: string;
@@ -40,6 +54,7 @@ const SYNTHETIC = new Set(["Перевод", "Долг"]);
 
 export function validateOperation(o: OperationInput): string | null {
   if (!(o.amount > 0)) return "Укажите сумму больше нуля.";
+  if (o.bothDebt) return DEBT_ACCOUNT_ERROR;
 
   if (o.isDebt) {
     if (!o.payee) return "Укажите контрагента — с кем долг.";

@@ -16,6 +16,7 @@ export interface Toast {
   text: string;
   /** Вернуть всё как было. Есть — на плашке кнопка «Отменить». */
   undo?: () => Promise<void> | void;
+  action?: { label: string; run: () => void };
   /** Итог: «ok» — галочка, «err» — предупреждение. Нет — без значка. */
   tone?: "ok" | "err";
   /** Результат действия в открытом диалоге. */
@@ -25,6 +26,7 @@ export interface Toast {
 }
 
 export interface ToastOptions {
+  action?: Toast["action"];
   undo?: Toast["undo"];
   tone?: Toast["tone"];
   duration?: number;

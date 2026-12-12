@@ -9,7 +9,7 @@
 // отчёт не попадает.
 
 import { formatAppErrors, type AppError } from "./appErrors";
-import { ZenApiError, ZenTimeoutError } from "./zenmoney";
+import { ZenApiError } from "./zenmoney";
 
 /** Шаг, на котором синхронизация или отправка остановилась. */
 export type SyncStage =
@@ -102,23 +102,93 @@ function isNetworkError(f: Pick<SyncFailure, "name" | "message" | "status">): bo
   );
 }
 
-/**
- * Что сказать человеку: причина простыми словами и что сделать. Технические
- * подробности (шаг, код, текст ошибки) — в журнале и отчёте, не здесь.
- */
-export function friendlyFailure(f: SyncFailure): string {
-  if (f.status === 401)
-    return "Дзен-мани больше не принимает токен (401). Войдите заново — данные и неотправленные правки сохранятся.";
-  if (f.status === 429) return "Дзен-мани просит реже обращаться к нему (429). Повторим автоматически позже.";
-  if (f.status !== null && f.status >= 500)
-    return `Сервер Дзен-мани ответил ошибкой (${f.status}). Обычно это временно — повторим позже.`;
-  if (f.name === ZenTimeoutError.name) return `${f.message}. Проверьте интернет и попробуйте ещё раз.`;
-  if (isNetworkError(f))
-    return "Нет связи с Дзен-мани: запрос не дошёл. Проверьте интернет, VPN, блокировщик рекламы или антивирус.";
+const DEBT_PAIR_REJECTION = /debt\s*(?:→|->)\s*debt transaction is not allowed/i;
+
+/** Одно объяснение для уведомления, диагностики и журнала.
+ * Текст сервера может содержать значения полей. В подсказки его не подставляем. */
+export function explainFailure(f: SyncFailure) {
+  const { status, stage, message } = f;
+  const sending = stage === "push-send";
+  const checkQueue = "Перед повторной отправкой выполните полную синхронизацию и проверьте очередь правок.";
+  const retry = sending ? checkQueue : "Повторите попытку через несколько минут.";
+  const support = "Если ошибка повторится, скопируйте отчёт из диагностики для поддержки.";
+  const explain = (reason: string, action: string) => ({ reason, action });
+
+  if (status !== null) {
+    // Статус определяет дальнейшее действие, но не причину отказа.
+    // Уточняем причину только по явной формулировке в ответе API.
+    if ((status === 400 || status === 422) && DEBT_PAIR_REJECTION.test(message))
+      return explain("Дзен-мани отклонил операцию с двумя долговыми счетами.", "Откройте очередь правок и замените один из счетов на обычный.");
+    const reason = `Сервер Дзен-мани ответил ошибкой (${status}).`;
+    if (status === 401)
+      return explain(reason, "Войдите заново в тот же аккаунт. Не нажимайте «Отключить», чтобы сохранить правки.");
+    if (status === 429 && f.retryAfterMs)
+      return explain(reason, `Подождите не меньше ${Math.ceil(f.retryAfterMs / 1000)} с перед следующей попыткой.`);
+    if (status === 429) return explain(reason, "Повторите попытку позже.");
+    if (status === 408 || status >= 500) return explain(reason, retry);
+    return explain(reason, "Откройте запись в журнале синхронизаций, чтобы посмотреть ответ сервера.");
+  }
+
+  if (stage === "push-prepare" && message.startsWith("Связанные изменения не помещаются"))
+    return explain("Панель не смогла собрать связанные изменения в один запрос.", "Проверьте объём правок в очереди. Лимит панели — 100 операций и 250 КБ на запрос.");
+  if (f.name === "ZenTimeoutError")
+    return explain(`${message}.`, sending ? checkQueue : "Проверьте соединение и повторите попытку.");
+  if (isNetworkError(f) || f.name === "NetworkError")
+    return explain("Браузер не получил ответ Дзен-мани.", sending
+      ? `Проверьте интернет. ${checkQueue}` : "Проверьте интернет, VPN и блокировщики запросов. Затем повторите попытку.");
   if (f.name === "QuotaExceededError")
-    return "В браузере кончилось место для данных сайта. Удалите старые снимки в «Настройки → Данные → Файлы и хранение → Резервные копии» или освободите место на диске.";
-  if (f.status !== null) return `Дзен-мани ответил ошибкой ${f.status}. Попробуйте ещё раз позже (${f.message})`;
-  return `Сбой на шаге «${STAGE_LABEL[f.stage]}». Попробуйте ещё раз, а если повторится — обновите страницу (${f.message})`;
+    return explain("В браузере не хватает места для сохранения данных.", "Освободите место на диске или удалите старые резервные копии в настройках. Не очищайте данные сайта.");
+  if (f.name === "SecurityError" || f.name === "NotAllowedError")
+    return explain("Браузер ограничил доступ к данным сайта.", "Проверьте разрешения сайта на хранение данных и повторите попытку в этом же профиле браузера.");
+  if (f.name === "VersionError")
+    return explain("Версия локальной базы не подходит этой версии панели.", "Закройте другие вкладки панели и откройте последнюю версию. Не очищайте данные сайта.");
+  if (f.name === "AbortError")
+    return explain("Операция прервана до завершения.", sending || stage === "push-apply" ? checkQueue : "Повторите попытку, оставив вкладку открытой.");
+  if (f.name === "SyntaxError" && ["request", "plans", "push-send"].includes(stage))
+    return explain("Панель не смогла прочитать ответ Дзен-мани.", retry);
+  if (stage === "push-prepare" && message.startsWith("Данных из Дзен-мани ещё нет"))
+    return explain("В панели ещё нет данных Дзен-мани.", "Сначала выполните синхронизацию, затем отправьте правки.");
+  const reasons: Record<SyncStage, string> = {
+    request: "Не удалось загрузить изменения из Дзен-мани.",
+    plans: "Не удалось загрузить запланированные операции.",
+    cloud: "Не удалось обновить настройки на всех подключённых устройствах.",
+    save: "Не удалось сохранить обновление в браузере.",
+    apply: "Не удалось обработать операции и применить правила.",
+    calibrate: "Не удалось пересчитать остатки на счетах.",
+    budgets: "Не удалось обновить бюджеты и планы.",
+    finish: "Не удалось завершить синхронизацию.",
+    "push-prepare": "Не удалось подготовить правки к отправке.",
+    "push-send": "Дзен-мани не подтвердил отправку.",
+    "push-apply": "Панель получила ответ, но не смогла применить изменения.",
+  };
+  return explain(reasons[stage], sending || stage === "push-apply" ? checkQueue : `Повторите попытку. ${support}`);
+}
+
+/** Для отклонённой строки нет отдельной записи о сбое всего запроса.
+ * Сохраняем ответ API в причине пропуска, не добавляя догадки о полях. */
+export function rejectedTransactionReason(f: SyncFailure): string {
+  const { reason, action } = explainFailure(f);
+  if (DEBT_PAIR_REJECTION.test(f.message))
+    return `${reason} ${action}`;
+  const message = f.message.trim();
+  return message && message !== `HTTP ${f.status}`
+    ? `Ответ Дзен-мани (HTTP ${f.status}) «${message}»`
+    : reason;
+}
+
+export function friendlyFailure(f: SyncFailure): string {
+  const { reason, action } = explainFailure(f);
+  return `${reason} ${action}`;
+}
+
+/** Последствия сбоя зависят от того, успела ли панель отправить запрос. */
+export function failureImpact(f: SyncFailure): string {
+  if (f.stage === "push-prepare") return "Отправка из очереди ещё не началась.";
+  if (f.stage === "push-apply" || (f.stage === "push-send" &&
+    (f.status === null || f.status === 408 || f.status >= 500)))
+    return "Сервер мог принять часть правок. Не создавайте эти операции заново.";
+  if (f.kind === "push") return "Отправка завершилась не для всех правок.";
+  return "Данные в панели могут быть неполными или устаревшими.";
 }
 
 /** Одна строка для журнала: шаг, код ответа и текст ошибки как есть. */

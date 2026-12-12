@@ -1,4 +1,4 @@
-import { useZenmoneyStore, type SyncResult } from "../store/useZenmoneyStore";
+import { notifyTransactionSkips, useZenmoneyStore, type SyncResult } from "../store/useZenmoneyStore";
 import { useCloudSettingsStore } from "../store/useCloudSettingsStore";
 import { pluralRu } from "../lib/plural";
 import { toast } from "../store/useToastStore";
@@ -73,12 +73,14 @@ export async function sendPendingWithNotification(count: number, aboveModal = fa
   if (!ok) return;
   try {
     const res = await useZenmoneyStore.getState().pushPendingEdits();
+    if (notifyTransactionSkips(res, aboveModal)) return;
     const parts: string[] = [];
     if (res.pushed > 0) parts.push(`отправлено ${formatNum(res.pushed)}`);
     if (res.created > 0) parts.push(`создано ${formatNum(res.created)}`);
     if (res.skipped.length > 0) parts.push(`пропущено ${formatNum(res.skipped.length)}`);
     const summary = parts.length ? [`Отправка: ${parts.join(", ")}`] : [];
     if (res.alreadySent > 0) summary.push(`Уже отправлены: ${formatNum(res.alreadySent)}`);
+    if (res.skipped.length) summary.push("Откройте запись в журнале синхронизаций, чтобы узнать причины пропуска.");
     toast(summary.join(" · ") || "Отправка завершена", {
       tone: res.skipped.length > 0 ? "err" : "ok", aboveModal,
     });

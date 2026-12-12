@@ -7,6 +7,7 @@
 import { create } from "zustand";
 import * as db from "../lib/db";
 import { serialQueue } from "../lib/serialQueue";
+import { sameEntry } from "../lib/pushQueue";
 
 export interface NewCategory {
   /** Fresh client-minted uuid — becomes the Zenmoney tag id on push. */
@@ -30,7 +31,7 @@ interface State {
   add: (cat: NewCategory) => Promise<void>;
   update: (id: string, patch: Partial<Omit<NewCategory, "id">>) => Promise<void>;
   remove: (id: string) => Promise<void>;
-  removeMany: (ids: string[]) => Promise<void>;
+  removeMany: (ids: string[], snapshot?: NewCategory[]) => Promise<void>;
   clear: () => Promise<void>;
 }
 
@@ -64,10 +65,11 @@ export const useNewCategoriesStore = create<State>((set, get) => ({
     set({ items: next });
   }),
 
-  removeMany: (ids) => queue(async () => {
+  removeMany: (ids, snapshot) => queue(async () => {
     if (ids.length === 0) return;
     const drop = new Set(ids);
-    const next = get().items.filter((c) => !drop.has(c.id));
+    const sent = snapshot && new Map(snapshot.map((item) => [item.id, item]));
+    const next = get().items.filter((c) => !drop.has(c.id) || (sent && !sameEntry(c, sent.get(c.id))));
     if (next.length === get().items.length) return;
     await db.saveJSON(KEY, next);
     set({ items: next });

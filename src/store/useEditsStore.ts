@@ -18,7 +18,7 @@ import {
   seedOrigins,
   type EditOrigins,
 } from "../lib/editOrigins";
-import { forgetBases, recordBases, staleFields, type EditBases } from "../lib/editBases";
+import { confirmedFields, forgetBases, recordBases, staleFields, type EditBases } from "../lib/editBases";
 
 // Whitelisted editable fields. Keeping it explicit avoids accidentally
 // stomping derived fields like `amountBase` (we recompute that ourselves).
@@ -105,9 +105,9 @@ interface EditsState {
   restore: (snap: EditsSnapshot) => Promise<void>;
   /**
    * Синхронизация привезла операции `changed` (id → когда изменены в облаке,
-   * мс). Поля правок, которые облако поменяло позже, снимаются. `serverOf` —
-   * операция в том виде, в каком она пришла (без правок). Возвращает, сколько
-   * полей снято.
+   * мс). Снимает совпавшие поля и поля, которые облако поменяло позже.
+   * `serverOf` — операция в том виде, в каком она пришла (без правок).
+   * Возвращает число снятых полей.
    */
   settleWithServer: (
     changed: ReadonlyMap<string, number>,
@@ -322,19 +322,19 @@ export const useEditsStore = create<EditsState>((set, get) => ({
     let dropped = 0;
     for (const [id, at] of changed) {
       const edit = edits[id];
-      const server = edit && bases[id] ? serverOf(id) : undefined;
+      const server = edit ? serverOf(id) : undefined;
       if (!edit || !server) continue;
-      const stale = staleFields(edit, bases[id], server, at);
-      if (stale.length === 0) continue;
+      const settled = new Set([...confirmedFields(edit, server), ...staleFields(edit, bases[id], server, at)]);
+      if (settled.size === 0) continue;
       nextEdits ??= { ...edits };
       nextBases ??= { ...bases };
       const keep = { ...edit };
       const keepBase = { ...bases[id] };
-      for (const f of stale) {
+      for (const f of settled) {
         delete keep[f];
         delete keepBase[f];
       }
-      dropped += stale.length;
+      dropped += settled.size;
       if (Object.keys(keep).length === 0) {
         delete nextEdits[id];
         delete nextBases[id];

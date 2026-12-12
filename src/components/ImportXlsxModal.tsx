@@ -48,6 +48,7 @@ export function ImportXlsxModal({
   seenBefore,
   autoPush,
   accounts,
+  debtAccounts,
   payees,
   categories,
   check,
@@ -64,6 +65,7 @@ export function ImportXlsxModal({
   autoPush: boolean;
   /** Справочники для редактора строки — выбор только из живого. */
   accounts: string[];
+  debtAccounts: ReadonlySet<string>;
   payees: string[];
   categories: CategoryNode[];
   /** Вердикт по одной строке — редактор показывает его прямо при правке. */
@@ -416,6 +418,7 @@ export function ImportXlsxModal({
                             <ImportRowEditor
                               row={r}
                               accounts={accounts}
+                              debtAccounts={debtAccounts}
                               payees={payees}
                               categories={categories}
                               check={check}

@@ -1,11 +1,12 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { usePendingIssues } from "../hooks/usePendingIssues";
+import { useEffect, type ReactNode } from "react";
 import { RefreshCw, CloudDownload, UploadCloud, ListChecks, KeyRound, Clock3 } from "lucide-react";
 import clsx from "clsx";
 import { useZenmoneyStore } from "../store/useZenmoneyStore";
 import { useSyncCommands, sendPendingWithNotification } from "../hooks/useSyncCommands";
 import { formatNum } from "../lib/format";
 import { usePendingChanges } from "../hooks/usePendingChanges";
-import { PendingChangesModal } from "./PendingChangesModal";
+import { usePendingReviewStore } from "../store/usePendingReviewStore";
 import { useSmoothNavigate } from "../hooks/useSmoothNavigate";
 import { friendlyFailure, isAuthExpired, isFailureActive } from "../lib/syncDiagnostics";
 
@@ -41,7 +42,8 @@ export function HeaderSyncActions({ leading }: { leading?: ReactNode }) {
   const pushMode = useZenmoneyStore((s) => s.pushMode);
   const pushStatus = useZenmoneyStore((s) => s.pushStatus);
   const pending = usePendingChanges();
-  const [reviewOpen, setReviewOpen] = useState(false);
+  const issues = usePendingIssues();
+  const openReview = usePendingReviewStore((s) => s.open);
   // Последний сбой — из хранилища, поэтому переживает перезагрузку: раньше
   // красная рамка и причина пропадали вместе со страницей, и через минуту
   // было уже не понять, что синхронизация стоит.
@@ -88,7 +90,7 @@ export function HeaderSyncActions({ leading }: { leading?: ReactNode }) {
 
   // Which push controls the header shows, per the mode:
   //   • «Выключено» — nothing: edits never leave the device.
-  //   • «Авто»      — nothing: they leave on their own.
+  //   • «Авто»      — доступ к очереди, в том числе после закрытия уведомления.
   //   • «При синке» — review only; the sync button already sends them.
   //   • «Вручную»   — review + send, the whole point of the issue.
   // В «Вручную» кластер виден ВСЕГДА, даже когда отправлять нечего: кнопка не
@@ -96,7 +98,7 @@ export function HeaderSyncActions({ leading }: { leading?: ReactNode }) {
   // Ширину компенсирует поле «Команды…» — оно в этом режиме уже (см. TopNav).
   // В «При синке» показываем только просмотр и только когда есть что смотреть.
   const manual = pushMode === "manual";
-  const canReview = manual || (pushMode === "on-sync" && pending.total > 0);
+  const canReview = manual || (pushMode !== "off" && pending.total > 0);
   const canPush = manual;
   const nothingToSend = pending.total === 0;
   /** Есть что отправить — панель подсвечивается акцентом. */
@@ -134,7 +136,7 @@ export function HeaderSyncActions({ leading }: { leading?: ReactNode }) {
             <button
               type="button"
               onClick={() => navigate("/settings?tab=source&source=api")}
-              title="Дзен-мани больше не принимает токен. Войдите заново — данные и неотправленные правки сохранятся"
+              title="Дзен-мани вернул HTTP 401. Войдите заново — данные и неотправленные правки сохранятся"
               className={clsx(innerBtn, "gap-1.5 text-expense")}
             >
               <KeyRound className="w-4 h-4" />
@@ -148,14 +150,14 @@ export function HeaderSyncActions({ leading }: { leading?: ReactNode }) {
             {canReview && (
               <button
                 type="button"
-                onClick={() => setReviewOpen(true)}
+                onClick={() => openReview()}
                 disabled={nothingToSend}
                 title={
                   nothingToSend
                     ? "Нет изменений, ожидающих отправки"
-                    : `Просмотреть изменения перед отправкой (${formatNum(pending.total)})`
+                    : `Просмотреть изменения перед отправкой (${formatNum(pending.total)})${issues.size ? ` · Нужно проверить: ${issues.size}` : ""}`
                 }
-                className={clsx(innerBtn, "gap-1.5 text-accent")}
+                className={clsx(innerBtn, "gap-1.5", issues.size ? "text-expense" : "text-accent")}
               >
                 <ListChecks className="w-4 h-4" />
                 {/* min-w держит ширину кластера постоянной, чтобы соседние
@@ -215,7 +217,6 @@ export function HeaderSyncActions({ leading }: { leading?: ReactNode }) {
         {syncStatus}
       </div>
 
-      {reviewOpen && <PendingChangesModal onClose={() => setReviewOpen(false)} />}
 
     </div>
   );

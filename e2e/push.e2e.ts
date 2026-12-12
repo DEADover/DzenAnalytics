@@ -2,7 +2,9 @@
  * Отправка правок в Дзен-мани — что и когда уходит в облако.
  */
 import type { Page } from "@playwright/test";
-import { test, expect, connectZen, FAKE_TOKEN, setPushMode } from "./harness";
+import { test, expect, connectZen, FAKE_TOKEN, readMeta, setPushMode, type DiffBody } from "./harness";
+import { fullDiff } from "./fixtures/zenAccount";
+import type { ZenTag, ZenTransaction } from "../src/lib/zenmoney";
 
 /** Поправить план «Продуктов» на октябрь в «Бюджет → Год» — как человек. */
 async function editFoodPlan(page: Page, amount: string) {
@@ -11,6 +13,27 @@ async function editFoodPlan(page: Page, amount: string) {
   await page.getByRole("button", { name: /^Изменить план: Продукты · / }).first().click();
   await page.getByLabel(/^План на октябрь/).fill(amount);
   await page.getByRole("button", { name: /Сохранить/ }).click();
+}
+
+async function failBudgetWrites(page: Page, onWrite?: (rows: NonNullable<DiffBody["budget"]>) => void) {
+  await page.route("https://api.zenmoney.ru/v8/diff/", (route) => {
+    const body = route.request().postDataJSON() as DiffBody | null;
+    if (!body?.budget?.length) return route.fallback();
+    onWrite?.(body.budget);
+    return route.fulfill({
+      status: 500,
+      headers: { "Access-Control-Allow-Origin": "*" },
+      json: { error: { code: "serverError", message: "Server inner error" } },
+    });
+  });
+}
+
+async function fullSyncFromSettings(page: Page) {
+  const source = page.getByRole("region", { name: "Источник данных", exact: true });
+  await source.getByRole("button", { name: "Другие действия синхронизации" }).click();
+  await page.getByRole("menuitem", { name: "Полная синхронизация" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Синхронизировать всё" }).click();
+  await expect(page.locator("[data-toast]")).toContainText("Полная синхронизация:");
 }
 
 test.describe("правка одних только планов", () => {
@@ -84,6 +107,194 @@ test.describe("правка одних только планов", () => {
     await expect.poll(() => zen.pulls).toBeGreaterThan(1);
     expect(zen.pushes).toHaveLength(0);
   });
+});
+
+test("ошибка отправки после синхронизации видна при повторной попытке", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await connectZen(page);
+  await setPushMode(page, "on-sync");
+  await editFoodPlan(page, "27500");
+  await failBudgetWrites(page);
+
+  const notice = page.locator("[data-toast]").filter({ hasText: /Сервер Дзен-мани ответил ошибкой \(500\)/ });
+  const sync = page.getByTitle(/^Синхронизация с Дзен-мани \(только изменения\)/);
+  await page.evaluate(async () => {
+    type ZenStore = {
+      useZenmoneyStore: {
+        setState: (state: { autoSyncEnabled: boolean; lastSyncAt: null }) => void;
+        getState: () => { runAutoSyncIfDue: () => Promise<boolean> };
+      };
+    };
+    const store = (window as unknown as { __store: (n: string) => Promise<ZenStore> }).__store;
+    const { useZenmoneyStore } = await store("useZenmoneyStore");
+    useZenmoneyStore.setState({ autoSyncEnabled: true, lastSyncAt: null });
+    await useZenmoneyStore.getState().runAutoSyncIfDue();
+  });
+  await expect(notice).toBeVisible({ timeout: 20_000 });
+  if (process.env.E2E_SHOTS) {
+    await notice.screenshot({ animations: "disabled", path: `${process.env.E2E_SHOTS}/sync-push-error-auto.png` });
+  }
+  await notice.getByRole("button", { name: "Закрыть" }).click();
+  await expect(notice).toBeHidden();
+
+  await sync.click();
+  await expect.poll(async () => (await readMeta<{ streak: number }>(page, "zenmoneyPushFailure"))?.streak, {
+    timeout: 20_000,
+  }).toBe(2);
+  await expect(notice).toContainText("Не удалось отправить правки.");
+  await expect(notice).toContainText("выполните полную синхронизацию");
+  await expect(page.getByTitle(/^Просмотреть изменения перед отправкой/)).toHaveText("1");
+  if (process.env.E2E_SHOTS) {
+    await notice.screenshot({ animations: "disabled", path: `${process.env.E2E_SHOTS}/sync-push-error-manual.png` });
+  }
+});
+
+test("полный ресинк снимает предупреждение только когда в очереди больше ничего нет", async ({ page, zen }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await connectZen(page);
+  await setPushMode(page, "auto");
+  let written: NonNullable<DiffBody["budget"]> = [];
+  await failBudgetWrites(page, (rows) => { written = rows; });
+  await editFoodPlan(page, "27500");
+  await expect.poll(async () => (await readMeta<{ status: number }>(page, "zenmoneyPushFailure"))?.status, {
+    timeout: 20_000,
+  }).toBe(500);
+  expect(written).toHaveLength(1);
+
+  await page.goto("/settings?tab=source&source=api");
+  await setPushMode(page, "manual");
+  // Отметка подтверждённого удаления остаётся локально и не должна
+  // считаться работой для отправки, если операции в облаке уже нет.
+  await page.evaluate(async () => {
+    type DeletedStore = { useDeletedStore: { getState: () => { remove: (id: string) => Promise<void> } } };
+    const store = (window as unknown as { __store: (n: string) => Promise<DeletedStore> }).__store;
+    const { useDeletedStore } = await store("useDeletedStore");
+    await useDeletedStore.getState().remove("already-deleted-in-cloud");
+  });
+  const source = page.getByRole("region", { name: "Источник данных", exact: true });
+  const debug = page.getByRole("region", { name: "Отладка" });
+  const diagnostic = debug.locator("summary").filter({ hasText: "Диагностика синхронизации" });
+  const queue = source.getByRole("button", { name: /^Посмотреть и откатить изменения в очереди/ });
+  await fullSyncFromSettings(page);
+  await expect(queue).toHaveText("1");
+  await expect(diagnostic).toContainText("Есть ошибка");
+  await expect(source.getByText(/^Ошибка отправки/)).toBeVisible();
+
+  await diagnostic.click();
+  await expect(debug.locator("#sync-diagnostics")).toContainText("Сервер мог принять часть правок");
+  if (process.env.E2E_SHOTS) {
+    await debug.screenshot({ animations: "disabled", path: `${process.env.E2E_SHOTS}/sync-push-active.png` });
+  }
+  await diagnostic.click();
+
+  // Следующее полное чтение подтверждает, что сервер уже принял правку.
+  zen.patchFull = (diff) => ({
+    ...diff,
+    budget: [...(diff.budget ?? []).filter((row) => !written.some((w) => w.tag === row.tag && w.date === row.date)), ...written],
+  });
+  await fullSyncFromSettings(page);
+  await expect(queue).toHaveText("0");
+  await expect(queue).toBeDisabled();
+  await expect(source.getByText("Подключено", { exact: true })).toBeVisible();
+  await expect(diagnostic).not.toContainText("Есть ошибка");
+
+  await page.reload();
+  await expect(source.getByText("Подключено", { exact: true })).toBeVisible();
+  await expect(queue).toHaveText("0");
+  if (process.env.E2E_SHOTS) {
+    await source.screenshot({ animations: "disabled", path: `${process.env.E2E_SHOTS}/sync-after-full-resync.png` });
+  }
+  await diagnostic.click();
+  await expect(debug.getByText(/Уже прошла/)).toBeVisible();
+  await expect(debug.locator("#sync-diagnostics").getByText(/повторим позже/i)).toBeHidden();
+  const journal = debug.getByRole("button", { name: /^Журнал синхронизаций/ });
+  if (await journal.getAttribute("aria-expanded") === "false") await journal.click();
+  await expect(debug.getByRole("row").filter({ hasText: "Не удалось отправить правки" })).toBeVisible();
+  if (process.env.E2E_SHOTS) {
+    await debug.screenshot({ animations: "disabled", path: `${process.env.E2E_SHOTS}/sync-push-error-resolved.png` });
+  }
+});
+
+test("полный ресинк снимает только подтверждённые правки из 17 в очереди", async ({ page, zen }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const sample = fullDiff(0);
+  const editedIds = sample.transaction.slice(0, 9).map(({ id }) => id);
+  const comment = "Новая версия комментария";
+  const drafts = Array.from({ length: 3 }, (_, i) => ({
+    ...sample.transaction[0], id: crypto.randomUUID(), comment: `Новая операция ${i + 1}`,
+  }));
+  const newTag = { ...sample.tag[0], id: crypto.randomUUID(), title: "Новая категория" };
+  const renamedMerchant = { id: crypto.randomUUID(), title: "Tasty Coffee", user: sample.user[0].id, changed: 1 };
+  const newMerchant = { ...renamedMerchant, id: crypto.randomUUID(), title: "Новый получатель" };
+  zen.patchFull = (diff) => ({ ...diff, merchant: [{ ...renamedMerchant, title: "TASTY COFFEE" }] });
+  await connectZen(page, "/settings?tab=source&source=api");
+  await setPushMode(page, "manual");
+  await page.evaluate(async ({ editedIds, comment, drafts, newTag, renamedMerchant, newMerchant }) => {
+    const store = (window as unknown as { __store: (name: string) => Promise<Record<string, unknown>> }).__store;
+    async function state<T>(name: string): Promise<T> {
+      return ((await store(name))[name] as { getState: () => T }).getState();
+    }
+    const edits = await state<{ setEditMany: (ids: string[], patch: { comment: string }) => Promise<void> }>("useEditsStore");
+    const draftStore = await state<{ addMany: (rows: ZenTransaction[]) => Promise<void> }>("useDraftsStore");
+    const tags = await state<{ patch: (id: string, patch: { archive: boolean }) => Promise<void> }>("useTagEditsStore");
+    const accounts = await state<{ patch: (id: string, patch: { title: string }) => Promise<void> }>("useAccountEditsStore");
+    const categories = await state<{ add: (tag: ZenTag) => Promise<void> }>("useNewCategoriesStore");
+    const merchants = await state<{
+      rename: (id: string, name: string) => Promise<void>;
+      addNew: (item: { id: string; title: string }) => Promise<void>;
+    }>("useCounterpartyEditsStore");
+    await edits.setEditMany(editedIds, { comment });
+    await draftStore.addMany(drafts);
+    await tags.patch("tag-cafe", { archive: true });
+    await accounts.patch("acc-tbank", { title: "Основная карта" });
+    await categories.add(newTag);
+    await merchants.rename(renamedMerchant.id, renamedMerchant.title);
+    await merchants.addNew(newMerchant);
+  }, { editedIds, comment, drafts, newTag, renamedMerchant, newMerchant });
+
+  const source = page.getByRole("region", { name: "Источник данных", exact: true });
+  const queue = source.getByRole("button", { name: /^Посмотреть и откатить изменения в очереди/ });
+  const screenshotDir = process.env.E2E_SHOTS;
+  await expect(queue).toHaveText("17");
+  if (screenshotDir) await source.screenshot({ animations: "disabled", path: `${screenshotDir}/resync-queue-17.png` });
+
+  let allConfirmed = false;
+  zen.patchFull = (diff) => {
+    const confirmedEdits = new Set(allConfirmed ? editedIds : editedIds.slice(1));
+    const cloudDrafts = drafts.map((draft, i) => ({
+      ...draft, changed: diff.serverTimestamp,
+      comment: i === 0 && !allConfirmed ? "Предыдущая версия" : draft.comment,
+    }));
+    return {
+      ...diff,
+      transaction: [...diff.transaction.map((row) => confirmedEdits.has(row.id) ? { ...row, comment } : row), ...cloudDrafts],
+      tag: [...diff.tag.map((tag) => tag.id === "tag-cafe" ? { ...tag, archive: true } : tag), newTag],
+      account: diff.account.map((account) => account.id === "acc-tbank" ? { ...account, title: "Основная карта" } : account),
+      merchant: [renamedMerchant, newMerchant],
+    };
+  };
+  await fullSyncFromSettings(page);
+  await expect(queue).toHaveText("2");
+  await page.reload();
+  await expect(queue).toHaveText("2");
+  expect(Object.keys((await readMeta<Record<string, unknown>>(page, "transactionEdits")) ?? {})).toEqual([editedIds[0]]);
+  expect(Object.keys((await readMeta<Record<string, unknown>>(page, "pendingTransactions")) ?? {})).toEqual([drafts[0].id]);
+  if (screenshotDir) await source.screenshot({ animations: "disabled", path: `${screenshotDir}/resync-queue-2.png` });
+
+  allConfirmed = true;
+  await setPushMode(page, "on-sync");
+  await fullSyncFromSettings(page);
+  const emptyQueue = source.locator('button[aria-label="Посмотреть и откатить изменения в очереди (0)"]');
+  await expect(emptyQueue).toHaveText("0");
+  await expect(emptyQueue).toBeHidden();
+  await page.reload();
+  await expect(emptyQueue).toHaveText("0");
+  await setPushMode(page, "manual");
+  await expect(queue).toHaveText("0");
+  await expect(queue).toBeDisabled();
+  expect(zen.pushes).toHaveLength(0);
+  if (screenshotDir) await source.screenshot({ animations: "disabled", path: `${screenshotDir}/resync-queue-0.png` });
 });
 
 test("отправка правок доступна рядом с загрузкой после подключения Дзен-мани", async ({ page, zen }) => {

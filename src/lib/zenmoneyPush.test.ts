@@ -1586,14 +1586,33 @@ describe("buildDraftTransaction", () => {
       expect(out.skipped[0].reason).toMatch(/категори/i);
     });
 
-    it("сверяет уже отправленный черновик по ID", () => {
+    it("сверяет уже отправленный черновик по ID и содержимому без метки отправки", () => {
       const d = ok();
       const c = draftCache();
-      c.transactions = [{ id: d.id, deleted: false } as ZenTransaction];
+      c.transactions = [{ ...d, changed: d.changed + 1 }];
       const out = validateDrafts(byId([d]), c, 1);
       expect(out.ready).toEqual([]);
       expect(out.alreadySentIds).toEqual([d.id]);
       expect(out.skipped).toEqual([]);
+    });
+
+    it("учитывает ссылку на план, которую черновик несёт сам", () => {
+      const d = ok();
+      const c = draftCache();
+      c.transactions = [{ ...d, reminderMarker: "marker-1" }];
+      expect(validateDrafts(byId([d]), c, 900).alreadySentIds).toEqual([d.id]);
+      const linked = { ...d, reminderMarker: "marker-2" };
+      expect(validateDrafts(byId([linked]), c, 900).alreadySentIds).toEqual([]);
+    });
+
+    it("сохраняет правку черновика, если в облаке под тем же ID другое содержимое", () => {
+      const d = ok();
+      const c = draftCache();
+      c.transactions = [{ ...d, comment: "предыдущая версия" }];
+      const out = validateDrafts(byId([d]), c, 900);
+      expect(out.alreadySentIds).toEqual([]);
+      expect(out.ready).toEqual([]);
+      expect(out.skipped).toEqual([{ id: d.id, reason: expect.stringContaining("другая версия операции") }]);
     });
 
     it("черновик поправили, пока он ехал: в облаке прежняя версия — отправляем ещё раз", () => {
@@ -1654,6 +1673,40 @@ const pushDebt = (t: ZenTransaction, edit: TransactionEdit) =>
   buildPushItems({ [t.id]: edit }, debtCache(t));
 
 describe("buildPushItems — debt operations", () => {
+  it("не удаляет исходную операцию при одновременной правке времени и смене реального счёта на долговой", () => {
+    const result = pushDebt(debtTx({ created: 111 }), {
+      outcomeAccountId: "acc-debt", outcomeAccount: "Долг", createdAt: "2026-06-14T09:30:00.000Z",
+    });
+    expect(result).toMatchObject({
+      toPush: [], gone: [], recreates: [], skipped: [{ id: "d1", code: "debt-pair" }],
+    });
+  });
+
+  it("оставляет ошибочную правку расхода в очереди и отправляет соседнюю", () => {
+    const cache = debtCache(debtTx({ income: 0, incomeAccount: "acc-card" }));
+    cache.transactions.push(debtTx({ id: "d2" }));
+    const result = buildPushItems({ d1: { account: "Долг" }, d2: { comment: "Новый текст" } }, cache);
+    expect(result.skipped).toMatchObject([{ id: "d1", code: "debt-pair" }]);
+    expect(result.toPush).toMatchObject([{ id: "d2", zen: { comment: "Новый текст" } }]);
+    expect(result.gone).toEqual([]);
+  });
+
+  it("проверяет типы обеих сторон у старых черновиков, даже с разными номерами счетов", () => {
+    const cache = debtCache(debtTx());
+    cache.accounts.push({ ...cache.accounts[1], id: "debt-2", title: "Второй долг" });
+    const drafts = {
+      one: debtTx({ id: "one", outcomeAccount: "acc-debt", income: 0 }),
+      two: debtTx({ id: "two", outcomeAccount: "debt-2" }),
+      ok: debtTx({ id: "ok" }),
+    };
+    const result = validateDrafts(drafts, cache, 1000);
+    expect(result.ready.map((t) => t.id)).toEqual(["ok"]);
+    expect(result.alreadySentIds).toEqual([]);
+    expect(result.skipped).toMatchObject([
+      { id: "one", code: "debt-pair" }, { id: "two", code: "debt-pair" },
+    ]);
+  });
+
   it("a time-of-day edit on a debt op recreates it (new id) and keeps the counterparty", () => {
     const t = debtTx({ created: 111 });
     const iso = "2026-06-14T09:30:00.000Z";
@@ -1831,6 +1884,15 @@ describe("buildDraftTransaction — debt", () => {
     merchants: [{ id: "m- renat", title: "Ренат Х." }] as unknown as ZenCache["merchants"],
     transactions: [],
     user: [{ id: 99, currency: RUB }] as unknown as ZenCache["user"],
+  });
+
+  it.each(["expense", "income", "refund"] as const)("отклоняет %s по долговому счёту даже с контрагентом", (kind) => {
+    const result = buildDraftTransaction(
+      { id: "bad", kind, date: "2026-06-14", amount: 100, category: NO_CATEGORY, account: "Долги", payee: "Иван" },
+      debtDraftCache(), 1000
+    );
+    expect(result.skip).toContain("обычный счёт");
+    expect(result.zen).toBeUndefined();
   });
 
   it("«дал в долг»: real → Долги, payee set, no tag", () => {

@@ -16,6 +16,7 @@ describe("настройки страницы «Счета» — чтение и
     const saved: AccountsViewPrefs = {
       tab: "flow",
       chartView: "single",
+      chartOnRight: true,
       chartAccounts: ["Карта", "Наличные"],
       chartOffBalance: true,
       listView: "cards",
@@ -39,6 +40,7 @@ describe("настройки страницы «Счета» — чтение и
     const raw = {
       tab: "прошлое",
       chartView: 42,
+      chartOnRight: "true",
       listView: "плитка",
       sortBy: "цвет",
       sortDir: "вверх",

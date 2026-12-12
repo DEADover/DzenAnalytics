@@ -130,9 +130,7 @@ export function BudgetYearTable({
    * и раскрываться они должны порознь.
    */
   const sectionKeys = (section: YearSection) =>
-    // Только по видимым статьям: раскрывать то, что спрятано под спойлером
-    // «Без операций за год», кнопке нечего. И подкатегории считаем те же, что
-    // покажутся, — иначе шеврон открывал бы пустоту.
+    // Раскрываем только видимые статьи с видимыми подкатегориями.
     visibleGroups(section)
       .filter((g) => subsOf(g).length > 0)
       .map((g) => `${section.kind} ${g.category}`);
@@ -150,9 +148,7 @@ export function BudgetYearTable({
   };
 
   /**
-   * Статьи без единой операции за год — под спойлером, как «Без трат в этом
-   * месяце» в месячном виде (issue #68).
-   *
+   * Под разделителем — статьи без годового плана, факта и назначенных операций.
    * Настройка задаёт только НАЧАЛЬНОЕ состояние: клик по разделителю тут же
    * важнее того, что записано в настройках, но и переключение настройки при
    * открытой таблице не должно проходить мимо. Отсюда «своё значение, а если
@@ -648,34 +644,14 @@ export function BudgetYearTable({
     );
   };
 
-  /**
-   * Статьи с движением за год и статьи без него — в списке они идут порознь.
-   *
-   * Статья с НАЗНАЧЕННОЙ операцией считается живой: операции ещё не было по
-   * определению, но дата и сумма известны — прятать её значит прятать ровно то,
-   * ради чего строка и появилась.
-   */
+  // В своде категории уже учтены план, факт и назначенные операции подстатей.
   const shows = (g: YearGroup) => rowIsLive(g.total);
   const liveGroups = (section: YearSection) => section.groups.filter(shows);
   const emptyGroups = (section: YearSection) => section.groups.filter((g) => !shows(g));
   const visibleGroups = (section: YearSection) =>
     emptyShown(section.kind) ? section.groups : liveGroups(section);
-  /** План спрятанных статей — он всё равно учтён в итоге раздела. */
-  const emptyPlan = (section: YearSection) =>
-    emptyGroups(section).reduce((s, g) => s + g.total.plan, 0);
 
-  /**
-   * Подкатегории категории — с тем же фильтром, что и сами категории.
-   *
-   * Прятать только категории целиком мало: у живой категории подкатегория без
-   * единой операции за год — та же строка из прочерков, просто на уровень
-   * ниже. Открывается тем же переключателем «Статьи без операций».
-   *
-   * Фильтр ТОТ ЖЕ, что у категорий, — вместе с назначенными операциями. Раньше
-   * подкатегории отбирались только по факту, и статья, у которой на месяц
-   * назначена оплата и больше ничего, пропадала со страницы, хотя её сумма
-   * входила в план категории: «статья не вывелась, а в общем итоге есть».
-   */
+  // Для подстатей действует то же правило: одного плана уже достаточно.
   const subsOf = (g: YearGroup) =>
     emptyShown(g.total.kind) ? g.subs : g.subs.filter(rowIsLive);
 
@@ -713,7 +689,7 @@ export function BudgetYearTable({
   const serviceRow = (
     key: string,
     first: React.ReactNode,
-    opts: { heading?: boolean; yearPlan?: React.ReactNode; rest?: React.ReactNode } = {}
+    opts: { heading?: boolean; rest?: React.ReactNode } = {}
   ) => {
     const pad = opts.heading ? "pt-4 pb-1" : "py-2";
     return (
@@ -740,9 +716,7 @@ export function BudgetYearTable({
               className={`${pad} text-right tabular-nums whitespace-nowrap text-xs text-muted ${
                 i === 0 ? GROUP_EDGE : i === SUB_COLUMNS.length - 1 ? "pl-2 pr-4" : "px-2"
               } ${pin.className}`}
-            >
-              {i === 0 ? opts.yearPlan : null}
-            </td>
+            />
           );
         })}
         {yearFirst && (
@@ -799,10 +773,7 @@ export function BudgetYearTable({
           <span className="text-muted whitespace-nowrap">За этот год ничего нет.</span>
         )}
       {liveGroups(section).map((g) => groupRows(g))}
-      {/* Статья с планом, но без единой операции за год — это строка, в которой
-          нечего читать. Она никуда не девается: разделитель говорит, сколько
-          таких статей, и открывает их. Итоги раздела всегда считаются по всем
-          статьям, включая скрытые. */}
+      {/* Скрываем только пустые статьи. Итоги раздела считаются по всем строкам. */}
       {emptyGroups(section).length > 0 && (
         <>
           {serviceRow(
@@ -818,18 +789,9 @@ export function BudgetYearTable({
                   emptyShown(section.kind) ? "" : "-rotate-90"
                 }`}
               />
-              Без операций за год · {emptyGroups(section).length}
+              Без плана и факта за год · {emptyGroups(section).length}
             </button>,
             {
-              // План скрытых статей называем прямо — в колонке плана за год: он
-              // входит в «Итого», и без этой цифры итог не сходился бы с суммой
-              // видимых строк.
-              yearPlan:
-                emptyPlan(section) > 0 ? (
-                  <Tooltip content="План статей без операций — он учтён в итоге">
-                    <span>{num(emptyPlan(section))}</span>
-                  </Tooltip>
-                ) : null,
               rest: <div className="h-px bg-border" />,
             }
           )}

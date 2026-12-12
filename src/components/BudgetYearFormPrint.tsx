@@ -17,6 +17,7 @@ import {
 } from "../lib/budgetPrint";
 import { formatMoney, formatPct } from "../lib/format";
 import { tagLabel } from "../lib/operationTags";
+import { pluralRu } from "../lib/plural";
 import type { BudgetYearForm, YearFormRow } from "../lib/budgetYearForm";
 import { useTagModeStore } from "../store/useTagModeStore";
 
@@ -169,7 +170,7 @@ export function BudgetYearFormPrint({ form, base }: Props) {
       ? "Все теги"
       : form.tags.length === 1
         ? tagLabel(form.tags[0]!, tagMode)
-        : `${form.tags.length} тега`;
+        : `${form.tags.length} ${pluralRu(form.tags.length, ["тег", "тега", "тегов"])}`;
 
   return createPortal(
     <div className="print-root print-year-form-root" aria-hidden="true">
@@ -237,7 +238,7 @@ export function BudgetYearFormPrint({ form, base }: Props) {
 
         const chartChunks = paginateGroups(
           section.rows,
-          rowsPerPage(2, SHEET_PORTRAIT),
+          rowsPerPage(1, SHEET_PORTRAIT),
           (r) => r.subcategory !== null
         );
 

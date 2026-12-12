@@ -43,9 +43,11 @@ describe("реестр переносимых настроек", () => {
     expect(budget.sort()).toEqual([
       "budget.accounts",
       "budget.allCategories",
+      "budget.categoryTags",
       "budget.defaultView",
       "budget.forecastBasis",
       "budget.forecastMonths",
+      "budget.hashtags",
       "budget.hideEmptyRows",
       "budget.includeOffBalance",
       "budget.perimeterTransfers",

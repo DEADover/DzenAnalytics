@@ -14,6 +14,8 @@ import { useCategoryMetaStore } from "../store/useCategoryMetaStore";
 import { useDataStore } from "../store/useDataStore";
 import { useLiveAccounts } from "../hooks/useLiveAccounts";
 import { useAccountDirectory } from "../hooks/useAccountDirectory";
+import { isDebtAccountType } from "../lib/accountType";
+import { DEBT_ACCOUNT_ERROR } from "../lib/operationValidation";
 import { accountKeyOf, txAccountKey, txInKey, txOutKey } from "../lib/accountKey";
 import {
   evalAmount,
@@ -99,7 +101,8 @@ export function SplitTransactionModal({
       if (t.outcomeAccount) seen.add(txOutKey(t));
       if (t.incomeAccount) seen.add(txInKey(t));
     }
-    return [...seen].sort((a, b) => dir.label(a).localeCompare(dir.label(b), "ru"));
+    return [...seen].filter((key) => !isDebtAccountType(dir.byKey.get(key)?.type))
+      .sort((a, b) => dir.label(a).localeCompare(dir.label(b), "ru"));
   }, [allTransactions, liveAccounts, dir]);
 
   // Метки для автодополнения — из комментариев всех операций: тот же список,
@@ -209,6 +212,7 @@ export function SplitTransactionModal({
 
   async function apply() {
     if (problem) return;
+    if (isDebtAccountType(dir.byKey.get(account)?.type)) return setError(DEBT_ACCOUNT_ERROR);
     setSaving(true);
     setError(null);
     const failed = await onSplit(parts, payee.trim(), account);

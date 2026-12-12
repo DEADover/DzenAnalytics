@@ -14,6 +14,7 @@
 import { create } from "zustand";
 import * as db from "../lib/db";
 import { serialQueue } from "../lib/serialQueue";
+import { sameEntry, unchangedSince } from "../lib/pushQueue";
 
 export interface NewCounterparty {
   /** Fresh client-minted uuid — becomes the Zenmoney merchant id on push. */
@@ -66,7 +67,7 @@ interface State extends Persisted {
     createdIds?: string[];
     deletedIds?: string[];
     mergedIds?: string[];
-  }) => Promise<void>;
+  }, sent?: Pick<Persisted, "renames" | "created">) => Promise<void>;
   clearAll: () => Promise<void>;
 }
 
@@ -198,18 +199,22 @@ export const useCounterpartyEditsStore = create<State>((set, get) => {
       createdIds = [],
       deletedIds = [],
       mergedIds = [],
-    }) => queue(async () => {
+    }, sent) => queue(async () => {
+      if (renamedIds.length + createdIds.length + deletedIds.length + mergedIds.length === 0) return;
       const s = snapshot();
       const renames = { ...s.renames };
-      for (const id of renamedIds) delete renames[id];
+      for (const id of sent ? unchangedSince(renamedIds, sent.renames, s.renames) : renamedIds) {
+        delete renames[id];
+      }
       const merges = { ...s.merges };
       for (const id of mergedIds) delete merges[id];
       const createdDrop = new Set(createdIds);
+      const sentCreated = sent && new Map(sent.created.map((item) => [item.id, item]));
       const deletedDrop = new Set(deletedIds);
       await persist({
         renames,
         merges,
-        created: s.created.filter((c) => !createdDrop.has(c.id)),
+        created: s.created.filter((c) => !createdDrop.has(c.id) || (sentCreated && !sameEntry(c, sentCreated.get(c.id)))),
         deleted: s.deleted.filter((d) => !deletedDrop.has(d)),
       });
     }),

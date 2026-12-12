@@ -438,16 +438,18 @@ export function rowToVerdict(
 
   // Контрагент — после счетов и категории: сначала то, что человек видит в
   // ячейке, потом то, чего в ней не видно.
-  const payee = minter.resolve(row.payee);
   const mainAccount = kind === "expense" || kind === "transfer" ? outAcc.value : inAcc.value;
   const main = refOf(mainAccount, dicts);
   const dest = refOf(inAcc.value, dicts);
-  const isDebt = isDebtAccount(main, cache) || isDebtAccount(dest, cache);
+  const mainDebt = isDebtAccount(main, cache);
+  const destDebt = kind === "transfer" ? isDebtAccount(dest, cache) : mainDebt;
+  const isDebt = mainDebt || destDebt;
 
   const semantic = validateOperation({
     kind,
     amount: row.amount,
     isDebt,
+    bothDebt: mainDebt && destDebt,
     payee: row.payee,
     realAcc: isDebt ? mainAccount || inAcc.value : "",
     outAcc: kind === "transfer" ? outAcc.value : "",
@@ -459,6 +461,7 @@ export function rowToVerdict(
   });
   if (semantic) return { ok: false, reason: semantic };
 
+  const payee = minter.resolve(row.payee);
   const parts = cat.value ? splitCategoryFull(cat.value) : null;
   const fields: DraftFields = {
     id: makeId(),

@@ -17,6 +17,7 @@ import { useQuickSettingsStore } from "./store/useQuickSettingsStore";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { HistRatesProgress } from "./components/HistRatesProgress";
 import { Toaster } from "./components/Toaster";
+import { PendingChangesHost } from "./components/PendingChangesModal";
 import { ConnectZenDialog } from "./components/ConnectZenDialog";
 import { connectZen } from "./store/useConnectStore";
 import { pushHoldLeft } from "./lib/pushHold";
@@ -368,8 +369,7 @@ function App() {
   // → save) coalesces into ONE push, short enough that the user feels
   // the sync is "instant" by the time they look at another screen.
   //
-  // Errors don't propagate — pushPendingEdits writes them to the sync
-  // log + sets pushError; the UI surfaces them from there.
+  // Ошибка фоновой отправки видна в общей плашке и в журнале синхронизаций.
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
     // Shared debounce: any change to either the edit overlay OR the
@@ -409,8 +409,9 @@ function App() {
     // spurious "nothing to send" no-op pushes.
     const unsubEdits = useEditsStore.subscribe((s, p) => {
       if (s.edits === p.edits) return;
-      // Fire only when there's actually an edit pending right now.
-      if (Object.keys(s.edits).length === 0) return;
+      // Снятие подтверждённых соседей не должно заново запускать
+      // отправку той же отклонённой версии.
+      if (!Object.keys(s.edits).some((id) => s.edits[id] !== p.edits[id])) return;
       schedule();
     });
     const unsubDeleted = useDeletedStore.subscribe((s, p) => {
@@ -646,6 +647,7 @@ function App() {
       <ConfirmDialog />
       <HistRatesProgress />
       <Toaster />
+      <PendingChangesHost />
       <ConnectZenDialog />
       {/* «Наверх» — одна на всё приложение: появляется на любой странице,
           прокрученной дальше первого экрана. */}

@@ -1,9 +1,11 @@
+import { usePendingIssues } from "../hooks/usePendingIssues";
+import { usePendingReviewStore } from "../store/usePendingReviewStore";
 import { DataSettingsDisclosure } from "./DataSettingsDisclosure";
 import { useEffect, useState } from "react";
 import { appErrors } from "../lib/appErrors";
 import { toast } from "../store/useToastStore";
 import { ClipboardCopy, Stethoscope } from "lucide-react";
-import { useZenmoneyStore, type PushMode } from "../store/useZenmoneyStore";
+import { autoSyncToMs, useZenmoneyStore, type PushMode } from "../store/useZenmoneyStore";
 import { useCloudSettingsStore } from "../store/useCloudSettingsStore";
 import { useSyncLogStore } from "../store/useSyncLogStore";
 import { usePendingChanges } from "../hooks/usePendingChanges";
@@ -12,7 +14,8 @@ import { readProfiles } from "../lib/profiles";
 import {
   STAGE_LABEL,
   formatSyncReport,
-  friendlyFailure,
+  explainFailure,
+  failureImpact,
   isFailureActive,
   nextAutoRetryAt,
   type SyncFailure,
@@ -39,6 +42,7 @@ export function SyncDiagnostics() {
   const pushFailure = useZenmoneyStore((s) => s.pushFailure);
   const loginMethod = useZenmoneyStore((s) => s.loginMethod);
   const pending = usePendingChanges();
+  const issues = usePendingIssues();
   const [manualText, setManualText] = useState<string | null>(null);
 
   // Текущее время — состоянием: «следующая автопопытка» сравнивается с ним, а
@@ -50,7 +54,11 @@ export function SyncDiagnostics() {
   }, []);
 
   const failing = isFailureActive(pullFailure);
-  const retryAt = failing ? nextAutoRetryAt(pullFailure) : null;
+  const interval = useZenmoneyStore((s) => s.autoSyncEnabled && s.token
+    ? autoSyncToMs(s.autoSyncValue, s.autoSyncUnit) : null);
+  const retryAt = failing && interval !== null
+    ? Math.max(nextAutoRetryAt(pullFailure) ?? 0, lastSyncAt ? Date.parse(lastSyncAt) + interval : 0)
+    : null;
 
   async function buildReport(): Promise<string> {
     const z = useZenmoneyStore.getState();
@@ -119,7 +127,7 @@ export function SyncDiagnostics() {
 
   return (
     <DataSettingsDisclosure id="sync-diagnostics" icon={Stethoscope} title="Диагностика синхронизации"
-      status={failing || isFailureActive(pushFailure) ? "Есть ошибка" : undefined} warning>
+      status={failing || isFailureActive(pushFailure) ? "Есть ошибка" : issues.size ? "Проверьте очередь" : undefined} warning>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-muted">Отчёт для поддержки. Токен, суммы и названия в него не входят.</p>
         <button type="button" onClick={copyReport} className="btn-ghost text-sm">
@@ -134,8 +142,8 @@ export function SyncDiagnostics() {
         </div>
         {retryAt !== null && (
           <div>
-            <div className="label mb-1">Следующая автопопытка</div>
-            <div>{retryAt > now ? new Date(retryAt).toLocaleTimeString("ru-RU") : "По расписанию"}</div>
+            <div className="label mb-1">Автоповтор не раньше</div>
+            <div>{retryAt > now ? when(new Date(retryAt).toISOString()) : "По расписанию"}</div>
           </div>
         )}
         <div>
@@ -157,6 +165,14 @@ export function SyncDiagnostics() {
         />
       </div>
 
+      {issues.size > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-3 text-sm">
+          <span>Операций для проверки в очереди: {issues.size}</span>
+          <button type="button" className="btn-ghost text-accent" onClick={() => usePendingReviewStore.getState().open()}>
+            Проверить операции
+          </button>
+        </div>
+      )}
       {manualText !== null && (
         <textarea
           readOnly
@@ -180,6 +196,7 @@ function FailureFact({
   failure: SyncFailure | null;
   active: boolean;
 }) {
+  const explanation = failure && explainFailure(failure);
   return (
     <div className="min-w-0 break-words">
       <div className="label mb-1">{title}</div>
@@ -192,14 +209,17 @@ function FailureFact({
             {failure.streak > 1 && active && ` · Подряд ${failure.streak}`}
             {!active && " · Уже прошла"}
           </div>
-          <div className="text-xs mt-0.5">
-            {friendlyFailure(failure)}
-            <span className="text-muted">
-              {" "}
-              Шаг: {STAGE_LABEL[failure.stage]}
-              {failure.status !== null && `, HTTP ${failure.status}`}.
-            </span>
-          </div>
+          <p className="mt-1 font-medium">{explanation?.reason}</p>
+          {active && (
+            <div className="mt-1 space-y-1 text-text">
+              <p>{failureImpact(failure)}</p>
+              <p>{explanation?.action}</p>
+            </div>
+          )}
+          <p className="mt-2 text-xs text-muted">
+            {STAGE_LABEL[failure.stage]} · {failure.status !== null ? `HTTP ${failure.status}` : failure.name}
+            {failure.code && ` · ${failure.code}`} · Версия {failure.version}
+          </p>
         </div>
       )}
     </div>

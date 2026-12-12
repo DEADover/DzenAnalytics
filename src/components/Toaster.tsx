@@ -95,6 +95,15 @@ export function Toaster() {
           <AlertTriangle className="w-4 h-4 shrink-0 text-expense" aria-hidden />
         )}
         <span className={`min-w-0 py-1 ${shown.undo || shown.tone ? "" : "pl-0.5"}`}>{shown.text}</span>
+        {shown.action && (
+          <button type="button" className="btn-ghost text-sm text-accent shrink-0"
+            onClick={() => {
+              dismiss(shown.id);
+              shown.action?.run();
+            }}>
+            {shown.action.label}
+          </button>
+        )}
         {shown.undo && (
           <button
             type="button"

@@ -1,5 +1,5 @@
 /**
- * Отбор операций по тегу в разделе «Бюджет» (issue #163).
+ * Отбор операций по тегу в бюджете и выгрузках.
  *
  * Тег — хэштег или вторая категория (см. `operationTags`), не статья бюджета.
  * Факт считается только по подходящим операциям; план статей не режется
@@ -57,7 +57,7 @@ export function filterTransactionsByBudgetTags(
   return transactions.filter((t) => transactionMatchesBudgetTags(t, filter));
 }
 
-/** Уникальные теги операций — варианты для MultiSelect в шапке бюджета. */
+/** Уникальные теги операций — список для настроек бюджета и годовой формы PDF. */
 export function budgetTagOptions(
   transactions: readonly Transaction[],
   mode: TagMode,

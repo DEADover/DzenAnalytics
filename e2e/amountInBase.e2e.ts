@@ -80,14 +80,14 @@ test("сумма в базовой валюте в ленте и в шторке
   await expect(tip).toContainText("Дата курса");
   await page.mouse.move(0, 0);
 
-  // Шторка — та же настройка.
-  await page.goto("/");
+  // Сохраняем виджет до перехода, чтобы его включение не совпало с загрузкой раскладки.
   await page.evaluate(async () => {
     type S = { getState: () => { setHidden: (k: string, h: boolean) => Promise<void> } };
     const w = window as unknown as { __store: (n: string) => Promise<Record<string, S>> };
     const { useDashboardLayoutStore } = await w.__store("useDashboardLayoutStore");
     await useDashboardLayoutStore.getState().setHidden("bigExpenses", false);
   });
+  await page.goto("/");
   await page.locator('[data-big-expense="tx-usd"]').click();
   const drawer = page.locator("[data-exit-panel]");
   await expect(drawer.locator("[data-amount-base]")).toContainText(/\(.*90.*₽/);

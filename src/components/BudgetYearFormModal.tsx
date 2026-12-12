@@ -27,8 +27,9 @@ interface Props {
   year: number;
   /** Доступные годы для выбора. */
   years: number[];
-  /** Теги операций — тот же список, что в шапке бюджета. */
+  /** Теги операций по счетам, выбранным в настройках бюджета. */
   tagOptions: string[];
+  initialTags: ReadonlySet<string>;
   /** `true` — PDF отдан; `false` — отмена вопроса про тег, окно остаётся. */
   onExport: (opts: BudgetYearFormExportOpts) => Promise<boolean>;
   onClose: () => void;
@@ -40,6 +41,7 @@ export function BudgetYearFormModal({
   year: initialYear,
   years,
   tagOptions,
+  initialTags,
   onExport,
   onClose,
   onPreviewChange,
@@ -52,7 +54,7 @@ export function BudgetYearFormModal({
 
   const tagMode = useTagModeStore((s) => s.mode);
   const [year, setYear] = useState(initialYear);
-  const [tags, setTags] = useState<Set<string>>(() => new Set());
+  const [tags, setTags] = useState<Set<string>>(() => new Set(initialTags));
   const [hideZeros, setHideZeros] = useState(true);
   const [busy, setBusy] = useState(false);
 
@@ -103,9 +105,8 @@ export function BudgetYearFormModal({
         <div>
           <div className="label mb-1">Теги</div>
           <p className="text-xs text-muted mb-2">
-            Теги операций — как в шапке. Пустой выбор наследует отбор шапки
-            (или все операции). Отмеченный тег режет форму сам — даже если в
-            списке он один.
+            Выбор из настроек бюджета можно изменить только для этого файла.
+            Снимите все отметки, чтобы включить все операции.
           </p>
           <MultiSelect
             label="Теги"
@@ -116,6 +117,7 @@ export function BudgetYearFormModal({
             labelOf={(tag) => tagLabel(tag, tagMode)}
             unitForms={["тег", "тега", "тегов"]}
             searchPlaceholder="Найти тег"
+            namesInSummary
             compactSummary
             explicitSelection
             className="w-full"

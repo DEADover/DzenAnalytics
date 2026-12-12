@@ -30,6 +30,7 @@ import { kindOf, retype, type ParsedRow, type RowVerdict } from "../lib/importRo
 export function ImportRowEditor({
   row,
   accounts,
+  debtAccounts,
   payees,
   categories,
   check,
@@ -40,6 +41,7 @@ export function ImportRowEditor({
   row: ParsedRow;
   /** Названия живых счетов — выбор только из них. */
   accounts: string[];
+  debtAccounts: ReadonlySet<string>;
   /** Контрагенты из справочника; свой вписать можно. */
   payees: string[];
   /** Дерево категорий для каскадного пикера, первым пунктом «Без категории». */
@@ -60,6 +62,7 @@ export function ImportRowEditor({
   const verdict = useMemo(() => check(draft), [check, draft]);
   const kind = kindOf(draft.type);
   const isTransfer = kind === "transfer";
+  const regularAccounts = accounts.filter((a) => !debtAccounts.has(a));
   const toAccount = kind === "income" || kind === "refund" || isTransfer;
 
   // Категория хранится полным путём («Еда / Кафе»), а пикер работает парой
@@ -138,7 +141,7 @@ export function ImportRowEditor({
           <FormField label="Счёт списания">
             <Combobox
               value={draft.outAccount}
-              options={accounts}
+              options={debtAccounts.has(draft.inAccount) ? regularAccounts : accounts}
               onChange={(v) => set({ outAccount: v })}
               allowCustom={false}
               searchable
@@ -165,7 +168,7 @@ export function ImportRowEditor({
         <FormField label={toAccount ? "Счёт зачисления" : "Счёт списания"}>
           <Combobox
             value={toAccount ? draft.inAccount : draft.outAccount}
-            options={accounts}
+            options={isTransfer && !debtAccounts.has(draft.outAccount) ? accounts : regularAccounts}
             onChange={(v) => set(toAccount ? { inAccount: v } : { outAccount: v })}
             allowCustom={false}
             searchable

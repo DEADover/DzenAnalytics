@@ -18,13 +18,16 @@ export type BudgetYearTotalPlace = "start" | "end";
 export interface BudgetSettings {
   /** Счета в бюджете. Пустой список = все (соглашение фильтров сервиса). */
   accounts: string[];
+  /** У хэштегов и вторых категорий разные ключи и независимый выбор. */
+  hashtags: string[];
+  categoryTags: string[];
   /** Считать переводы, пересекающие границу периметра. */
   perimeterTransfers: boolean;
   /** С какого вида открывать раздел. */
   defaultView: BudgetView;
   /** Порядок статей в списках и в выгрузках. */
   rowOrder: BudgetRowOrder;
-  /** Прятать статьи, по которым за период не было ни одной операции. */
+  /** Скрывать пустые статьи. В годовом своде учитываем план, факт и назначенные операции. */
   hideEmptyRows: boolean;
   /**
    * Все категории в месячном виде — и без плана, и без операций: им сразу
@@ -59,6 +62,8 @@ export interface BudgetSettings {
 
 export const DEFAULT_BUDGET_SETTINGS: BudgetSettings = {
   accounts: [],
+  hashtags: [],
+  categoryTags: [],
   perimeterTransfers: false,
   defaultView: "month",
   rowOrder: "alpha",
@@ -102,6 +107,8 @@ export const useBudgetSettingsStore = create<State>((set, get) => ({
 function pick(s: BudgetSettings): BudgetSettings {
   return {
     accounts: s.accounts,
+    hashtags: s.hashtags,
+    categoryTags: s.categoryTags,
     perimeterTransfers: s.perimeterTransfers,
     defaultView: s.defaultView,
     rowOrder: s.rowOrder,

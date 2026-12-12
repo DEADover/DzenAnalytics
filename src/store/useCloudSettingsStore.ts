@@ -1,3 +1,4 @@
+import { describeFailure, friendlyFailure } from "../lib/syncDiagnostics";
 import { isSyncBusy } from "../lib/syncDecisions";
 import { toast } from "./useToastStore";
 import { create } from "zustand";
@@ -479,7 +480,9 @@ export const useCloudSettingsStore = create<State>((set, get) => ({
       });
       return nextCache;
     } catch (e) {
-      const error = e instanceof Error ? e.message : String(e);
+      const error = friendlyFailure(describeFailure(e, {
+        kind: "pull", stage: "cloud", streak: 1, version: __APP_VERSION__,
+      }));
       set({ error });
       toast(`Не удалось перенести настройки. ${error}`, { tone: "err" });
       return cache;

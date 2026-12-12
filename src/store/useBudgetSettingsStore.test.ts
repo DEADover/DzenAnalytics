@@ -35,6 +35,8 @@ describe("useBudgetSettingsStore", () => {
     await useBudgetSettingsStore.getState().hydrate();
     const s = useBudgetSettingsStore.getState();
     expect(s.accounts).toEqual(["Карта"]);
+    expect(s.hashtags).toEqual([]);
+    expect(s.categoryTags).toEqual([]);
     expect(s.perimeterTransfers).toBe(true);
     expect(s.defaultView).toBe(DEFAULT_BUDGET_SETTINGS.defaultView);
     expect(s.forecastBasis).toBe(DEFAULT_BUDGET_SETTINGS.forecastBasis);
@@ -46,6 +48,18 @@ describe("useBudgetSettingsStore", () => {
     await useBudgetSettingsStore.getState().hydrate();
     await useBudgetSettingsStore.getState().update({ accounts: ["Карта"] });
     expect(disk.get(KEY)).toEqual({ ...DEFAULT_BUDGET_SETTINGS, accounts: ["Карта"] });
+  });
+
+  it("сохраняет отдельные фильтры для хэштегов и вторых категорий", async () => {
+    const { update, hydrate } = useBudgetSettingsStore.getState();
+    await update({ hashtags: ["Дом"] });
+    await update({ categoryTags: ["Хобби / Спорт"] });
+    await update({ accounts: ["Карта"] });
+    useBudgetSettingsStore.setState(DEFAULT_BUDGET_SETTINGS);
+    await hydrate();
+    expect(useBudgetSettingsStore.getState()).toMatchObject({
+      hashtags: ["Дом"], categoryTags: ["Хобби / Спорт"], accounts: ["Карта"],
+    });
   });
 
   it("две правки подряд не затирают друг друга", async () => {

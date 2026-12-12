@@ -3,8 +3,10 @@ import {
   backoffMs,
   describeFailure,
   failureDetails,
+  failureImpact,
   formatSyncReport,
   friendlyFailure,
+  rejectedTransactionReason,
   isAuthExpired,
   isFailureActive,
   nextAutoRetryAt,
@@ -22,6 +24,12 @@ const ctx = { kind: "pull" as const, stage: "request" as const, streak: 1, versi
  * должен долбить сервер и затирать журнал.
  */
 describe("запись об ошибке", () => {
+  it("для старой ошибки двух долговых счетов объясняет, что исправить", () => {
+    const failure = describeFailure(new ZenApiError("Invalid object Transaction id. Debt → debt transaction is not allowed", 400), ctx);
+    expect(friendlyFailure(failure)).toContain("Откройте очередь правок");
+    expect(friendlyFailure(failure)).not.toContain("позже");
+  });
+
   it("ответ сервера: статус и код сохраняются, 401 — про повторный вход", () => {
     const f = describeFailure(new ZenApiError("Unauthorized", 401, "auth"), ctx);
     expect(f).toMatchObject({ status: 401, code: "auth", name: "ZenApiError", stage: "request", version: "9.9.9" });
@@ -40,17 +48,64 @@ describe("запись об ошибке", () => {
     expect(friendlyFailure(f)).toMatch(/не ответил за 60 с/);
   });
 
-  it("ошибка разбора данных — с названием шага", () => {
+  it("ошибка разбора объясняет шаг без текста исключения", () => {
     const f = describeFailure(new TypeError("Cannot read properties of undefined"), { ...ctx, stage: "apply" });
-    expect(friendlyFailure(f)).toBe(
-      "Сбой на шаге «Разбор операций и правил». Попробуйте ещё раз, а если повторится — обновите страницу (Cannot read properties of undefined)"
-    );
+    expect(friendlyFailure(f)).toContain("обработать операции");
+    expect(friendlyFailure(f)).not.toContain("undefined");
     expect(f.stack?.split("\n").length).toBeLessThanOrEqual(6);
   });
 
-  it("5xx и 429 — временное, повторим позже", () => {
-    expect(friendlyFailure(describeFailure(new ZenApiError("x", 503), ctx))).toMatch(/временно/);
-    expect(friendlyFailure(describeFailure(new ZenApiError("x", 429), ctx))).toMatch(/реже/);
+  it.each([400, 403, 404, 408, 409, 412, 413, 422, 504, 418])(
+    "HTTP %i без пояснения не подменяем догадкой", (status) => {
+      const f = describeFailure(new ZenApiError(`HTTP ${status}`, status), ctx);
+      expect(rejectedTransactionReason(f)).toBe(`Сервер Дзен-мани ответил ошибкой (${status}).`);
+      expect(friendlyFailure(f)).not.toMatch(/комментар|категор|валют|слишком|конфликт|прав доступа/i);
+    }
+  );
+
+  it.each(["Transaction", "Budget", "Tag", "Merchant", "Account", "Reminder", "Other"])(
+    "название %s не определяет ошибочное поле", (object) => {
+      const message = `Invalid object ${object} id.`;
+      const f = describeFailure(new ZenApiError(message, 400), { ...ctx, kind: "push", stage: "push-send" });
+      expect(rejectedTransactionReason(f)).toBe(`Ответ Дзен-мани (HTTP 400) «${message}»`);
+      expect(friendlyFailure(f)).not.toMatch(/счета|сумму|категорию|контрагента|месяц|валюту/i);
+    }
+  );
+
+  it("упоминание комментария не означает превышения длины", () => {
+    const message = "Invalid object Transaction id. Invalid comment";
+    const f = describeFailure(new ZenApiError(message, 400), { ...ctx, kind: "push", stage: "push-send" });
+    expect(rejectedTransactionReason(f)).toBe(`Ответ Дзен-мани (HTTP 400) «${message}»`);
+    expect(friendlyFailure(f)).not.toMatch(/сократ|длин|комментар/i);
+  });
+
+  it("учитывает паузу сервера без обещаний автоповтора", () => {
+    const f = describeFailure(new ZenApiError("x", 429, null, 60500), ctx);
+    expect(friendlyFailure(f)).toContain("61 с");
+    expect(friendlyFailure(f)).not.toContain("автоматически");
+  });
+
+  it.each(["QuotaExceededError", "SecurityError", "VersionError", "AbortError", "SyntaxError"])(
+    "%s объясняется без служебного текста", (name) => {
+      const f = describeFailure(Object.assign(new Error("private"), { name }), ctx);
+      expect(friendlyFailure(f)).not.toMatch(/private|загрузить изменения/);
+    }
+  );
+
+  it("отличает подготовку от потери ответа после отправки", () => {
+    const f = describeFailure(new TypeError("Failed to fetch"), { ...ctx, kind: "push", stage: "push-send" });
+    expect(friendlyFailure(f)).toContain("полную синхронизацию");
+    expect(failureImpact(f)).toContain("мог принять");
+    expect(failureImpact({ ...f, stage: "push-prepare" })).toContain("не началась");
+    expect(failureImpact({ ...f, stage: "push-apply" })).toContain("мог принять");
+  });
+
+  it("5xx и 429 без обещания повтора и предположений о причине", () => {
+    for (const status of [503, 429]) {
+      const text = friendlyFailure(describeFailure(new ZenApiError("x", status), ctx));
+      expect(text).toContain(`(${status})`);
+      expect(text).not.toMatch(/временно|реже|автоматически/);
+    }
   });
 
   it("не Error — тоже разбирается", () => {

@@ -7,6 +7,7 @@
 import { create } from "zustand";
 import * as db from "../lib/db";
 import { serialQueue } from "../lib/serialQueue";
+import { unchangedSince } from "../lib/pushQueue";
 import {
   budgetEditId,
   applyBudgetSkipBump,
@@ -24,7 +25,7 @@ interface State {
   /** Queue several at ONE write. `queue` in a loop loses all but the last: each
    *  call reads the list before its neighbour has written it back. */
   queueMany: (edits: BudgetEdit[]) => Promise<void>;
-  clearMany: (ids: string[]) => Promise<void>;
+  clearMany: (ids: string[], snapshot?: Record<string, BudgetEdit>) => Promise<void>;
   /** Increment the skip counter on each id; DROP any that reach `max` retries.
    *  Returns the dropped ids (for logging). Used to purge edits whose tag no
    *  longer exists in Дзен so they don't retry on every sync forever. */
@@ -58,7 +59,8 @@ export const useBudgetEditsStore = create<State>((set, get) => ({
     set({ edits: next });
   }),
 
-  clearMany: (ids) => queue(async () => {
+  clearMany: (ids, snapshot) => queue(async () => {
+    if (snapshot) ids = unchangedSince(ids, snapshot, get().edits);
     if (ids.length === 0) return;
     const next = { ...get().edits };
     let changed = false;

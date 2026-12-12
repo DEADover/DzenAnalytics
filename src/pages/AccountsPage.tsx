@@ -1,9 +1,10 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { useZenUsers } from "../hooks/useZenUsers";
 import { CounterpartyNoteButton, CounterpartyNoteEditor } from "../components/CounterpartyNote";
 import { useDisplayStore } from "../store/useDisplayStore";
 import { tableRowMenu } from "../store/useTableRowMenu";
-import { ClickableTableRow } from "../components/TableRowMenu";
+import { applyRangeToggle } from "../lib/rangeSelection";
+import { useMediaQuery } from "../hooks/useMediaQuery";
 import { Checkbox } from "../components/Checkbox";
 import {
   AreaChart,
@@ -126,7 +127,6 @@ import { capitalShare, mergeLiveByKey, positiveBalanceTotal } from "../lib/accou
 import { accountKeyOf, txInKey, txOutKey } from "../lib/accountKey";
 import { useAccountDirectory } from "../hooks/useAccountDirectory";
 import { depositTotals, projectDeposit, type DepositRow } from "../lib/deposits";
-import { SectionCard } from "../components/SectionCard";
 import { CardHeader } from "../components/CardHeader";
 import { HeadCell, TreeElbow } from "../components/table/TableParts";
 import { useRevealRows } from "../hooks/useRevealRows";
@@ -136,7 +136,7 @@ import { clipBalances, thinBalances } from "../lib/capital";
 import { balanceForecast, type ForecastOp, type ForecastPoint } from "../lib/balanceForecast";
 import { useZenPlanned } from "../hooks/useZenPlanned";
 import { toBase as toBaseCurrency } from "../lib/csv";
-import { StatCell, StatRow } from "../components/SectionCard";
+import { SectionCard, StatCell, StatRow } from "../components/SectionCard";
 import { Sparkline } from "../components/Sparkline";
 import { AccountLogo } from "../components/AccountLogo";
 import { Switch } from "../components/Switch";
@@ -502,13 +502,15 @@ export function AccountsPage() {
 
   /** Справочник счетов: подписи тёзок и старые ссылки по названию. */
   const dir = useAccountDirectory();
-  /** Выбранный счёт — его ключ (`lib/accountKey`). */
-  const [selectedAccount, setSelectedAccount] = useState<string | null>(null);
-  const flowChartRef = useRef<HTMLDivElement>(null);
-  const capitalChartRef = useRef<HTMLDivElement>(null);
-  const toggleAccountSelection = (account: string) => {
-    setSelectedAccount((current) => current === account ? null : account);
+  // Вклад и соответствующая ему строка счёта имеют один и тот же ключ.
+  const [pickedAccounts, setPickedAccounts] = useState(() => new Set<string>());
+  const selectedAccount = pickedAccounts.size === 1 ? [...pickedAccounts][0] : null;
+  const [selectionAnchor, setSelectionAnchor] = useState<string | null>(null);
+  const setSelectedAccount = (account: string | null) => {
+    setSelectionAnchor(account);
+    setPickedAccounts(new Set(account ? [account] : []));
   };
+  const chartRef = useRef<HTMLDivElement>(null);
   // Настройки показа живут в сторе и переживают уход на другую страницу —
   // раньше они были `useState` и обнулялись при каждом возврате сюда.
   const prefs = useAccountsViewStore();
@@ -523,13 +525,16 @@ export function AccountsPage() {
   const chartId = tab === "flow" ? "accounts-flow-chart" : "accounts-capital-chart";
   const goToAccountChart = (account: string) => {
     setSelectedAccount(account);
-    const chart = (tab === "flow" ? flowChartRef : capitalChartRef).current;
+    const chart = chartRef.current;
     chart?.focus({ preventScroll: true });
     chart?.scrollIntoView({ block: "start" });
   };
-  const setTab = (next: typeof tab) => void patchPrefs({ tab: next });
-  const view = prefs.chartView;
-  const setView = (next: typeof view) => void patchPrefs({ chartView: next });
+  const setTab = (next: typeof tab) => {
+    if (next === "flow" && pickedAccounts.size > 1) setSelectedAccount(null);
+    void patchPrefs({ tab: next });
+  };
+  const chartView = prefs.chartView;
+  const setView = (next: typeof chartView) => void patchPrefs({ chartView: next });
   const accountsView = prefs.listView;
   const showArchived = prefs.showArchived;
   const balanceScope = prefs.balanceScope;
@@ -690,6 +695,42 @@ export function AccountsPage() {
 
   /** Вкладка «Капитал»: список показывает остатки, а не обороты за период. */
   const capitalView = tab === "capital";
+  const wide = useMediaQuery("(min-width: 1280px) and (min-height: 640px)");
+  const sideChart = prefs.chartOnRight && wide;
+  const shortScreen = useMediaQuery("(max-height: 800px)");
+  // После пересортировки или фильтрации показываем начало нового списка.
+  // Выбор для графика и смена его вида позицию прокрутки не меняют.
+  const listRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (sideChart) listRef.current?.scrollTo(0, 0);
+  }, [sideChart, tab, accountsView, sortBy, sortDir, groupBy, typeFilter, bankFilter,
+    balanceScope, onlySavings, showArchived, prefs.showZeroBalances]);
+
+  // Высота фильтров зависит от ширины и масштаба. Измеряем от начала
+  // страницы, чтобы прокрутка окна не меняла размер панели под курсором.
+  const panelRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    if (!sideChart || !panel) return;
+    const fit = () => {
+      const top = panel.getBoundingClientRect().top + window.scrollY;
+      panel.style.setProperty("--accounts-top", Math.ceil(top) + "px");
+    };
+    fit();
+    // Изменение высоты панели влияет и на высоту страницы. Обновляем её
+    // в следующем кадре, чтобы не вызвать ещё один замер в этом же цикле.
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(fit);
+    });
+    observer.observe(document.body);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      panel.style.removeProperty("--accounts-top");
+    };
+  }, [sideChart, shortScreen, tab]);
 
   const accounts = useMemo(() => balancesByAccount(filtered), [filtered]);
   const accountsAll = useMemo(() => balancesByAccount(transactions), [transactions]);
@@ -958,9 +999,10 @@ export function AccountsPage() {
   // Решаем и по самим счетам: у счёта на общем аккаунте указан участник, а
   // счета есть с первой отрисовки. Иначе столбец появлялся мгновением позже
   // списка участников, и «Тип» перескакивал на его место.
-  const showOwner = memberList.length > 1 || accountRows.some((r) => r.member != null);
+  const hasOwners = memberList.length > 1 || accountRows.some((r) => r.member != null);
+  const showOwner = !sideChart && hasOwners;
   // «Статус» — когда в списке есть что отметить: архив или вне баланса.
-  const showStatus = accountRows.some((r) => (r.archive && showArchived) || r.offBalance);
+  const showStatus = !sideChart && accountRows.some((r) => (r.archive && showArchived) || r.offBalance);
   /** Сколько столбцов между «Типом» и деньгами — для строк групп и долгов. */
   const extraCols = (showOwner ? 1 : 0) + (showStatus ? 1 : 0);
   // Своя ширина столбцов — у каждой вкладки свой набор колонок и свои ширины.
@@ -977,23 +1019,27 @@ export function AccountsPage() {
       ...(showStatus ? [{ key: "status", label: "Статус", type: "text" as const, width: "10.5rem" }] : []),
       ...(capitalView
         ? [
-            { key: "balance", label: "Остаток", type: "balance", width: hasForeignCurrency ? "14.5rem" : "8.75rem" },
+            { key: "balance", label: "Остаток", type: "balance", width: hasForeignCurrency && !sideChart ? "14.5rem" : "8.75rem" },
             { key: "share", label: "Доля", type: "pct", width: "7rem" },
           ]
         : [
-            { key: "income", label: "Поступления", type: "money", width: "8.75rem" },
-            { key: "expense", label: "Списания", type: "money", width: "8.75rem" },
-            { key: "delta", label: "Изменение", type: "main", width: "8rem" },
+            { key: "income", label: "Поступления", type: "money", width: sideChart ? "8.25rem" : "8.75rem" },
+            { key: "expense", label: "Списания", type: "money", width: sideChart ? "7rem" : "8.75rem" },
+            { key: "delta", label: "Изменение", type: "main", width: sideChart ? "7.5rem" : "8rem" },
             // «Операции» со значком сортировки: 7 rem резали её при мелком
             // тексте таблиц.
-            { key: "count", label: "Операции", type: "count", width: "7.75rem" },
+            { key: "count", label: "Операции", type: "count", width: sideChart ? "6.25rem" : "7.75rem" },
           ]),
-      { key: hideActions ? "analytics" : "actions", label: hideActions ? "В аналитике" : "Действия", type: "actions", width: hideActions ? "7.5rem" : "9rem", resizable: false },
+      {
+        key: hideActions ? "analytics" : "actions", label: hideActions ? "В аналитике" : "Действия",
+        type: "actions", resizable: false,
+        width: sideChart && !capitalView && !hideActions ? "6.5rem" : hideActions || sideChart ? "7.5rem" : "9rem",
+      },
     ],
-    [capitalView, hasForeignCurrency, showOwner, showStatus, hideActions]
+    [capitalView, hasForeignCurrency, showOwner, showStatus, hideActions, sideChart]
   );
   const accountsResize = useColumnResize(
-    capitalView ? "accounts-capital" : "accounts-movement",
+    capitalView ? "accounts-capital" : sideChart ? "accounts-movement-side" : "accounts-movement",
     accountColumns
   );
   const depositsResize = useColumnResize("deposits", DEPOSIT_COLUMNS);
@@ -1056,7 +1102,8 @@ export function AccountsPage() {
           </div>
         </>
       )}
-      <div>Один клик выбирает счёт для графика. Кнопка «К графику» прокручивает к нему.</div>
+      <div>Один клик выбирает счёт для графика.{!sideChart && " Кнопка «К графику» прокручивает к нему."}</div>
+      {capitalView && <div>Ctrl или ⌘ добавляет и убирает счета, Shift выделяет диапазон в текущем списке. Вклад учитывается один раз.</div>}
       <div>Кнопка со списком показывает операции счёта.</div>
       {/* Ни карандаша, ни пометок «Вне баланса» в CSV нет: править нечего и
           признак взять неоткуда — обещать их там нельзя. */}
@@ -1282,6 +1329,22 @@ export function AccountsPage() {
     }
     return out;
   }, [visibleRows, groupBy, rowHeadline]);
+  function preventShiftHighlight(event: MouseEvent) {
+    if (capitalView && event.shiftKey) event.preventDefault();
+  }
+  function toggleAccountSelection(account: string, event?: MouseEvent, deposit = false) {
+    if (!capitalView || !(event?.ctrlKey || event?.metaKey || event?.shiftKey)) {
+      setSelectedAccount(selectedAccount === account ? null : account);
+      return;
+    }
+    const order = deposit
+      ? sortedDeposits.map((r) => accountKeyOf(r.account))
+      : listItems.flatMap((item) => item.kind === "row" ? [item.row.account] : []);
+    const from = selectionAnchor;
+    setPickedAccounts(applyRangeToggle(pickedAccounts, order, from, account, event.shiftKey));
+    if (!event.shiftKey || !from || !order.includes(from) || !pickedAccounts.size) setSelectionAnchor(account);
+  }
+
   /**
    * Оценка остатков по правилам Дзен-мани — по ВСЕМ живым счетам, а не по
    * строкам таблицы: из строк намеренно выброшены спящие счета с нулём и без
@@ -1434,36 +1497,29 @@ export function AccountsPage() {
     () => new Set(accountRows.filter((r) => r.archive).map((r) => r.account)),
     [accountRows]
   );
-  /**
-   * Счета, выбранные для стопки. `null` — фильтра нет, работает автоматика
-   * (восемь крупнейших и «Прочие»). Пустой массив — пользователь снял все
-   * галочки: рисовать нечего, и подменять это «всеми» нельзя.
-   */
-  /**
-   * Счёт, выбранный в списке, на «Капитале» показывается на графике один —
-   * поверх сохранённого фильтра графика, не меняя его: сняли выбор, и график
-   * вернулся к своим счетам. Раньше выбор строки здесь не делал ничего.
-   */
-  const capitalPick = capitalView && selectedAccount ? selectedAccount : null;
-  const chartView = capitalPick ? "stacked" : view;
-  const chartPickExcluded = capitalPick !== null && sliceExcludedAccounts.has(capitalPick);
+  // Временный выбор из списков важнее сохранённого фильтра графика.
+  // Исключения разреза применяются до расчёта обеих серий.
+  const capitalPick = capitalView && pickedAccounts.size > 0;
   const chartAllExcluded = !capitalPick && chartRestrictedBySlice && chartUniverse?.size === 0;
   const chartOnly = useMemo<string[] | null>(() => {
-    if (capitalPick) return chartPickExcluded ? [] : [capitalPick];
+    if (capitalPick) return [...pickedAccounts].filter((key) => !sliceExcludedAccounts.has(key));
     if (chartPicked.has(FILTER_NONE)) return [];
     if (chartPicked.size > 0) return [...chartPicked];
     // Если состав изменился, ограничиваем обе кривые счётами из графика.
     return (chartWithOff || chartRestrictedBySlice) && chartUniverse ? [...chartUniverse] : null;
-  }, [capitalPick, chartPickExcluded, chartPicked, chartWithOff, chartRestrictedBySlice, chartUniverse]);
+  }, [capitalPick, pickedAccounts, sliceExcludedAccounts, chartPicked, chartWithOff, chartRestrictedBySlice, chartUniverse]);
   const chartFiltered = chartOnly !== null && chartOnly.length > 0 && chartPicked.size > 0;
   const chartNothingPicked = chartOnly !== null && chartOnly.length === 0;
-  const chartScopeDescription = !capitalPick && chartRestrictedBySlice;
+  const chartPickExcluded = capitalPick && chartNothingPicked;
+  const chartScopeDescription = capitalPick
+    ? chartOnly !== null && chartOnly.length < pickedAccounts.size
+    : chartRestrictedBySlice;
   const chartDescriptionId = chartNothingPicked || chartScopeDescription
     ? "accounts-capital-chart-description"
     : undefined;
   const chartSelectionExcluded = chartPicked.has(FILTER_NONE) && !chartAccounts.has(FILTER_NONE);
   const chartEmptyMessage = chartPickExcluded
-    ? "Счёт исключён из аналитики. Верните его в таблице счетов."
+    ? selectedAccount ? "Счёт исключён из аналитики. Верните его в таблице счетов." : "Выбранные счета исключены из аналитики."
     : chartAllExcluded
       ? "Все счета для графика исключены из аналитики. Верните хотя бы один в таблице."
       : chartSelectionExcluded
@@ -1551,11 +1607,11 @@ export function AccountsPage() {
     if (chartNothingPicked) return [];
     // В CSV нет известных остатков. Для разреза складываем те же потоки
     // счетов, что и в стопке, включая их стороны внутренних переводов.
-    const points = !valuation && chartRestrictedBySlice
+    const points = !valuation && (chartRestrictedBySlice || capitalPick)
       ? stackedAll.series.map(({ date, total }) => ({ date, net: total }))
       : netChartAll;
     return thinBalances(clip(points), CHART_MAX_POINTS);
-  }, [netChartAll, clip, chartNothingPicked, valuation, chartRestrictedBySlice, stackedAll.series]);
+  }, [netChartAll, clip, chartNothingPicked, valuation, chartRestrictedBySlice, capitalPick, stackedAll.series]);
 
   /**
    * Сравнение двух точек «Совокупного баланса»: протянули мышью по графику —
@@ -1999,10 +2055,175 @@ export function AccountsPage() {
   // столько, сколько слоёв. Раньше там стояло «топ-N счетов», и N включало
   // сам слой «Прочие» — то есть было на единицу больше настоящих счетов.
   const stackHasOther = stacked.accounts.includes("Прочие");
+  const pickedTotal = chartView === "stacked" ? stacked.series.at(-1)?.total : netChart.at(-1)?.net;
   const stackTopCount = stacked.accounts.length - (stackHasOther ? 1 : 0);
 
+  // Отдельная таблица на всю ширину. При боковом графике она идёт
+  // под обеими колонками, в обычном режиме — между счетами и графиком.
+  const deposits = capitalView && depositRows.length > 0 && (
+    <SectionCard
+      icon={PiggyBank} tone="income"
+      title="Вклады"
+      info={
+        <>
+          <p>
+            <InfoTerm>Уже начислено</InfoTerm> — оценка по прошедшим датам
+            выплат и сумме при открытии вклада. Прочерк означает, что для
+            оценки не хватает данных.
+          </p>
+          <p>
+            <InfoTerm>Ещё начислится</InfoTerm> — проценты, ожидаемые по
+            графику, от текущего остатка. При разовой выплате сюда входят
+            проценты за весь срок.
+          </p>
+          <p>
+            <InfoTerm>На конец срока</InfoTerm> — текущий остаток плюс
+            будущие проценты и уже начисленные проценты без капитализации.
+            При капитализации они уже входят в остаток. Расчёт
+            предполагает неизменные условия и не учитывает налог.
+          </p>
+        </>
+      }
+      right={
+        <span className="text-xs text-muted tabular-nums">
+          {formatNum(depositRows.length)}{" "}
+          {pluralRu(depositRows.length, ["вклад", "вклада", "вкладов"])}
+        </span>
+      }
+    >
+      {/* Ширины колонок ЗАДАНЫ, а не подобраны по содержимому: иначе один
+          вклад с длинным названием сдвигал бы столбцы с деньгами у всех
+          остальных. Резиновым остаётся только название. */}
+      <div className="overflow-x-auto -mx-1 px-1" role="region" aria-label="Таблица вкладов" tabIndex={0}>
+        <table aria-label="Вклады" className="w-full table-fixed" style={{ minWidth: scaledWidth(sideChart ? "74rem" : "75rem") }}>
+          <colgroup>
+            {DEPOSIT_COLUMNS.map((c) => {
+              const w = depositsResize.widthOf(c.key);
+              return <col key={c.key} data-col={c.key} style={w ? { width: w } : undefined} />;
+            })}
+          </colgroup>
+          <thead>
+            <tr>
+              {DEPOSIT_COLUMNS.map((c) => (
+                <HeadCell
+                  key={c.key}
+                  type={c.type}
+                  label={c.label}
+                  colKey={c.key}
+                  resize={depositsResize.handle(c.key)}
+                  sort={{
+                    active: depositSort.key === c.key,
+                    dir: depositSort.dir,
+                    onToggle: () => setDepositSort((current) => nextSort(current, c.key, c.type)),
+                  }}
+                />
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {sortedDeposits.map((r) => {
+              const p = r.projection;
+              const done = p.daysLeft === 0;
+              const key = accountKeyOf(r.account);
+              const isSel = pickedAccounts.has(key);
+              // Условия договора — в подсказке к названию: они объясняют
+              // все числа строки, но строка таблицы остаётся одной.
+              const terms = `${formatDate(r.account.startDate ?? "", "short")} — ${formatDate(p.endDate, "short")}${p.compounded ? " · С капитализацией" : ""}`;
+              return (
+                <tr
+                  key={r.account.id}
+                  {...tableRowMenu<HTMLTableRowElement>([{
+                    label: isSel ? "Снять выделение счёта" : "Выбрать счёт",
+                    icon: isSel ? X : Check,
+                    run: () => toggleAccountSelection(key, undefined, true),
+                  }])}
+                  aria-selected={isSel}
+                  onMouseDown={preventShiftHighlight}
+                  onClick={(event) => toggleAccountSelection(key, event, true)}
+                  className={`cursor-pointer group ${
+                    isSel ? "bg-accent/10" : "hover:bg-panel2/50"
+                  }`}
+                >
+                  <td className={cellClass("text")} title={`${dir.label(key)}: ${terms}`}>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="flex shrink-0">
+                        <AccountLogo
+                          title={r.account.title}
+                          type={r.account.type}
+                          size={20}
+                        />
+                      </span>
+                      <span className="truncate group-hover:text-accent">
+                        {dir.label(key)}
+                      </span>
+                      <AccountChartButton iconOnly chartId={chartId} onGo={() => goToAccountChart(key)} />
+                    </div>
+                  </td>
+                  <td className={cellClass("number")}>
+                    {formatPct(p.percent / 100, 1)}
+                  </td>
+                  <td className={cellClass("number", { className: done ? "text-warn" : undefined })}>
+                    {done
+                      ? "Срок вышел"
+                      : `${formatNum(p.daysLeft)} ${pluralRu(p.daysLeft, [
+                          "день",
+                          "дня",
+                          "дней",
+                        ])}`}
+                  </td>
+                  <td className={cellClass("date")}>
+                    <time dateTime={p.endDate}>{formatDate(p.endDate, "full")}</time>
+                  </td>
+                  <td className={cellClass("money")}>
+                    {formatMoney(r.balance, base)}
+                  </td>
+                  <td className={cellClass("money", { muted: p.interestAccrued === null })}>
+                    {formatAccruedInterest(p.interestAccrued, base)}
+                  </td>
+                  <td className={cellClass("money", { muted: done })}>
+                    {done ? "—" : `+${formatMoney(p.interestLeft, base)}`}
+                  </td>
+                  <td className={cellClass("main", { muted: p.atMaturity === null })}>
+                    {p.atMaturity === null ? "—" : formatMoney(p.atMaturity, base)}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+          {/* Итог строкой таблицы, а не подписью под ней: каждое число
+              стоит под своим столбцом и читается как сумма колонки. */}
+          <tfoot>
+            <tr className="table-group-row">
+              <td className={cellClass("text")}>Итого</td>
+              <td
+                className={cellClass("number", { muted: true, className: "font-normal" })}
+                title="Средняя ставка, взвешенная остатком вклада"
+              >
+                {formatPct(depositSum.avgPercent / 100, 1)}
+              </td>
+              <td className="table-td" />
+              <td className="table-td" />
+              <td className={cellClass("money")}>
+                {formatMoney(depositSum.balance, base)}
+              </td>
+              <td className={cellClass("money")}>
+                {formatAccruedInterest(depositSum.interestAccrued, base)}
+              </td>
+              <td className={cellClass("money")}>
+                +{formatMoney(depositSum.interestLeft, base)}
+              </td>
+              <td className={cellClass("money")}>
+                {depositSum.atMaturity === null ? "—" : formatMoney(depositSum.atMaturity, base)}
+              </td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    </SectionCard>
+  );
+
   return (
-    <div className="space-y-6">
+    <div className={sideChart && shortScreen && !capitalView ? "space-y-4" : "space-y-6"}>
       <PageHeader
         icon={Wallet}
         title="Счета"
@@ -2024,6 +2245,7 @@ export function AccountsPage() {
           (общий и свой у графика) и не понять, какой чем управляет. */}
       <GlobalFilters
         showDataFilters={tab !== "capital"}
+        compact={sideChart && shortScreen}
         dataFiltersHint={CAPITAL_FILTERS_HINT}
       />
 
@@ -2055,6 +2277,13 @@ export function AccountsPage() {
             },
           ]}
         />
+        {wide && (
+          <label className="flex items-center gap-2 text-sm cursor-pointer whitespace-nowrap">
+            <Switch label="График справа" checked={prefs.chartOnRight}
+              onChange={(chartOnRight) => void patchPrefs({ chartOnRight })} />
+            График справа
+          </label>
+        )}
         {tab === "capital" && zenLoaded && !zenToken && (
           <button
             onClick={() => setCalibOpen((o) => !o)}
@@ -2166,7 +2395,8 @@ export function AccountsPage() {
         </div>
       )}
 
-      <StatRow className={tab === "capital" ? undefined : "hidden"}>
+      <div className={clsx(sideChart ? "accounts-side space-y-4" : "space-y-6", sideChart && !capitalView && "accounts-side-flow")}>
+      <StatRow className={clsx(!capitalView && "hidden", sideChart && "accounts-side-stats")}>
         <StatCell
           label="Совокупный баланс"
           tone={noWindowData ? "accent" : lastNetWorth >= 0 ? "income" : "expense"}
@@ -2196,7 +2426,7 @@ export function AccountsPage() {
       </StatRow>
 
       {/* ── «Движение»: всё, что подчиняется фильтру ─────────────────────── */}
-      <StatRow className={tab === "flow" ? undefined : "hidden"}>
+      <StatRow className={clsx(capitalView && "hidden", sideChart && "accounts-flow-stats")}>
         <StatCell
           label="Доходы"
           tone="income"
@@ -2232,8 +2462,9 @@ export function AccountsPage() {
 
           Стоит сразу под итогами, выше графиков (решение 17.09.2026): за
           остатками на счета и приходят, а графики — уже разбор истории. */}
-      <div className="card-tray card-pad">
-        <div role="group" aria-label="Управление списком счетов" className="mb-3 space-y-3">
+      <div ref={panelRef} className={sideChart ? "card-tray accounts-panel" : "space-y-6"}>
+      <div className={sideChart ? "flex min-h-0 min-w-0 flex-col card-pad" : "card-tray card-pad"}>
+        <div role="group" aria-label="Управление списком счетов" className="mb-3 shrink-0 space-y-3">
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex min-w-0 flex-[1_1_15rem] flex-wrap items-center gap-x-3 gap-y-1">
               <div className="flex items-center gap-1.5 whitespace-nowrap text-sm">
@@ -2439,6 +2670,13 @@ export function AccountsPage() {
           </div>
         </div>
 
+        <div
+          ref={listRef}
+          className={sideChart ? "accounts-scroll" : "contents"}
+          role={sideChart ? "region" : undefined}
+          aria-label={sideChart ? "Список счетов" : undefined}
+          tabIndex={sideChart ? 0 : undefined}
+        >
         {visibleRows.length === 0 ? (
           <SectionEmpty
             variant="inline"
@@ -2457,7 +2695,7 @@ export function AccountsPage() {
             {hasHiddenZeroBalances ? "У счетов в списке нулевой остаток." : "Ни один счёт не подошёл под фильтр."}
           </SectionEmpty>
         ) : accountsView === "cards" ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+          <div className={clsx("grid grid-cols-1 md:grid-cols-2 gap-3", !sideChart && "lg:grid-cols-3")}>
             {listItems.map((item) => {
               if (item.kind === "header") {
                 return (
@@ -2498,14 +2736,15 @@ export function AccountsPage() {
                 );
               }
               const a = item.row;
-              const isSel = selectedAccount === a.account;
+              const isSel = pickedAccounts.has(a.account);
               const hasReal = a.balanceBase !== null;
               const selection = {
                 "aria-pressed": isSel,
+                onMouseDown: preventShiftHighlight,
                 onClick: (event: MouseEvent<HTMLButtonElement>) => {
-                  if (event.detail <= 1) toggleAccountSelection(a.account);
+                  if (event.detail <= 1 || event.shiftKey || event.metaKey || event.ctrlKey) toggleAccountSelection(a.account, event);
                 },
-                onDoubleClick: () => editSelectedAccount(a),
+                onDoubleClick: (e: MouseEvent) => { if (!e.shiftKey && !e.metaKey && !e.ctrlKey) editSelectedAccount(a); },
               };
               // На «Движении» крупное число карточки — изменение за период, а
               // не остаток: иначе оно отвечало бы на вопрос соседней вкладки.
@@ -2526,7 +2765,7 @@ export function AccountsPage() {
                   key={a.account}
                   {...tableRowMenu<HTMLDivElement>([
                     { label: "Список операций", icon: List, run: () => openAccount(a.account) },
-                    { label: "К графику", icon: LineChartIcon, run: () => goToAccountChart(a.account) },
+                    { label: "К графику", icon: LineChartIcon, disabled: sideChart, run: () => goToAccountChart(a.account) },
                     ...(hasReal ? [{ label: "Изменить счёт", icon: Pencil, run: () => openAccountEditor(a.id) }] : []),
                   ])}
                   className={`p-4 rounded-lg border transition-colors ${
@@ -2654,7 +2893,7 @@ export function AccountsPage() {
                       )}
                     </div>
                   </button>
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className={clsx("grid gap-2", !sideChart && "grid-cols-2")}>
                     <button
                       onClick={() => openAccount(a.account)}
                       className="btn-ghost text-xs"
@@ -2662,14 +2901,14 @@ export function AccountsPage() {
                       <List className="w-3.5 h-3.5" />
                       Операции
                     </button>
-                    <AccountChartButton chartId={chartId} onGo={() => goToAccountChart(a.account)} />
+                    {!sideChart && <AccountChartButton chartId={chartId} onGo={() => goToAccountChart(a.account)} />}
                   </div>
                 </div>
               );
             })}
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <div className={sideChart ? undefined : "overflow-x-auto"}>
             {/* table-fixed + colgroup keep column widths stable, so changing
                 the filter (different rows/content) never reflows the columns.
                 Numeric columns are sized to fit million-ruble values so nothing
@@ -2677,7 +2916,7 @@ export function AccountsPage() {
             <table
               // `acc-table`: на узком экране колонка «Тип» сжимается в ноль
               // (index.css), и таблица уже — остаток виден без прокрутки.
-              className="acc-table w-full table-fixed max-sm:!min-w-[var(--acc-narrow-min)]"
+              className={clsx("acc-table w-full table-fixed max-sm:!min-w-[var(--acc-narrow-min)]", sideChart && "acc-table-side")}
               style={{
                 // На узком экране — колонки вкладки без «Типа» плюс 9rem под
                 // название: иначе названию оставалось 16 пикселей.
@@ -2689,7 +2928,7 @@ export function AccountsPage() {
                 // Плюс запас на пилюлю с именем участника, когда она есть:
                 // колонка названия забирает остаток ширины, и без запаса
                 // пилюля вылезала бы на соседний столбец.
-                minWidth:
+                minWidth: sideChart ? scaledWidth(capitalView ? "34rem" : "45rem") :
                   (capitalView
                     ? hasForeignCurrency
                       ? 760
@@ -2761,7 +3000,7 @@ export function AccountsPage() {
                     return (
                       <tr key={item.key} className="table-group-row">
                         <td className="table-td">
-                          <span className="inline-block max-w-[240px] truncate align-bottom">
+                          <span className="inline-block max-w-[min(100%,240px)] truncate align-bottom">
                             {item.label}
                           </span>
                           <span className="ml-2 text-xs text-muted font-normal">
@@ -2805,7 +3044,7 @@ export function AccountsPage() {
                     );
                   }
                   const a = item.row;
-                  const isSel = selectedAccount === a.account;
+                  const isSel = pickedAccounts.has(a.account);
                   const hasReal = a.balanceBase !== null;
                   const headline = hasReal ? a.balanceBase! : a.delta;
                   // Остаток — без цвета стороны; накопленное без остатков — как
@@ -2843,16 +3082,19 @@ export function AccountsPage() {
                     <tr
                       {...tableRowMenu<HTMLTableRowElement>([
                         { label: "Список операций", icon: List, run: () => openAccount(a.account) },
-                        { label: "К графику", icon: LineChartIcon, run: () => goToAccountChart(a.account) },
+                        { label: "К графику", icon: LineChartIcon, disabled: sideChart, run: () => goToAccountChart(a.account) },
                         { label: sliceExcludedAccounts.has(a.account) ? "Вернуть счёт в аналитику" : "Исключить счёт из аналитики",
                           icon: sliceExcludedAccounts.has(a.account) ? Eye : EyeOff, run: () => void toggleSliceAccount(a.account) },
                         ...(hasReal ? [{ label: "Изменить счёт", icon: Pencil, run: () => openAccountEditor(a.id) }] : []),
                         ...(debt ? [{ label: debtsOpen ? "Свернуть контрагентов" : "Показать контрагентов", icon: debtsOpen ? ChevronUp : ChevronDown, run: () => toggleDebts(a.account) }] : []),
                       ])}
                       onClick={(event) => {
-                        if (event.detail <= 1) toggleAccountSelection(a.account);
+                        if (event.detail <= 1 || event.shiftKey || event.metaKey || event.ctrlKey) toggleAccountSelection(a.account, event);
                       }}
+                      aria-selected={isSel}
+                      onMouseDown={preventShiftHighlight}
                       onDoubleClick={(event) => {
+                        if (event.shiftKey || event.metaKey || event.ctrlKey) return;
                         if (event.target instanceof Element && event.target.closest("button, a")) return;
                         editSelectedAccount(a);
                       }}
@@ -2915,6 +3157,12 @@ export function AccountsPage() {
                             </Badge>
                           )}
                         </div>
+                        {sideChart && (
+                          <div className="ml-7 mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-muted">
+                            {a.kind}{hasOwners && <> · {ownerOf(a.member)}</>}
+                            <AccountMarks offBalance={a.offBalance} archive={a.archive} />
+                          </div>
+                        )}
                       </td>
                       <td className={cellClass("text", { muted: true, className: "truncate" })}>{a.kind}</td>
                       {/* Владелец и пометки — своими столбцами, а не чипами у
@@ -2941,7 +3189,7 @@ export function AccountsPage() {
                           {/* Валюта счёта — в скобках рядом, а не второй строкой:
                               строка таблицы не должна расти из-за одной суммы. */}
                           {hasReal && a.nativeCurrency && a.nativeCurrency !== base && (
-                            <span className="text-[0.9em] text-muted font-normal">
+                            <span className={clsx("text-[0.9em] text-muted font-normal", sideChart && "block")}>
                               {" "}
                               ({formatMoney(a.nativeBalance!, a.nativeCurrency)})
                             </span>
@@ -2984,7 +3232,7 @@ export function AccountsPage() {
                           >
                             <List className="w-4 h-4" />
                           </button>}
-                          {!hideActions && (
+                          {!hideActions && !sideChart && (
                             <AccountChartButton iconOnly chartId={chartId} onGo={() => goToAccountChart(a.account)} />
                           )}
                           {/* Исключение счёта из сводной аналитики — та же
@@ -3149,188 +3397,32 @@ export function AccountsPage() {
             </table>
           </div>
         )}
+        </div>
       </div>
       {debtNote && <CounterpartyNoteEditor name={debtNote.name} open anchorRef={{ current: debtNote.anchor }} onClose={() => setDebtNote(null)} />}
 
-      {/* Доходность вкладов — сразу под списком счетов: это подробности по части
-          тех же счетов, а не отдельный отчёт после графиков, где блок стоял
-          раньше. Только на «Капитале»: на «Движении» речь про обороты
-          за период, а вклад отвечает на другой вопрос — сколько он принесёт. */}
-      {capitalView && depositRows.length > 0 && (
-        <SectionCard
-          icon={PiggyBank} tone="income"
-          title="Вклады"
-          info={
-            <>
-              <p>
-                <InfoTerm>Уже начислено</InfoTerm> — оценка по прошедшим датам
-                выплат и сумме при открытии вклада. Прочерк означает, что для
-                оценки не хватает данных.
-              </p>
-              <p>
-                <InfoTerm>Ещё начислится</InfoTerm> — проценты, ожидаемые по
-                графику, от текущего остатка. При разовой выплате сюда входят
-                проценты за весь срок.
-              </p>
-              <p>
-                <InfoTerm>На конец срока</InfoTerm> — текущий остаток плюс
-                будущие проценты и уже начисленные проценты без капитализации.
-                При капитализации они уже входят в остаток. Расчёт
-                предполагает неизменные условия и не учитывает налог.
-              </p>
-            </>
-          }
-          right={
-            <span className="text-[11px] text-muted tabular-nums">
-              {formatNum(depositRows.length)}{" "}
-              {pluralRu(depositRows.length, ["вклад", "вклада", "вкладов"])}
-            </span>
-          }
-        >
-          {/* Ширины колонок ЗАДАНЫ, а не подобраны по содержимому: иначе один
-              вклад с длинным названием сдвигал бы столбцы с деньгами у всех
-              остальных. Резиновым остаётся только название. */}
-          <div className="overflow-x-auto -mx-1 px-1" role="region" aria-label="Таблица вкладов" tabIndex={0}>
-            <table aria-label="Вклады" className="w-full table-fixed" style={{ minWidth: scaledWidth("75rem") }}>
-              <colgroup>
-                {DEPOSIT_COLUMNS.map((c) => {
-                  const w = depositsResize.widthOf(c.key);
-                  return <col key={c.key} data-col={c.key} style={w ? { width: w } : undefined} />;
-                })}
-              </colgroup>
-              <thead>
-                <tr>
-                  {DEPOSIT_COLUMNS.map((c) => (
-                    <HeadCell
-                      key={c.key}
-                      type={c.type}
-                      label={c.label}
-                      colKey={c.key}
-                      resize={depositsResize.handle(c.key)}
-                      sort={{
-                        active: depositSort.key === c.key,
-                        dir: depositSort.dir,
-                        onToggle: () => setDepositSort((current) => nextSort(current, c.key, c.type)),
-                      }}
-                    />
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {sortedDeposits.map((r) => {
-                  const p = r.projection;
-                  const done = p.daysLeft === 0;
-                  const key = accountKeyOf(r.account);
-                  const isSel = selectedAccount === key;
-                  // Условия договора — в подсказке к названию: они объясняют
-                  // все числа строки, но строка таблицы остаётся одной.
-                  const terms = `${formatDate(r.account.startDate ?? "", "short")} — ${formatDate(p.endDate, "short")}${p.compounded ? " · С капитализацией" : ""}`;
-                  return (
-                    <ClickableTableRow
-                      key={r.account.id}
-                      actionLabel={isSel ? "Снять выделение счёта" : "Выбрать счёт"}
-                      actionIcon={isSel ? X : Check}
-                      onActivate={() => toggleAccountSelection(key)}
-                      className={`cursor-pointer group ${
-                        isSel ? "bg-accent/10" : "hover:bg-panel2/50"
-                      }`}
-                    >
-                      <td className={cellClass("text")} title={`${dir.label(key)}: ${terms}`}>
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="flex shrink-0">
-                            <AccountLogo
-                              title={r.account.title}
-                              type={r.account.type}
-                              size={20}
-                            />
-                          </span>
-                          <span className="truncate group-hover:text-accent">
-                            {dir.label(key)}
-                          </span>
-                          <AccountChartButton iconOnly chartId={chartId} onGo={() => goToAccountChart(key)} />
-                        </div>
-                      </td>
-                      <td className={cellClass("number")}>
-                        {formatPct(p.percent / 100, 1)}
-                      </td>
-                      <td className={cellClass("number", { className: done ? "text-warn" : undefined })}>
-                        {done
-                          ? "Срок вышел"
-                          : `${formatNum(p.daysLeft)} ${pluralRu(p.daysLeft, [
-                              "день",
-                              "дня",
-                              "дней",
-                            ])}`}
-                      </td>
-                      <td className={cellClass("date")}>
-                        <time dateTime={p.endDate}>{formatDate(p.endDate, "full")}</time>
-                      </td>
-                      <td className={cellClass("money")}>
-                        {formatMoney(r.balance, base)}
-                      </td>
-                      <td className={cellClass("money", { muted: p.interestAccrued === null })}>
-                        {formatAccruedInterest(p.interestAccrued, base)}
-                      </td>
-                      <td className={cellClass("money", { muted: done })}>
-                        {done ? "—" : `+${formatMoney(p.interestLeft, base)}`}
-                      </td>
-                      <td className={cellClass("main", { muted: p.atMaturity === null })}>
-                        {p.atMaturity === null ? "—" : formatMoney(p.atMaturity, base)}
-                      </td>
-                    </ClickableTableRow>
-                  );
-                })}
-              </tbody>
-              {/* Итог строкой таблицы, а не подписью под ней: каждое число
-                  стоит под своим столбцом и читается как сумма колонки. */}
-              <tfoot>
-                <tr className="table-group-row">
-                  <td className={cellClass("text")}>Итого</td>
-                  <td
-                    className={cellClass("number", { muted: true, className: "font-normal" })}
-                    title="Средняя ставка, взвешенная остатком вклада"
-                  >
-                    {formatPct(depositSum.avgPercent / 100, 1)}
-                  </td>
-                  <td className="table-td" />
-                  <td className="table-td" />
-                  <td className={cellClass("money")}>
-                    {formatMoney(depositSum.balance, base)}
-                  </td>
-                  <td className={cellClass("money")}>
-                    {formatAccruedInterest(depositSum.interestAccrued, base)}
-                  </td>
-                  <td className={cellClass("money")}>
-                    +{formatMoney(depositSum.interestLeft, base)}
-                  </td>
-                  <td className={cellClass("money")}>
-                    {depositSum.atMaturity === null ? "—" : formatMoney(depositSum.atMaturity, base)}
-                  </td>
-                </tr>
-              </tfoot>
-            </table>
-          </div>
-        </SectionCard>
-      )}
+      {!sideChart && deposits}
 
       <div
-        ref={capitalChartRef}
-        id="accounts-capital-chart"
+        ref={chartRef}
+        id={chartId}
         role="region"
-        aria-label="График остатков по счетам"
-        aria-describedby={chartDescriptionId}
+        aria-label={capitalView ? "График остатков по счетам" : "График движения по счетам"}
+        aria-describedby={capitalView ? chartDescriptionId : undefined}
         tabIndex={-1}
-        className={tab === "capital" ? "card-tray card-pad" : "hidden"}
+        className={sideChart ? "accounts-side-chart card-pad" : "card-tray card-pad"}
         style={{ scrollMarginTop: "calc(var(--app-header-h, 64px) + 12px)" }}
       >
+        {capitalView ? (<>
         {/* Подпись говорит про период ровно то, что есть на деле. Раньше у
             стопки стояло «без фильтров» всегда — а она строится из того же
             набора операций, что и остальное. */}
         <CardHeader
+          className={sideChart ? "flex-wrap [&>div:first-child]:min-w-44" : undefined}
           icon={chartView === "stacked" ? Layers : LineChartIcon}
           title={
-            capitalPick
-              ? `${hasRealBalances ? "Остаток по счёту" : "Накоплено по счёту"}: ${dir.label(capitalPick)}`
+            capitalPick && selectedAccount
+              ? `${hasRealBalances ? "Остаток по счёту" : "Накоплено по счёту"}: ${dir.label(selectedAccount)}`
               : chartView === "stacked"
                 ? hasRealBalances
                   ? "Остатки по счетам"
@@ -3339,10 +3431,15 @@ export function AccountsPage() {
           }
           subtitle={chartNothingPicked ? undefined : (
             <>
-              {chartView === "stacked"
-                ? capitalPick
-                  ? "Выбран в списке счетов"
-                  : chartFiltered
+              {capitalPick
+                ? selectedAccount ? "Выбран в списке счетов" : (
+                  <span title={[...pickedAccounts].map(dir.label).join(", ")}>
+                    Выбрано счетов: {pickedAccounts.size}
+                    {chartScopeDescription && ` · На графике: ${chartOnly?.length}`}
+                  </span>
+                )
+                : chartView === "stacked"
+                  ? chartFiltered
                     ? "Только выбранные счета · «Итого» — их сумма"
                     : hasRealBalances
                       ? "Каждый счёт своим слоем"
@@ -3381,11 +3478,7 @@ export function AccountsPage() {
                 size="sm"
                 label="Вид графика"
                 value={chartView}
-                // Выбор другого вида — выход из показа одного счёта.
-                onChange={(next) => {
-                  if (capitalPick) setSelectedAccount(null);
-                  setView(next);
-                }}
+                onChange={setView}
                 className="shrink-0"
                 options={[
                   { value: "stacked", label: "По счетам", icon: Layers, title: "Разложить по счетам" },
@@ -3480,7 +3573,12 @@ export function AccountsPage() {
               Учитывать внебалансовые
             </label>
           )}
-          <div className="ml-auto flex items-center">
+          {capitalPick && pickedTotal != null && !chartNothingPicked && (
+            <span className="text-sm font-semibold tabular-nums" title="Остаток на последнюю дату графика">
+              Итого {formatMoney(pickedTotal, base)}
+            </span>
+          )}
+          <div className={clsx("ml-auto flex items-center", !netChange && !stackChange && "chart-compare-hint")}>
           {chartView !== "stacked" && netChart.length > 1 && (
             <RangeCompareCard
               change={netChange}
@@ -3493,13 +3591,13 @@ export function AccountsPage() {
             <RangeCompareCard
               change={stackChange}
               base={base}
-              hint="Проведите мышью по графику — сравним «Итого» на двух датах"
+              hint={sideChart ? "Проведите по графику для сравнения дат" : "Проведите мышью по графику — сравним «Итого» на двух датах"}
               onClear={stackRange.clear}
             />
           )}
           </div>
         </div>
-        <div className="h-96">
+        <div className={sideChart ? "min-h-0 flex-1" : "h-96"}>
           {chartNothingPicked ? (
             <div className="h-full flex flex-col items-center justify-center gap-3 text-sm text-muted">
               <p id={chartDescriptionId}>{chartEmptyMessage}</p>
@@ -3822,6 +3920,11 @@ export function AccountsPage() {
             </ChartContainer>
           )}
         </div>
+        {sideChart && !chartNothingPicked && (
+          <p className="account-selection-hint mt-2 text-xs text-muted">
+            Ctrl или ⌘ + клик — добавить или убрать счёт. Shift + клик — диапазон.
+          </p>
+        )}
         {netForecast.length > 0 && (() => {
           const end = netForecast[netForecast.length - 1];
           const delta = end.forecast - netForecast[0].forecast;
@@ -3840,21 +3943,7 @@ export function AccountsPage() {
             </p>
           );
         })()}
-      </div>
-
-      {/* Отступ прокрутки — на высоту шапки: иначе график подъезжал под неё. */}
-      <div
-        ref={flowChartRef}
-        id="accounts-flow-chart"
-        role="region"
-        aria-label="График движения по счетам"
-        tabIndex={-1}
-        className={tab === "flow" ? "card-tray card-pad" : "hidden"}
-        style={{ scrollMarginTop: "calc(var(--app-header-h, 64px) + 12px)" }}
-      >
-        {/* Содержимое — только на своей вкладке: спрятанный классом график
-            перерисовывался на каждое движение мыши по графику «Капитала». */}
-        {tab === "flow" && (<>
+        </>) : (<>
         <CardHeader
           icon={TrendingUp}
           title={selectedAccount ? `Изменение по счёту: ${dir.label(selectedAccount)}` : "Изменение по фильтру"}
@@ -3867,7 +3956,7 @@ export function AccountsPage() {
             )
           }
         />
-        <div className="h-64">
+        <div className={sideChart ? "min-h-0 flex-1" : "h-64"}>
           <ChartContainer>
             <AreaChart data={series}>
               <defs>
@@ -3903,7 +3992,11 @@ export function AccountsPage() {
             </AreaChart>
           </ChartContainer>
         </div>
-      </>)}
+        </>)}
+      </div>
+      </div>
+
+      {sideChart && deposits}
       </div>
 
       {editingAccount && (

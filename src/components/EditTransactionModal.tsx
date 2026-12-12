@@ -34,7 +34,7 @@ import { Combobox, type ComboboxGroup } from "./Combobox";
 import { CategoryCascadePicker } from "./CategoryCascadePicker";
 import { Tooltip } from "./Tooltip";
 import { Segmented } from "./Segmented";
-import { validateOperation } from "../lib/operationValidation";
+import { bothAccountsAreDebt, validateOperation } from "../lib/operationValidation";
 import { TimeField } from "./TimeField";
 import { DateField } from "./DateField";
 import { HashtagTextarea } from "./HashtagTextarea";
@@ -52,7 +52,7 @@ import { Modal, ModalBody, ModalFooter, ModalHeader } from "./Modal";
 import { InfoPopover } from "./InfoPopover";
 import { ruleDraftFromTransaction, setPendingRulePrefill } from "../lib/ruleFromTransaction";
 import { useSmoothNavigate } from "../hooks/useSmoothNavigate";
-import { DEBT_TYPES } from "../lib/accountType";
+import { isDebtAccountType } from "../lib/accountType";
 
 interface Props {
   /** The transaction to edit. Omit (or null) to open the modal in
@@ -101,9 +101,6 @@ interface Props {
    */
   onSaveNext?: () => void;
 }
-
-/** Zenmoney account types that make an operation a debt/loan/credit move. */
-const DEBT_ACCOUNT_TYPES = DEBT_TYPES;
 
 /**
  * Modal for editing a single transaction OR creating a new one.
@@ -242,12 +239,18 @@ export function EditTransactionModal({
     getZenCache().then((c) => {
       if (!c) return;
       const d =
-        c.accounts.find((a) => DEBT_ACCOUNT_TYPES.has(a.type) && !a.archive) ??
-        c.accounts.find((a) => DEBT_ACCOUNT_TYPES.has(a.type));
+        c.accounts.find((a) => isDebtAccountType(a.type) && !a.archive) ??
+        c.accounts.find((a) => isDebtAccountType(a.type));
       setDebtAccountTitle(d?.title ?? null);
       // Existing debt op — derive direction + real account from its legs.
       if ((!isCreate || isCopy) && tx.category === "Долг" && d) {
-        if (tx.outcomeAccount === d.title) {
+        // Если правка заменила реальный счёт долговым, направление берём
+        // из исходной операции. Иначе при исправлении можно развернуть долг.
+        const debtIds = new Set(c.accounts.filter((a) => isDebtAccountType(a.type)).map((a) => a.id));
+        const original = c.transactions.find((t) => t.id === tx.id);
+        const fromDebt = tx.outcomeAccountId ? debtIds.has(tx.outcomeAccountId) : tx.outcomeAccount === d.title;
+        const toDebt = tx.incomeAccountId ? debtIds.has(tx.incomeAccountId) : tx.incomeAccount === d.title;
+        if (fromDebt && (!toDebt || !original || debtIds.has(original.outcomeAccount))) {
           // «Долги» → real account: money came IN.
           setDebtOutgoing(false);
           setRealAcc(inKey0);
@@ -302,7 +305,7 @@ export function EditTransactionModal({
   const [archivedAccounts, setArchivedAccounts] = useState<Set<string>>(new Set());
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
-    const live = dir.list.filter((e) => e.live);
+    const live = dir.list.filter((e) => e.live && !isDebtAccountType(e.type));
     if (live.length === 0) return;
     setAccountCurrency(new Map(live.map((e) => [e.key, e.currency ?? ""])));
     setArchivedAccounts(new Set(live.filter((e) => e.archive).map((e) => e.key)));
@@ -323,15 +326,12 @@ export function EditTransactionModal({
     // У долгов счетов несколько (по валюте) — номер не выбрать, остаётся название.
     return ids.length === 1 ? ids[0] : undefined;
   };
-  // All account names ever used in the dataset (debit / cash / credit /
-  // debt — anything that's appeared either as `account`, `outcomeAccount`
-  // or `incomeAccount`), PLUS every live account from the Zenmoney cache.
-  // The cache matters for create mode: a freshly-opened account with no
-  // transactions yet still needs to be pickable. Sorted alphabetically.
+  // В режиме «Долг» служебная сторона подставляется автоматически.
+  // Во всех полях пользователь выбирает только реальные счета.
   const accountOptions = useMemo(
     () =>
       dir.list
-        .filter((e) => e.title)
+        .filter((e) => e.title && !isDebtAccountType(e.type))
         .map((e) => e.key)
         .sort((a, b) => dir.label(a).localeCompare(dir.label(b), "ru")),
     [dir]
@@ -352,8 +352,9 @@ export function EditTransactionModal({
       );
       for (const a of accs) counts.set(a, (counts.get(a) ?? 0) + 1);
     }
+    const allowed = new Set(accountOptions);
     const top = [...counts.entries()]
-      .filter(([, n]) => n > 0)
+      .filter(([key]) => allowed.has(key))
       .sort((a, b) => b[1] - a[1])
       .slice(0, 10)
       .map(([name]) => name);
@@ -925,6 +926,11 @@ export function EditTransactionModal({
     return validateOperation({
       kind,
       isDebt,
+      bothDebt: isDebt
+        ? isDebtAccountType(dir.byKey.get(realAcc)?.type)
+        : kind === "transfer"
+          ? bothAccountsAreDebt(dir.byKey.get(outAcc), dir.byKey.get(inAcc))
+          : isDebtAccountType(dir.byKey.get(account)?.type),
       amount: parseAmountInput(amount),
       payee: payee.trim(),
       realAcc: realAcc.trim(),

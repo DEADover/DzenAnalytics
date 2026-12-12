@@ -289,8 +289,7 @@ describe("buildBudgetYear", () => {
     expect(g.total.cells[8].fact).toBe(0);
     expect(g.subs[0].subcategory).toBe("Садик");
     expect(r.expense.totals[8].plan).toBe(12_000);
-    // Признак поднимается на свод категории: по нему таблица не прячет строку
-    // как «без операций за год».
+    // Назначенная операция подстатьи отмечается и в своде категории.
     expect(g.total.scheduled).toBe(true);
   });
 
@@ -621,6 +620,15 @@ describe("статья с назначенной операцией", () => {
     expect(rowIsLive(group.total)).toBe(true);
   });
 
+  it("при нулевой сумме назначенной операции сохраняются подстатья и категория", () => {
+    const report = buildBudgetYear([], [], 2026, undefined, undefined, [
+      planned({ amount: 0, ahead: 0 }),
+    ]);
+    const group = report.expense.groups[0];
+    expect(rowIsLive(group.total)).toBe(true);
+    expect(group.subs.filter(rowIsLive)).toHaveLength(1);
+  });
+
   it("сумма назначенной операции входит в план категории", () => {
     const report = buildBudgetYear(
       [],
@@ -640,18 +648,46 @@ describe("статья с назначенной операцией", () => {
 });
 
 describe("rowIsLive — одно правило для категорий и подкатегорий", () => {
-  it("назначенная операция делает строку живой без единой траты", () => {
-    expect(rowIsLive({ fact: 0, scheduled: true })).toBe(true);
+  it("для показа достаточно плана, факта или назначенной операции", () => {
+    expect(rowIsLive({ plan: 0, fact: 0 })).toBe(false);
+    expect(rowIsLive({ plan: 0, fact: 0, scheduled: true })).toBe(true);
+    expect(rowIsLive({ plan: 0, fact: 500 })).toBe(true);
+    expect(rowIsLive({ plan: 500, fact: 500 })).toBe(true);
   });
 
-  it("пустая строка живой не считается", () => {
-    expect(rowIsLive({ fact: 0 })).toBe(false);
+  it.each([1, -1])("для плана и факта порог равен половине копейки (знак %i)", (sign) => {
+    expect(rowIsLive({ plan: sign * 0.004, fact: sign * 0.004 })).toBe(false);
+    expect(rowIsLive({ plan: sign * 0.005, fact: 0 })).toBe(true);
+    expect(rowIsLive({ plan: 0, fact: sign * 0.005 })).toBe(true);
   });
 
-  it("копеечный хвост от пересчёта курса — это ноль", () => {
-    // На экране такая строка всё равно «0», и «движением» её считать нельзя.
-    expect(rowIsLive({ fact: 0.004 })).toBe(false);
-    expect(rowIsLive({ fact: 0.005 })).toBe(true);
+  it("план без факта оставляет видимыми подстатью и её категорию (#168)", () => {
+    const report = buildBudgetYear(
+      [line({ subcategory: "Кафе", overrides: { "2026-12": 500 } })], [], 2026
+    );
+    const group = report.expense.groups[0];
+    expect(rowIsLive(group.total)).toBe(true);
+    expect(rowIsLive(group.subs[0])).toBe(true);
+  });
+
+  it("в «Инвестициях» видны все слагаемые плана, даже если факт есть только у «Прочего» (#168)", () => {
+    const investment = { category: "Инвестиции", kind: "income" as const };
+    const plans = { Дивиденды: 12000, Купоны: 3000, Погашение: 5000 };
+    const report = buildBudgetYear(
+      Object.entries(plans).map(([subcategory, amount]) =>
+        line({ ...investment, subcategory, overrides: { "2026-12": amount } })
+      ),
+      [tx({ ...investment, subcategory: "Прочее", date: "2026-12-05", amountBase: 500 })],
+      2026
+    );
+    const group = report.income.groups[0];
+    const visible = group.subs.filter(rowIsLive);
+    expect(visible.map((row) => row.subcategory).sort()).toEqual([
+      "Дивиденды", "Купоны", "Погашение", "Прочее",
+    ]);
+    expect(visible.reduce((sum, row) => sum + row.cells[11].plan, 0)).toBe(20000);
+    expect(group.total.cells[11]).toEqual({ plan: 20000, fact: 500 });
+    expect(report.income.totals[11]).toEqual(group.total.cells[11]);
   });
 });
 

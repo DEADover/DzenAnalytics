@@ -51,6 +51,7 @@ export type AccountsBalanceScope = "all" | "in" | "out";
 export interface AccountsViewPrefs {
   tab: AccountsTab;
   chartView: AccountsChartView;
+  chartOnRight: boolean;
   /** Счета, выбранные для графика остатков. Пусто — автоматика (крупнейшие). */
   chartAccounts: string[];
   /** «Все (с внебалансовыми)»: график и его меню счетов видят и счета вне баланса. */
@@ -74,6 +75,7 @@ export interface AccountsViewPrefs {
 export const ACCOUNTS_VIEW_DEFAULTS: AccountsViewPrefs = {
   tab: "capital",
   chartView: "stacked",
+  chartOnRight: false,
   chartAccounts: [],
   chartOffBalance: false,
   listView: "table",
@@ -136,6 +138,7 @@ export function normalizeAccountsView(raw: Partial<AccountsViewPrefs> | null): A
   return {
     tab: oneOf(raw.tab, ["capital", "flow"] as const, d.tab),
     chartView: oneOf(raw.chartView, ["stacked", "single"] as const, d.chartView),
+    chartOnRight: raw.chartOnRight === true,
     chartAccounts: strings(raw.chartAccounts),
     chartOffBalance: raw.chartOffBalance === true,
     listView,
@@ -156,6 +159,7 @@ export function pickAccountsView(s: AccountsViewPrefs): AccountsViewPrefs {
   return {
     tab: s.tab,
     chartView: s.chartView,
+    chartOnRight: s.chartOnRight,
     chartAccounts: s.chartAccounts,
     chartOffBalance: s.chartOffBalance,
     listView: s.listView,

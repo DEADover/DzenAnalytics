@@ -65,7 +65,9 @@ import { NO_CATEGORY, SERVICE_CATEGORIES } from "./zenmoneyMap";
 import type { TransactionEdit } from "../store/useEditsStore";
 import type { TxKind } from "../types";
 import { DEBT_TYPES } from "./accountType";
+import { bothAccountsAreDebt, DEBT_ACCOUNT_ERROR } from "./operationValidation";
 import { budgetTagPicker } from "./zenBudgets";
+import { sameEntry } from "./pushQueue";
 
 export interface PushItem {
   id: string;
@@ -94,7 +96,7 @@ export interface PushBuildResult {
    */
   gone: string[];
   /** Edits we couldn't transform — paired with a human-readable reason. */
-  skipped: { id: string; reason: string }[];
+  skipped: { id: string; reason: string; code?: "debt-pair" | "transaction" | "held" }[];
 }
 
 /** Synthetic categories minted in the forward mapper. They have no
@@ -259,7 +261,7 @@ function buildTransferTarget(
   accountsByTitle: Map<string, ZenAccount>,
   origIsTransfer: boolean,
   accountsById: Map<string, ZenAccount>
-): { zen?: ZenTransaction; skip?: string } {
+): { zen?: ZenTransaction; skip?: string; code?: "debt-pair" } {
   // Op-amounts (operation currency ≠ account currency) only matter when we're
   // EDITING an existing transfer — there they carry real per-leg FX info we
   // don't rebuild, so we still refuse. But when FLIPPING a regular operation
@@ -287,6 +289,7 @@ function buildTransferTarget(
       : accountsById.get(original.incomeAccount);
   if (!src) return { skip: `Счёт списания «${srcTitle}» не найден в Дзен-мани — выберите другой` };
   if (!dst) return { skip: `Счёт зачисления «${dstTitle}» не найден в Дзен-мани — выберите другой` };
+  if (bothAccountsAreDebt(src, dst)) return { skip: DEBT_ACCOUNT_ERROR, code: "debt-pair" };
   if (src.id === dst.id) {
     return { skip: "Перевод на тот же счёт невозможен — выберите другой счёт зачисления" };
   }
@@ -582,7 +585,7 @@ export function buildPushItems(
 
   const toPush: PushItem[] = [];
   const recreates: Resurrection[] = [];
-  const skipped: { id: string; reason: string }[] = [];
+  const skipped: PushBuildResult["skipped"] = [];
   const gone: string[] = [];
 
   // A built patch is either an in-place update (same id) or — when the user
@@ -593,6 +596,12 @@ export function buildPushItems(
   // means the user actually moved the time. All other edits (payee, category,
   // amount, legs…) ride along inside the recreated `tx` unchanged.
   const emit = (id: string, zen: ZenTransaction, original: ZenTransaction) => {
+    // Проверяем результат правки ДО пересоздания, чтобы не удалить исходную
+    // операцию, если одновременно поменяли время и выбрали неверный счёт.
+    if (bothAccountsAreDebt(accountsById.get(zen.outcomeAccount), accountsById.get(zen.incomeAccount))) {
+      skipped.push({ id, reason: DEBT_ACCOUNT_ERROR, code: "debt-pair" });
+      return;
+    }
     // Всё, что мы отправляем, пользователь у себя открывал или правил — значит
     // операция просмотрена. Дзен-мани держит это в `viewed`, и без явной
     // установки правка уезжала бы с прежним `viewed: false`, оставляя операцию
@@ -787,7 +796,7 @@ export function buildPushItems(
         accountsById
       );
       if (built.skip) {
-        skipped.push({ id, reason: built.skip });
+        skipped.push({ id, reason: built.skip, code: built.code });
         continue;
       }
       const zen = built.zen!;
@@ -1461,10 +1470,12 @@ export function buildDraftTransaction(
   // non-null `payee` — Zenmoney rejects it otherwise — so we always write
   // payee (and link the merchant too when the name is known). For a normal
   // op the usual rule applies: known brand → merchant id, else free-text payee.
-  const accById = new Map(cache.accounts.map((a) => [a.id, a]));
+  const outAccount = accountsById.get(zen.outcomeAccount);
+  const inAccount = accountsById.get(zen.incomeAccount);
+  if (bothAccountsAreDebt(outAccount, inAccount)) return { skip: DEBT_ACCOUNT_ERROR };
   const isDebtDraft =
-    DEBT_ACCOUNT_TYPES.has(accById.get(zen.outcomeAccount)?.type || "") ||
-    DEBT_ACCOUNT_TYPES.has(accById.get(zen.incomeAccount)?.type || "");
+    DEBT_ACCOUNT_TYPES.has(outAccount?.type || "") ||
+    DEBT_ACCOUNT_TYPES.has(inAccount?.type || "");
   const counterparty = (fields.payee || "").trim();
   if (isDebtDraft && !counterparty) {
     return { skip: "У долга обязателен контрагент — укажите, с кем он" };
@@ -1487,10 +1498,26 @@ export function buildDraftTransaction(
 export interface DraftPushResult {
   /** Drafts whose references all resolve — ready to send. */
   ready: ZenTransaction[];
-  /** Drafts whose IDs are already live in the cloud. */
+  /** Drafts whose contents are already in the cloud under the same ID. */
   alreadySentIds: string[];
   /** Drafts we couldn't send, with a reason. */
-  skipped: { id: string; reason: string }[];
+  skipped: PushBuildResult["skipped"];
+}
+
+const DRAFT_FIELDS = [
+  "date", "created", "income", "outcome", "incomeAccount", "outcomeAccount",
+  "incomeInstrument", "outcomeInstrument", "opIncome", "opOutcome",
+  "opIncomeInstrument", "opOutcomeInstrument", "merchant",
+] as const satisfies readonly (keyof ZenTransaction)[];
+
+export function matchesCloudDraft(draft: ZenTransaction, cloud: ZenTransaction): boolean {
+  return !cloud.deleted && draft.id === cloud.id &&
+    DRAFT_FIELDS.every((field) => (draft[field] ?? null) === (cloud[field] ?? null)) &&
+    // «Связать с планом» дописывает ссылку при отправке, вне самого черновика.
+    (!draft.reminderMarker || draft.reminderMarker === cloud.reminderMarker) &&
+    (draft.comment ?? "") === (cloud.comment ?? "") &&
+    (draft.payee ?? "") === (cloud.payee ?? "") &&
+    sameEntry(draft.tag ?? [], cloud.tag ?? []);
 }
 
 /**
@@ -1540,26 +1567,37 @@ export function validateDrafts(
    */
   resendIds: ReadonlySet<string> = new Set()
 ): DraftPushResult {
-  const accountIds = new Set(cache.accounts.map((a) => a.id));
+  const accounts = new Map(cache.accounts.map((a) => [a.id, a]));
   const instrumentIds = new Set(cache.instruments.map((i) => i.id));
   const tagIds = new Set(cache.tags.map((t) => t.id));
   const merchantIds = new Set<string>([
     ...cache.merchants.map((m) => String(m.id)),
     ...pendingMerchantIds,
   ]);
-  const liveTxIds = new Set(
-    cache.transactions.filter((t) => !t.deleted).map((t) => String(t.id))
+  const liveTxs = new Map(
+    cache.transactions.filter((t) => !t.deleted).map((t) => [t.id, t])
   );
   const ready: ZenTransaction[] = [];
   const alreadySentIds: string[] = [];
-  const skipped: { id: string; reason: string }[] = [];
+  const skipped: DraftPushResult["skipped"] = [];
   for (const [id, zt] of Object.entries(drafts)) {
-    if (liveTxIds.has(id) && !resendIds.has(id)) {
+    const cloud = liveTxs.get(id);
+    if (cloud && matchesCloudDraft(zt, cloud)) {
       alreadySentIds.push(id);
       continue;
     }
-    if (!accountIds.has(zt.outcomeAccount) || !accountIds.has(zt.incomeAccount)) {
+    if (cloud && !resendIds.has(id)) {
+      skipped.push({ id, reason: "В Дзен-мани уже есть другая версия операции — проверьте правку перед повторной отправкой" });
+      continue;
+    }
+    const out = accounts.get(zt.outcomeAccount);
+    const incoming = accounts.get(zt.incomeAccount);
+    if (!out || !incoming) {
       skipped.push({ id, reason: "Счёт операции не найден в Дзен-мани — синхронизируйтесь и повторите" });
+      continue;
+    }
+    if (bothAccountsAreDebt(out, incoming)) {
+      skipped.push({ id, reason: DEBT_ACCOUNT_ERROR, code: "debt-pair" });
       continue;
     }
     if (

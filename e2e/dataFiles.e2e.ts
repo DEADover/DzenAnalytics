@@ -227,7 +227,10 @@ for (const remaining of [0, 1]) {
       await page.getByRole("dialog").getByRole("button", { name: "Отправить", exact: true }).click();
     };
     await send();
-    await expect(page.locator("[data-toast]")).toContainText("Нет связи с Дзен-мани", { timeout: 20_000 });
+    await expect(page.locator("[data-toast]")).toContainText(
+      "Браузер не получил ответ Дзен-мани. Проверьте интернет. Перед повторной отправкой выполните полную синхронизацию и проверьте очередь правок.",
+      { timeout: 20_000 },
+    );
     expect(networkFailures).toBe(3);
     expect(zen.pushes).toHaveLength(1);
     expect(lostReply).toHaveLength(100);

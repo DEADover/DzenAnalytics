@@ -80,6 +80,9 @@ test("сбой повторяется — одна строка журнала �
   await diagnostics.press("Space");
   await expect(copy).toBeHidden();
   await diagnostics.press("Enter");
+  await expect(debug.locator("#sync-diagnostics")).toContainText("Войдите заново в тот же аккаунт");
+  await debug.getByRole("row").filter({ hasText: "· ×2" }).click();
+  await expect(debug.getByRole("row").filter({ hasText: "HTTP 401" })).toContainText("Не нажимайте «Отключить»");
   if (process.env.E2E_SHOTS) {
     await debug.screenshot({ animations: "disabled", path: `${process.env.E2E_SHOTS}/debug-expanded.png` });
   }

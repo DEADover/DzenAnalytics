@@ -24,5 +24,5 @@ export function draftsToTransactions(
   const list = Object.values(drafts);
   if (list.length === 0 || !cache) return [];
   const diff = { ...cacheToDiffResponse(cache), transaction: list };
-  return mapZenmoneyDiff(diff).transactions;
+  return mapZenmoneyDiff(diff, { drafts: true }).transactions;
 }

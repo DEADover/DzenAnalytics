@@ -18,7 +18,7 @@ import { OperationsSettings } from "../components/OperationsSettings";
 import { DataSettingsDisclosure } from "../components/DataSettingsDisclosure";
 import { SettingsSectionHeader } from "../components/SettingsSectionHeader";
 import { AccountsSettings } from "../components/AccountsSettings";
-import { PendingChangesModal } from "../components/PendingChangesModal";
+import { usePendingReviewStore } from "../store/usePendingReviewStore";
 import { CloudSettingsCard } from "../components/CloudSettingsCard";
 import { InfoPopover, InfoTerm } from "../components/InfoPopover";
 import { Segmented } from "../components/Segmented";
@@ -110,7 +110,7 @@ export function ImportPage() {
   const setSnapshotPolicy = useZenmoneyStore((s) => s.setSnapshotPolicy);
   const pending = usePendingChanges();
   const pendingAll = pending.total;
-  const [pendingModalOpen, setPendingModalOpen] = useState(false);
+  const openReview = usePendingReviewStore((s) => s.open);
 
   useEffect(() => {
     if (!zenLoaded) zenHydrate();
@@ -196,7 +196,9 @@ export function ImportPage() {
     const log = useSyncLogStore.getState();
     if (settingsTab === "source" && !log.loaded) void log.hydrate();
   }, [settingsTab]);
-  const hasSyncFailure = isFailureActive(zenPullFailure) || isFailureActive(zenPushFailure);
+  const pullFailing = isFailureActive(zenPullFailure);
+  const hasSyncFailure = pullFailing || isFailureActive(zenPushFailure);
+  const failureLabel = pullFailing ? "Ошибка синхронизации" : "Ошибка отправки";
   // Дзен-мани перестал принимать токен — предлагаем войти заново, не отключая.
   const zenAuthExpired =
     isAuthExpired(zenPullFailure) || isAuthExpired(zenPushFailure);
@@ -444,7 +446,7 @@ export function ImportPage() {
                       ) : (
                         <CheckCircle2 className="h-3.5 w-3.5 text-income" />
                       )}
-                      {zenAuthExpired ? "Нужно войти заново" : hasSyncFailure ? "Ошибка синхронизации" : "Подключено"}
+                      {zenAuthExpired ? "Нужно войти заново" : hasSyncFailure ? failureLabel : "Подключено"}
                       {hasSyncFailure && (
                         <Link to="/settings?tab=source&source=api#sync-diagnostics" className="inline-flex items-center gap-1 text-xs text-accent hover:underline">
                           Открыть диагностику <ArrowRight className="h-3 w-3" />
@@ -524,7 +526,7 @@ export function ImportPage() {
                     </h3>
                     <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
                       <button type="button" disabled={!pendingAll}
-                        onClick={() => setPendingModalOpen(true)}
+                        onClick={() => openReview()}
                         aria-label={`Посмотреть и откатить изменения в очереди (${pendingAll})`}
                         title={`В очереди: ${pendingAll}. Новых операций: ${pending.drafts}. Изменений справочников: ${pending.dictionaries}.`}
                         className={`btn-ghost text-xs tabular-nums ${!pendingAll && pushMode !== "manual" ? "invisible" : ""}`}>
@@ -828,9 +830,6 @@ export function ImportPage() {
           it sits first in the tab. */}
       {settingsTab === "processing" && <ProcessingSettings />}
 
-      {pendingModalOpen && (
-        <PendingChangesModal onClose={() => setPendingModalOpen(false)} />
-      )}
     </div>
   );
 }
