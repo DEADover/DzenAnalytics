@@ -3,9 +3,10 @@
  *
  * Тег — хэштег или вторая категория (см. `operationTags`), не статья бюджета.
  * Факт считается только по подходящим операциям; план статей не режется
- * пропорционально — у плана тега нет. При активном отборе строки без факта
- * по тегу прячутся: иначе годовой свод был бы полон планов, к которым тег
- * не относится.
+ * пропорционально — у плана тега нет. При активном отборе:
+ *   • строки без факта по тегу прячутся;
+ *   • назначенные (плановые) операции проходят тот же отбор по comment/тегам —
+ *     иначе «Обслуживание счёта» без `#Assets` оставалось бы на экране.
  */
 
 import type { Transaction } from "../types";
@@ -15,6 +16,7 @@ import {
   tagsOf,
   type TagMode,
 } from "./operationTags";
+import { plannedAsTransaction, type PlannedOp } from "./plannedOps";
 import type { BudgetYearReport, YearCell, YearGroup, YearSection } from "./budgetYear";
 
 export interface BudgetTagFilter {
@@ -55,6 +57,22 @@ export function filterTransactionsByBudgetTags(
 ): Transaction[] {
   if (!budgetTagFilterActive(filter.tags)) return transactions as Transaction[];
   return transactions.filter((t) => transactionMatchesBudgetTags(t, filter));
+}
+
+/**
+ * Назначенные операции Дзена под тем же отбором, что и факт.
+ *
+ * Смотрим comment (хэштеги) и категории через `plannedAsTransaction` — как
+ * у строки ленты. Без отбора список не трогаем.
+ */
+export function filterPlannedOpsByBudgetTags(
+  ops: readonly PlannedOp[],
+  filter: BudgetTagFilter
+): PlannedOp[] {
+  if (!budgetTagFilterActive(filter.tags)) return ops as PlannedOp[];
+  return ops.filter((p) =>
+    transactionMatchesBudgetTags(plannedAsTransaction(p), filter)
+  );
 }
 
 /** Уникальные теги операций — список для настроек бюджета и годовой формы PDF. */
@@ -166,6 +184,9 @@ function addInto(dst: YearCell[], src: YearCell[]): void {
 /**
  * Месячные строки: при отборе по тегу прячем статьи без факта (план без
  * тегового факта не про что). План оставшихся не меняем.
+ *
+ * `scheduled` здесь — уже после `filterPlannedOpsByBudgetTags`: остаются
+ * только назначенные с подходящим тегом (или без активного отбора).
  */
 export function pruneMonthRowsWithoutFact(rows: BudgetMonthRow[]): BudgetMonthRow[] {
   return rows.filter((r) => r.fact !== 0 || !!r.scheduled || !!r.opening);

@@ -122,6 +122,7 @@ import {
 import {
   budgetTagFilterActive,
   budgetTagOptions,
+  filterPlannedOpsByBudgetTags,
   filterTransactionsByBudgetTags,
   pruneYearReportWithoutFact,
   pruneMonthRowsWithoutFact,
@@ -170,7 +171,8 @@ export function BudgetsPage() {
   // Периметр, правила «Планов», прогнозы и назначенные операции Дзен-мани,
   // живой справочник — общие с «Отчётом за период»: бюджет месяца у обоих
   // считается одной функцией (`lib/budgetMonth`).
-  const { sources, scope, zenRules, zenPlanned, plannedAsPlan, livePaths } = useBudgetSources();
+  const { sources, scope, zenRules, zenPlanned, zenPlannedAll, plannedAsPlan, livePaths } =
+    useBudgetSources();
 
   // График движения денег считает сам по операциям — ему отдаём только то, что
   // внутри периметра.
@@ -184,24 +186,49 @@ export function BudgetsPage() {
   const savedTags = settings[tagField];
   const opTags = useMemo(() => new Set(savedTags), [savedTags]);
   const tagFilterOn = opTags.size > 0;
+  const tagFilter = useMemo(
+    () => ({ tags: opTags, mode: tagMode, includePrimaryHashCategories }),
+    [opTags, tagMode, includePrimaryHashCategories]
+  );
   const opTagOptions = useMemo(() => {
     const options = budgetTagOptions(scopedTx, tagMode, includePrimaryHashCategories);
     // Даже после смены счетов выбранный тег должен оставаться доступен для снятия.
     return [...new Set([...options, ...opTags])];
   }, [scopedTx, tagMode, includePrimaryHashCategories, opTags]);
   const analysisTx = useMemo(
-    () => filterTransactionsByBudgetTags(transactions, {
-      tags: opTags, mode: tagMode, includePrimaryHashCategories,
-    }),
-    [transactions, opTags, tagMode, includePrimaryHashCategories]
+    () => filterTransactionsByBudgetTags(transactions, tagFilter),
+    [transactions, tagFilter]
   );
   const analysisScopedTx = useMemo(
     () => tagFilterOn ? insidePerimeter(analysisTx, scope) : scopedTx,
     [tagFilterOn, analysisTx, scope, scopedTx]
   );
+  /** Назначенные с тем же отбором по тегу, что и факт (comment / категории). */
+  const analysisPlannedAsPlan = useMemo(() => {
+    if (!tagFilterOn) return plannedAsPlan;
+    const filtered = filterPlannedOpsByBudgetTags(zenPlannedAll, tagFilter);
+    return plannedPlans(
+      filtered,
+      scope,
+      undefined,
+      monthStartDay,
+      !!zenRules?.forecasts
+    ).filter((p) => !p.planGroup);
+  }, [
+    tagFilterOn,
+    plannedAsPlan,
+    zenPlannedAll,
+    tagFilter,
+    scope,
+    monthStartDay,
+    zenRules,
+  ]);
   const analysisSources = useMemo(
-    () => tagFilterOn ? { ...sources, transactions: analysisTx } : sources,
-    [sources, tagFilterOn, analysisTx]
+    () =>
+      tagFilterOn
+        ? { ...sources, transactions: analysisTx, plannedAsPlan: analysisPlannedAsPlan }
+        : sources,
+    [sources, tagFilterOn, analysisTx, analysisPlannedAsPlan]
   );
 
   const cur = currentPeriod(monthStartDay);
@@ -455,13 +482,18 @@ export function BudgetsPage() {
   // справочника нет, хук вернёт null, и ничего не отсеивается.
   const buildYearReportFrom = useCallback(
     (targetYear: number, txs: Transaction[], filtered: boolean, previous = false) => {
+      const planned = previous
+        ? []
+        : filtered
+          ? analysisPlannedAsPlan
+          : plannedAsPlan;
       const report = buildBudgetYear(
         lines, txs, targetYear, scope, rowOrder,
-        previous ? [] : plannedAsPlan, livePaths ?? undefined, monthStartDay
+        planned, livePaths ?? undefined, monthStartDay
       );
       return filtered ? pruneYearReportWithoutFact(report) : report;
     },
-    [lines, scope, rowOrder, plannedAsPlan, livePaths, monthStartDay]
+    [lines, scope, rowOrder, plannedAsPlan, analysisPlannedAsPlan, livePaths, monthStartDay]
   );
   const buildYearReport = useCallback(
     (targetYear: number) => buildYearReportFrom(targetYear, analysisTx, tagFilterOn),
