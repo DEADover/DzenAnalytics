@@ -68,4 +68,14 @@ describe("useBudgetSettingsStore", () => {
     await useBudgetSettingsStore.getState().update({ perimeterTransfers: true });
     expect(disk.get(KEY)).toMatchObject({ accounts: ["Карта"], perimeterTransfers: true });
   });
+
+  it("сохраняет и переключатель внебалансовых счетов, и теги при одновременных правках", async () => {
+    const { update, hydrate } = useBudgetSettingsStore.getState();
+    await hydrate();
+    await Promise.all([update({ includeOffBalance: true }), update({ hashtags: ["Дом"] })]);
+    const expected = { includeOffBalance: true, hashtags: ["Дом"] };
+    expect(useBudgetSettingsStore.getState()).toMatchObject(expected);
+    await hydrate();
+    expect(useBudgetSettingsStore.getState()).toMatchObject(expected);
+  });
 });

@@ -158,7 +158,9 @@ function observeFields(): void {
     baseline.set(f.key, value);
     if (before === undefined || before === value || applyingDepth > 0) continue;
     if (fieldAt === s.fieldAt) fieldAt = { ...s.fieldAt };
-    fieldAt[f.key] = now;
+    // Устройство могло получить правку с опережающих часов. Новая правка
+    // должна быть строго новее уже принятой, иначе при слиянии она откатится.
+    fieldAt[f.key] = Math.max(now, (s.fieldAt[f.key] ?? 0) + 1);
   }
   if (fieldAt !== s.fieldAt) {
     void persist({ fieldAt });

@@ -299,5 +299,7 @@ test("совместный доступ: при переходе в «Счета
     return out;
   });
   expect(seen).toHaveLength(1);
-  expect(seen[0]).toContain("Тип|Владелец");
+  expect(seen[0]).toContain("Тип|Владелец|Остаток");
+  expect(seen[0]).toContain("e2e");
+  await screenshot(page.locator("table.acc-table"), "accounts-owners");
 });

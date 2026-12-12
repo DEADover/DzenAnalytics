@@ -120,11 +120,20 @@ test("«График справа» общий для Движения и Кап
   await page.setViewportSize({ width: 1280, height: 680 });
   await expect(movement).toBeInViewport({ ratio: 0.99 });
   expect(await list.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  // На macOS полоса прокрутки накладывается на содержимое. Проверяем
+  // также ширину, доступную, когда полоса занимает до 10px внутри списка.
+  await list.evaluate((el) => {
+    if (!(el instanceof HTMLElement)) throw new Error("Список счетов не найден");
+    const gutter = el.offsetWidth - el.clientWidth;
+    el.style.maxWidth = `${el.offsetWidth - Math.max(0, 10 - gutter)}px`;
+  });
+  expect(await list.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
   // Тип уже показан под названием счёта, его отдельная колонка скрыта.
   expect(await list.locator("thead button .truncate:visible").evaluateAll((labels) =>
     labels.filter((label) => label.scrollWidth > label.clientWidth).map((label) => label.textContent)
   )).toEqual([]);
   await shot(page, "accounts-flow-short");
+  await list.evaluate((el) => el.style.removeProperty("max-width"));
   expect(await horizontalOverflow(page)).toBe(0);
   await page.setViewportSize({ width: 1280, height: 640 });
   await expect(movement).toBeInViewport({ ratio: 0.99 });

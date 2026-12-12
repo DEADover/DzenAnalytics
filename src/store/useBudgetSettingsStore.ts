@@ -79,6 +79,15 @@ export const DEFAULT_BUDGET_SETTINGS: BudgetSettings = {
 
 const KEY = "budgetSettings";
 
+// Настройки лежат одним объектом. Каждая правка должна прочитать результат
+// предыдущей записи, даже если пользователь уже меняет соседний фильтр.
+let pending = Promise.resolve();
+function inOrder(action: () => Promise<void>): Promise<void> {
+  const result = pending.then(action);
+  pending = result.catch(() => {}); // Ошибка видна вызывающему и не блокирует следующие записи.
+  return result;
+}
+
 interface State extends BudgetSettings {
   loaded: boolean;
   hydrate: () => Promise<void>;
@@ -89,18 +98,18 @@ export const useBudgetSettingsStore = create<State>((set, get) => ({
   ...DEFAULT_BUDGET_SETTINGS,
   loaded: false,
 
-  hydrate: async () => {
+  hydrate: () => inOrder(async () => {
     const stored = await db.loadJSON<Partial<BudgetSettings>>(KEY);
     // Раскладываем поверх значений по умолчанию: настройка, добавленная позже,
     // не должна оказаться undefined у тех, кто сохранился до неё.
     set({ ...DEFAULT_BUDGET_SETTINGS, ...(stored ?? {}), loaded: true });
-  },
+  }),
 
-  update: async (patch) => {
+  update: (patch) => inOrder(async () => {
     const next = { ...pick(get()), ...patch };
     await db.saveJSON(KEY, next);
     set(next);
-  },
+  }),
 }));
 
 /** Только сохраняемые поля — `loaded` и методы на диск не едут. */

@@ -56,6 +56,13 @@ describe("buildEditPatch", () => {
     expect(buildEditPatch(t, formOf(t, { payee: "" }), accountOf)).toEqual({ brand: null });
   });
 
+  it("сохраняет подкатегорию при переходе к тёзке в другой ветке", () => {
+    const t = { ...expense(), category: "Работа", subcategory: "НДФЛ" };
+    expect(buildEditPatch(t, formOf(t, { category: "Госуслуги" }), accountOf)).toEqual({
+      category: "Госуслуги", subcategory: "НДФЛ",
+    });
+  });
+
   it("сумма с запятой и подкатегория", () => {
     const t = expense();
     expect(buildEditPatch(t, formOf(t, { amount: "150,5", subcategory: "Кафе" }), accountOf)).toEqual({

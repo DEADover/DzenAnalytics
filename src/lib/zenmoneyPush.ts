@@ -361,8 +361,7 @@ function collapseTransfer(
   orig: { outAcc: string; inAcc: string },
   targetKind: TxKind,
   accountsByTitle: Map<string, ZenAccount>,
-  tagsByTitle: Map<string, ZenTag[]>,
-  tagsById: Map<string, ZenTag>,
+  categories: TransactionTags,
   accountsById: Map<string, ZenAccount>
 ): { zen?: ZenTransaction; skip?: string } {
   if ((original.opIncome || 0) > 0 || (original.opOutcome || 0) > 0) {
@@ -413,16 +412,9 @@ function collapseTransfer(
     edit.category !== NO_CATEGORY &&
     !SYNTHETIC_CATEGORIES.has(edit.category)
   ) {
-    const resolved = resolveTagId(
-      edit.category,
-      edit.subcategory ?? null,
-      tagsByTitle,
-      tagsById
-    );
-    if (!resolved) {
-      return { skip: `Категория «${edit.category}» не найдена в Дзен-мани — возможно, её удалили или убрали в архив` };
-    }
-    const composed = composeTags(resolved, original, edit, tagsByTitle, tagsById);
+    const resolved = categories.find(edit.category, edit.subcategory);
+    if ("skip" in resolved) return resolved;
+    const composed = composeTags(resolved.tag.id, original, edit, categories);
     if ("skip" in composed) return { skip: composed.skip };
     zen.tag = composed.tag;
   } else {
@@ -567,14 +559,8 @@ export function buildPushItems(
   newMerchants: { id: string; title: string }[] = []
 ): PushBuildResult {
   const transactionsById = new Map(cache.transactions.map((t) => [t.id, t]));
-  const tagsByTitle = new Map<string, ZenTag[]>();
-  for (const t of cache.tags) {
-    if (t.archive) continue;
-    const list = tagsByTitle.get(t.title) ?? [];
-    list.push(t);
-    tagsByTitle.set(t.title, list);
-  }
-  const tagsById = new Map(cache.tags.map((t) => [t.id, t]));
+  const categories = indexTransactionTags(cache.tags);
+  const tagsById = categories.byId;
   const instrumentsBySymbol = new Map(
     cache.instruments.map((i) => [i.shortTitle, i])
   );
@@ -814,8 +800,7 @@ export function buildPushItems(
         orig,
         targetKind,
         accountsByTitle,
-        tagsByTitle,
-        tagsById,
+        categories,
         accountsById
       );
       if (built.skip) {
@@ -929,47 +914,35 @@ export function buildPushItems(
         // clear is simply `tag: null` — never a lookup (which would 404).
         mainTag = null;
       } else {
-        const resolved = resolveTagId(
-          edit.category,
-          edit.subcategory ?? null,
-          tagsByTitle,
-          tagsById
-        );
-        if (!resolved) {
-          skipped.push({
-            id,
-            reason: `Категория «${edit.category}${edit.subcategory ? ` / ${edit.subcategory}` : ""}» не найдена в Дзен-мани — возможно, её удалили или убрали в архив`,
-          });
+        const resolved = categories.find(edit.category, edit.subcategory);
+        if ("skip" in resolved) {
+          skipped.push({ id, reason: resolved.skip });
           continue;
         }
-        mainTag = resolved;
+        mainTag = resolved.tag.id;
       }
-    } else if (edit.subcategory !== undefined && original.tag?.[0]) {
+    } else if (edit.subcategory !== undefined && (original.tag?.[0] || edit.subcategory)) {
       // The user changed only the subcategory. Try to find a sibling tag
       // with the same parent. If we can't, skip — better than silently
       // dropping the subcategory change.
-      const parentTagId = original.tag[0];
-      const parentTag = tagsById.get(parentTagId);
-      const parentTitle = parentTag?.parent
-        ? tagsById.get(parentTag.parent)?.title || parentTag.title
-        : parentTag?.title;
-      const resolved = parentTitle
-        ? resolveTagId(parentTitle, edit.subcategory, tagsByTitle, tagsById)
-        : null;
-      if (!resolved) {
-        skipped.push({
-          id,
-          reason: `Подкатегория «${edit.subcategory}» не найдена внутри этой категории — выберите другую`,
-        });
+      const originalTag = original.tag?.[0] ? tagsById.get(original.tag[0]) : undefined;
+      const parent = originalTag?.parent ? tagsById.get(originalTag.parent) : originalTag;
+      if (!parent || parent.archive) {
+        skipped.push({ id, reason: "Не удалось определить категорию операции. Выберите категорию и подкатегорию заново." });
         continue;
       }
-      mainTag = resolved;
+      const resolved = categories.find(parent.title, edit.subcategory, parent.id);
+      if ("skip" in resolved) {
+        skipped.push({ id, reason: resolved.skip });
+        continue;
+      }
+      mainTag = resolved.tag.id;
     }
     // Список тегов пересобираем, только если менялась основная или вторые:
     // иначе правка суммы или комментария переписывала бы теги без нужды.
     if (mainTag !== undefined || edit.extraCategories !== undefined) {
       const main = mainTag !== undefined ? mainTag : (original.tag?.[0] ?? null);
-      const composed = composeTags(main, original, edit, tagsByTitle, tagsById);
+      const composed = composeTags(main, original, edit, categories);
       if ("skip" in composed) {
         skipped.push({ id, reason: composed.skip });
         continue;
@@ -1084,17 +1057,7 @@ export function detectConflicts(
 export function makeCategoryChecker(
   tags: ZenTag[]
 ): (category: string, subcategory: string | null) => boolean {
-  const byTitle = new Map<string, ZenTag[]>();
-  const byId = new Map<string, ZenTag>();
-  for (const t of tags) {
-    byId.set(t.id, t);
-    // Архивные пропускаем ровно так же, как отправка: иначе проверка говорила
-    // «категория есть», а отправка ту же категорию не находила.
-    if (t.archive) continue;
-    const list = byTitle.get(t.title) ?? [];
-    list.push(t);
-    byTitle.set(t.title, list);
-  }
+  const categories = indexTransactionTags(tags);
   return (category, subcategory) => {
     // «Без категории» — это очистка тега, отправке ничего не мешает.
     if (!category || category === NO_CATEGORY) return true;
@@ -1102,7 +1065,7 @@ export function makeCategoryChecker(
     // «тег не нужен», а отправка ту же правку отклоняла: правило записывало её,
     // и она навсегда оставалась неотправленной.
     if (SYNTHETIC_CATEGORIES.has(category)) return false;
-    return resolveTagId(category, subcategory, byTitle, byId) !== null;
+    return "tag" in categories.find(category, subcategory);
   };
 }
 
@@ -1127,15 +1090,7 @@ export function makeKindChecks(
   const accounts = accountsByTitleIndex(cache.accounts ?? []);
   const accountsById = new Map((cache.accounts ?? []).map((a) => [a.id, a]));
   const accountOf = (ref: string) => accountsById.get(ref) ?? accounts.get(ref);
-  const byTitle = new Map<string, ZenTag[]>();
-  const byId = new Map<string, ZenTag>();
-  for (const t of cache.tags ?? []) {
-    byId.set(t.id, t);
-    if (t.archive) continue;
-    const list = byTitle.get(t.title) ?? [];
-    list.push(t);
-    byTitle.set(t.title, list);
-  }
+  const categories = indexTransactionTags(cache.tags ?? []);
   // Операции с суммой в валюте, отличной от валюты счёта, — на любой из ног.
   // Перевод с такой суммой отправка в расход или доход не превращает.
   const withOp = new Set(
@@ -1152,60 +1107,73 @@ export function makeKindChecks(
     },
     categorySides: (category, subcategory) => {
       if (!category || category === NO_CATEGORY || SYNTHETIC_CATEGORIES.has(category)) return null;
-      const id = resolveTagId(category, subcategory, byTitle, byId);
-      const tag = id ? byId.get(id) : undefined;
-      return tag ? { income: !!tag.showIncome, outcome: !!tag.showOutcome } : null;
+      const result = categories.find(category, subcategory);
+      if ("skip" in result) return null;
+      return { income: !!result.tag.showIncome, outcome: !!result.tag.showOutcome };
     },
   };
 }
 
-/**
- * Look up a tag id by category name (and optional subcategory).
- *
- *   • no subcategory       → exact title match (top-level or any depth)
- *   • with subcategory     → child whose own title === subcategory AND
- *                            whose parent's title === category
- *
- * Returns the tag id, or null if no match.
- */
-function resolveTagId(
-  category: string,
-  subcategory: string | null,
-  tagsByTitle: Map<string, ZenTag[]>,
-  tagsById: Map<string, ZenTag>
-): string | null {
-  if (!subcategory) {
-    // Prefer a top-level tag (no parent) when there's ambiguity, falling
-    // back to any match. Zenmoney rarely has two tags with the same
-    // title in different branches, but we want to be deterministic.
-    const candidates = tagsByTitle.get(category) ?? [];
-    if (candidates.length === 0) return null;
-    const topLevel = candidates.find((t) => !t.parent);
-    return (topLevel ?? candidates[0]).id;
-  }
-  // Subcategory present — look for a child whose parent has the right title.
-  const subs = tagsByTitle.get(subcategory) ?? [];
-  for (const sub of subs) {
-    if (!sub.parent) continue;
-    const parent = tagsById.get(sub.parent);
-    if (parent?.title === category) return sub.id;
-  }
-  return null;
+type TransactionTags = ReturnType<typeof indexTransactionTags>;
+type TagMatch = { tag: ZenTag } | { skip: string };
+
+// Редактор обрезает пробелы по краям каждого поля. Применяем то же
+// преобразование к справочнику, не меняя названия и ID в кэше Дзен-мани.
+function categoryName(title: string): string {
+  return title.trim().normalize("NFC");
 }
 
-/**
- * Тег по полному названию категории — такому, как в `categoryFull`:
- * «Отпуск» или «Путешествия / Италия».
- */
-function resolveFullTitle(
-  full: string,
-  tagsByTitle: Map<string, ZenTag[]>,
-  tagsById: Map<string, ZenTag>
-): string | null {
-  const parts = full.split(/\s*\/\s*/);
-  const category = parts[0] ?? "";
-  const subcategory = parts.slice(1).join(" / ") || null;
-  return category ? resolveTagId(category, subcategory, tagsByTitle, tagsById) : null;
+function indexTransactionTags(tags: ZenTag[]) {
+  const byId = new Map(tags.map((t) => [t.id, t]));
+  const byTitle = new Map<string, ZenTag[]>();
+  for (const tag of byId.values()) {
+    if (tag.archive) continue;
+    const parent = tag.parent ? byId.get(tag.parent) : null;
+    if (tag.parent && (!parent || parent.archive)) continue;
+    const name = categoryName(tag.title);
+    const list = byTitle.get(name) ?? [];
+    list.push(tag);
+    byTitle.set(name, list);
+  }
+
+  function find(category: string, subcategory?: string | null, parentId?: string): TagMatch {
+    const root = categoryName(category);
+    const leaf = categoryName(subcategory ?? "");
+    const candidates = byTitle.get(leaf || root) ?? [];
+    // В очереди может оказаться полный путь в одном поле. Не разбиваем
+    // название со слешем, если оно само есть в справочнике.
+    if (!parentId && !leaf && !candidates.length && root.includes(" / ")) {
+      return findFull(root);
+    }
+    let matches: ZenTag[];
+    if (leaf) {
+      // При правке одной подкатегории уже известен ID родителя.
+      matches = candidates.filter((tag) => {
+        if (!tag.parent) return false;
+        if (parentId) return tag.parent === parentId;
+        return categoryName(byId.get(tag.parent)!.title) === root;
+      });
+    } else if (parentId) {
+      matches = candidates.filter((tag) => tag.id === parentId);
+    } else {
+      const roots = candidates.filter((tag) => !tag.parent);
+      // Старые правки могли содержать только название дочернего тега.
+      matches = roots.length ? roots : candidates;
+    }
+    const label = leaf ? `${root} / ${leaf}` : root;
+    if (matches.length === 1) return { tag: matches[0] };
+    if (matches.length > 1) {
+      return { skip: `В справочнике несколько категорий «${label}». Уточните названия в Дзен-мани и выполните синхронизацию.` };
+    }
+    return { skip: `Категория «${label}» не найдена в локальном справочнике. Выполните полную синхронизацию и выберите категорию заново.` };
+  }
+
+  function findFull(full: string): TagMatch {
+    const [category, ...rest] = full.split(/\s*\/\s*/);
+    return find(category, rest.join(" / "));
+  }
+
+  return { byId, find, findFull };
 }
 
 /**
@@ -1226,18 +1194,15 @@ function composeTags(
   main: string | null,
   original: ZenTransaction,
   edit: TransactionEdit,
-  tagsByTitle: Map<string, ZenTag[]>,
-  tagsById: Map<string, ZenTag>
+  categories: TransactionTags
 ): { tag: string[] | null } | { skip: string } {
   let extras: string[];
   if (edit.extraCategories !== undefined) {
     extras = [];
     for (const full of edit.extraCategories) {
-      const id = resolveFullTitle(full, tagsByTitle, tagsById);
-      if (!id) {
-        return { skip: `Категория «${full}» не найдена в Дзен-мани — возможно, её удалили или убрали в архив` };
-      }
-      extras.push(id);
+      const result = categories.findFull(full);
+      if ("skip" in result) return result;
+      extras.push(result.tag.id);
     }
   } else {
     extras = (original.tag ?? []).slice(1);
@@ -1245,7 +1210,7 @@ function composeTags(
   const unique = extras.filter((id, i) => id !== main && extras.indexOf(id) === i);
   if (main === null) {
     if (unique.length === 0) return { tag: null };
-    const names = unique.map((id) => tagsById.get(id)?.title ?? id).join(", ");
+    const names = unique.map((id) => categories.byId.get(id)?.title ?? id).join(", ");
     return {
       skip: `У операции есть и другие категории — ${names}. Без основной Дзен-мани их не хранит: сначала уберите их или задайте основную`,
     };
@@ -1349,14 +1314,7 @@ export function buildDraftTransaction(
 
   const accountsByTitle = accountsByTitleIndex(cache.accounts);
   const accountsById = new Map(cache.accounts.map((a) => [a.id, a]));
-  const tagsByTitle = new Map<string, ZenTag[]>();
-  for (const t of cache.tags) {
-    if (t.archive) continue;
-    const list = tagsByTitle.get(t.title) ?? [];
-    list.push(t);
-    tagsByTitle.set(t.title, list);
-  }
-  const tagsById = new Map(cache.tags.map((t) => [t.id, t]));
+  const categories = indexTransactionTags(cache.tags);
   const merchantsByTitle = merchantIndex(cache.merchants, newMerchants);
 
   const user = cache.user[0]?.id;
@@ -1439,23 +1397,14 @@ export function buildDraftTransaction(
       if (SYNTHETIC_CATEGORIES.has(category)) {
         return { skip: `«${category}» — ярлык сервиса, а не категория Дзен-мани. Выберите категорию из Дзен-мани` };
       }
-      const tagId = resolveTagId(
-        category,
-        fields.subcategory?.trim() || null,
-        tagsByTitle,
-        tagsById
-      );
-      if (!tagId) {
-        return {
-          skip: `Категория «${category}${fields.subcategory ? ` / ${fields.subcategory}` : ""}» не найдена в Дзен-мани — возможно, её удалили или убрали в архив`,
-        };
-      }
+      const result = categories.find(category, fields.subcategory);
+      if ("skip" in result) return result;
+      const tagId = result.tag.id;
       const extras: string[] = [];
       for (const full of fields.extraCategories ?? []) {
-        const id = resolveFullTitle(full, tagsByTitle, tagsById);
-        if (!id) {
-          return { skip: `Категория «${full}» не найдена в Дзен-мани — возможно, её удалили или убрали в архив` };
-        }
+        const extra = categories.findFull(full);
+        if ("skip" in extra) return extra;
+        const id = extra.tag.id;
         if (id !== tagId && !extras.includes(id)) extras.push(id);
       }
       zen.tag = [tagId, ...extras];

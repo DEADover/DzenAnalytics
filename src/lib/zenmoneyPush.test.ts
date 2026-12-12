@@ -16,6 +16,7 @@ import {
   buildPlannedDeletions,
   detectConflicts,
   makeCategoryChecker,
+  makeKindChecks,
   resurrectionId,
   validateDrafts,
   type DraftFields,
@@ -698,6 +699,77 @@ describe("buildPushItems — clear category («Без категории»)", ()
     const miss = buildPushItems({ x: { category: "Призрак" } as TransactionEdit }, catCache(t));
     expect(miss.toPush).toHaveLength(0);
     expect(miss.skipped[0].reason).toMatch(/не найдена/);
+  });
+});
+
+describe("Категория операции из справочника", () => {
+  const choice = { category: "Госуслуги", subcategory: "НДФЛ" };
+  function withTags(tx = fullTx({ outcome: 100 })) {
+    const c = multiCache(tx);
+    c.tags.push(
+      { id: "tax", title: " Госуслуги\u00a0", parent: null } as ZenTag,
+      { id: "other", title: "НДФЛ", parent: "tag-eda" } as ZenTag,
+      { id: "old", title: "НДФЛ", parent: "tax", archive: true } as ZenTag,
+      { id: "child", title: "НДФЛ ", parent: "tax", showOutcome: true } as ZenTag,
+    );
+    return c;
+  }
+
+  it("при смене типа и суммы выбирает подкатегорию нужной ветки, как и проверка правил", () => {
+    const c = withTags(fullTx({ income: 100 }));
+    const result = buildPushItems({ t1: { ...choice, amount: 9, kind: "expense" } }, c);
+    expect(result.skipped).toEqual([]);
+    expect(result.toPush[0].zen).toMatchObject({ outcome: 9, income: 0, tag: ["child"] });
+    expect(makeCategoryChecker(c.tags)(choice.category, choice.subcategory)).toBe(true);
+    expect(makeKindChecks(c).categorySides(choice.category, choice.subcategory)?.outcome).toBe(true);
+  });
+
+  it("применяет тот же поиск к переводу, правке одной подкатегории и дополнительным тегам", () => {
+    const transfer = buildPushItems({ t1: { ...choice, kind: "expense" } }, withTags(transferTx()));
+    expect(transfer.toPush[0]?.zen.tag).toEqual(["child"]);
+    const c = withTags(fullTx({ outcome: 100, tag: ["tax"] }));
+    expect(buildPushItems({ t1: { subcategory: "НДФЛ" } }, c).toPush[0]?.zen.tag).toEqual(["child"]);
+    expect(buildPushItems({ t1: { extraCategories: ["Госуслуги / НДФЛ"] } }, c)
+      .toPush[0]?.zen.tag).toEqual(["tax", "child"]);
+  });
+
+  it("не выбирает случайный ID при совпадающих названиях", () => {
+    const c = withTags();
+    c.tags.push({ id: "another", title: "НДФЛ", parent: "tax" } as ZenTag);
+    const result = buildPushItems({ t1: choice }, c);
+    expect(result.toPush).toEqual([]);
+    expect(result.skipped[0].reason).toMatch(/несколько/i);
+    expect(makeCategoryChecker(c.tags)(choice.category, choice.subcategory)).toBe(false);
+  });
+
+  it("разбирает путь в одном поле, сохраняя буквальное название со слешем", () => {
+    const c = withTags();
+    const patch = { t1: { category: "Госуслуги / НДФЛ" } };
+    expect(buildPushItems(patch, c).toPush[0]?.zen.tag).toEqual(["child"]);
+    c.tags.push({ id: "literal", title: patch.t1.category, parent: null } as ZenTag);
+    expect(buildPushItems(patch, c).toPush[0]?.zen.tag).toEqual(["literal"]);
+  });
+
+  it("правка только подкатегории привязана к исходному родителю", () => {
+    const c = withTags(fullTx({ outcome: 100, tag: ["tax"] }));
+    c.tags.push(
+      { id: "twin", title: "Госуслуги", parent: null } as ZenTag,
+      { id: "other-child", title: "НДФЛ", parent: "twin" } as ZenTag,
+    );
+    const patch = { t1: { subcategory: "НДФЛ" } };
+    expect(buildPushItems(patch, c).toPush[0]?.zen.tag).toEqual(["child"]);
+    c.transactions[0].tag = null;
+    expect(buildPushItems(patch, c).skipped[0].reason).toContain("определить категорию");
+  });
+
+  it("не подставляет тёзку из другой ветки и не предполагает удаление или архив", () => {
+    const c = withTags();
+    c.tags = c.tags.filter((t) => t.id !== "child");
+    const result = buildPushItems({ t1: choice }, c);
+    expect(result.toPush).toEqual([]);
+    expect(result.skipped[0].reason).toContain("Госуслуги / НДФЛ");
+    expect(result.skipped[0].reason).toContain("справочнике");
+    expect(result.skipped[0].reason).not.toMatch(/удал|архив/);
   });
 });
 
@@ -1396,6 +1468,13 @@ describe("buildDraftTransaction", () => {
     account: "Карта",
     category: "Еда",
   };
+
+  it("новая операция находит родителя и подкатегорию с пробелами по краям", () => {
+    const c = draftCache();
+    c.tags[0].title = "Еда ";
+    c.tags.push({ id: "cafe", title: "\u00a0Кафе ", parent: "t-food" } as ZenTag);
+    expect(buildDraftTransaction({ ...base, subcategory: "Кафе" }, c, 1).zen?.tag).toEqual(["cafe"]);
+  });
 
   it("новая операция уезжает со вторыми категориями следом за основной (#69)", () => {
     const c = draftCache();

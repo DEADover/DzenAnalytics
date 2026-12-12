@@ -74,7 +74,7 @@ import { useCalibrationStore } from "../store/useCalibrationStore";
 import { useSlicesStore, activeSlice } from "../store/useSlicesStore";
 import { toast } from "../store/useToastStore";
 import { useZenmoneyStore } from "../store/useZenmoneyStore";
-import { getLiveAccountsFromCache } from "../store/useZenmoneyStore";
+import { useLiveAccounts } from "../hooks/useLiveAccounts";
 import { useMembersStore } from "../store/useMembersStore";
 import { userLabel } from "../lib/zenUsers";
 import { useAccountEditsStore } from "../store/useAccountEditsStore";
@@ -580,9 +580,9 @@ export function AccountsPage() {
   // клику по строке — как в справочниках.
   const accountEdits = useAccountEditsStore((s) => s.edits);
   const [editingAccount, setEditingAccount] = useState<LiveAccount | null>(null);
-  // Real per-account balances (API mode only). CSV mode → null, we fall back
-  // to the flow-derived delta and label it honestly.
-  const [liveAccounts, setLiveAccounts] = useState<LiveAccount[] | null>(null);
+  // При переходе на страницу берём остатки и владельцев из того же снимка,
+  // что и справочник счетов. Иначе первый кадр показывает данные как для CSV.
+  const liveAccounts = useLiveAccounts();
 
   const openAccountEditor = (id: string | null) => {
     // По id, а не по названию: одноимённых счетов в Дзен-мани сколько угодно,
@@ -597,16 +597,6 @@ export function AccountsPage() {
     setSelectedAccount(account.account);
     openAccountEditor(account.id);
   };
-
-  useEffect(() => {
-    let cancelled = false;
-    getLiveAccountsFromCache().then((data) => {
-      if (!cancelled) setLiveAccounts(data);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [transactions]);
 
   // Участники общего аккаунта — чтобы подписать чужой личный счёт именем, а не
   // номером. Список берём из того же кэша, что и счета: он приезжает вместе с
@@ -2928,7 +2918,9 @@ export function AccountsPage() {
                 // Плюс запас на пилюлю с именем участника, когда она есть:
                 // колонка названия забирает остаток ширины, и без запаса
                 // пилюля вылезала бы на соседний столбец.
-                minWidth: sideChart ? scaledWidth(capitalView ? "34rem" : "45rem") :
+                // На ширине 1280px обычная полоса прокрутки отнимает часть
+                // колонки. Оставляем под название 8.5rem при стандартных действиях.
+                minWidth: sideChart ? scaledWidth(capitalView ? "34rem" : "44rem") :
                   (capitalView
                     ? hasForeignCurrency
                       ? 760

@@ -122,11 +122,14 @@ export function buildEditPatch(tx: Transaction, form: EditForm, accountOf: Accou
   }
 
   const nextCategory = category.trim() || tx.category;
-  if (changed(nextCategory, tx.category)) patch.category = nextCategory;
+  const parentChanged = changed(nextCategory, tx.category);
+  if (parentChanged) patch.category = nextCategory;
 
   const nextSubRaw = subcategory.trim();
   const nextSub = nextSubRaw || null;
-  if (changed(nextSubRaw, tx.subcategory ?? "")) patch.subcategory = nextSub;
+  // У разных родителей бывают одноимённые дети. Для поиска ID при
+  // отправке нужен полный путь, даже если изменился только родитель.
+  if ((parentChanged && nextSub) || changed(nextSubRaw, tx.subcategory ?? "")) patch.subcategory = nextSub;
 
   // Вторые категории — только если список действительно поменялся: иначе
   // любая правка суммы пересобирала бы теги операции.

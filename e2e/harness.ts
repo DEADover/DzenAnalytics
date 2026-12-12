@@ -10,7 +10,7 @@
  * Отправки (push) сервер записывает в `zen.pushes` — по ним тест проверяет,
  * что именно ушло бы в облако.
  */
-import { test as base, expect, type Locator, type Page } from "@playwright/test";
+import { test as base, expect, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { NOW, fullDiff } from "./fixtures/zenAccount";
 import type { ZenDiffResponse, ZenTransaction } from "../src/lib/zenmoney";
 
@@ -52,6 +52,8 @@ export class FakeZen {
   pullDelays: number[] = [];
   /** Операции, удалённые «на другом устройстве»: уедут со следующим скачиванием. */
   cloudDeletes: string[] = [];
+  /** Изменения напоминаний с другого устройства для следующей обычной синхронизации. */
+  cloudReminders: NonNullable<DiffBody["reminder"]> = [];
   /**
    * Операции, изменённые «на другом устройстве»: уедут со следующим
    * скачиванием — поля поверх выдуманной операции, `changed` — когда, в
@@ -115,6 +117,7 @@ export class FakeZen {
       merchant: [],
       transaction,
       user: users,
+      ...(this.cloudReminders.length ? { reminder: this.cloudReminders.splice(0) } : {}),
       ...(deletion.length > 0 ? { deletion } : {}),
     };
   }
@@ -136,68 +139,73 @@ const CBR_DAY = JSON.stringify({
 });
 
 
+/** Несколько изолированных профилей могут работать с одним тестовым сервером. */
+export async function setupFakeZen(context: BrowserContext, zen: FakeZen) {
+  // Знакомство запускается само при первых данных и закрыло бы экран
+  // в каждом тесте — считаем его уже показанным. Тест обучения снимает это.
+  await context.addInitScript(() => {
+    if (!localStorage.getItem("dzenanalytics:tour")) {
+      localStorage.setItem("dzenanalytics:tour", JSON.stringify({ done: [], welcomed: true }));
+    }
+  });
+  // Прокрутка страницы в тестах — мгновенная. В приложении она плавная
+  // (`scroll-behavior: smooth`), и Playwright, прокручивая элемент в видимую
+  // область перед кликом, запускал такую же: клик приходился на ещё едущую
+  // страницу. Меню, привязанное к кнопке, от этого открывалось и тут же
+  // закрывалось — его кнопка сдвинулась. Локально этого не видно, в CI тест
+  // «окна разделения и создания» падал через раз: там кнопку сначала
+  // перекрывала шапка, и Playwright прокручивал страницу несколько раз подряд.
+  await context.addInitScript(() => {
+    const instant = () => {
+      const style = document.createElement("style");
+      style.textContent = "html{scroll-behavior:auto!important}";
+      document.head.appendChild(style);
+    };
+    if (document.head) instant();
+    else document.addEventListener("DOMContentLoaded", instant, { once: true });
+  });
+  // Порядок важен: Playwright проверяет маршруты с последнего добавленного.
+  await context.route(/^https?:\/\/(?!localhost[:/]|127\.0\.0\.1[:/])/, (route) => route.abort());
+  await context.route("https://www.cbr-xml-daily.ru/**", (route) =>
+    route.fulfill({ status: 200, headers: CORS, contentType: "application/json", body: CBR_DAY })
+  );
+  await context.route("https://api.zenmoney.ru/v8/diff/", async (route) => {
+    if (route.request().method() === "OPTIONS") {
+      return route.fulfill({ status: 204, headers: CORS });
+    }
+    const body = route.request().postDataJSON() as DiffBody;
+    const token = (route.request().headers()["authorization"] ?? "").replace(/^Bearer\s+/i, "");
+    if (zen.rejected.has(token)) {
+      return route.fulfill({
+        status: 401,
+        headers: CORS,
+        contentType: "application/json",
+        body: JSON.stringify({ error: { message: "Unauthorized" } }),
+      });
+    }
+    if (ENTITY_KEYS.some((k) => (body[k]?.length ?? 0) > 0)) {
+      zen.pushStarts += 1;
+      if (zen.pushDelayMs > 0) await new Promise((r) => setTimeout(r, zen.pushDelayMs));
+    } else {
+      zen.pullStarts += 1;
+      const delay = zen.pullDelays.shift() ?? 0;
+      if (delay > 0) await new Promise((r) => setTimeout(r, delay));
+    }
+    return route.fulfill({
+      status: 200,
+      headers: CORS,
+      contentType: "application/json",
+      body: JSON.stringify(zen.respond(body, token)),
+    });
+  });
+}
+
 export const test = base.extend<{ zen: FakeZen }>({
   // `auto`: подделка включается в КАЖДОМ тесте, даже если он её не просит, —
   // иначе запросы тихо уходили бы на настоящий api.zenmoney.ru.
   zen: [async ({ context }, use) => {
     const zen = new FakeZen();
-    // Знакомство запускается само при первых данных и закрыло бы экран
-    // в каждом тесте — считаем его уже показанным. Тест обучения снимает это.
-    await context.addInitScript(() => {
-      if (!localStorage.getItem("dzenanalytics:tour")) {
-        localStorage.setItem("dzenanalytics:tour", JSON.stringify({ done: [], welcomed: true }));
-      }
-    });
-    // Прокрутка страницы в тестах — мгновенная. В приложении она плавная
-    // (`scroll-behavior: smooth`), и Playwright, прокручивая элемент в видимую
-    // область перед кликом, запускал такую же: клик приходился на ещё едущую
-    // страницу. Меню, привязанное к кнопке, от этого открывалось и тут же
-    // закрывалось — его кнопка сдвинулась. Локально этого не видно, в CI тест
-    // «окна разделения и создания» падал через раз: там кнопку сначала
-    // перекрывала шапка, и Playwright прокручивал страницу несколько раз подряд.
-    await context.addInitScript(() => {
-      const instant = () => {
-        const style = document.createElement("style");
-        style.textContent = "html{scroll-behavior:auto!important}";
-        document.head.appendChild(style);
-      };
-      if (document.head) instant();
-      else document.addEventListener("DOMContentLoaded", instant, { once: true });
-    });
-    // Порядок важен: Playwright проверяет маршруты с последнего добавленного.
-    await context.route(/^https?:\/\/(?!localhost[:/]|127\.0\.0\.1[:/])/, (route) => route.abort());
-    await context.route("https://www.cbr-xml-daily.ru/**", (route) =>
-      route.fulfill({ status: 200, headers: CORS, contentType: "application/json", body: CBR_DAY })
-    );
-    await context.route("https://api.zenmoney.ru/v8/diff/", async (route) => {
-      if (route.request().method() === "OPTIONS") {
-        return route.fulfill({ status: 204, headers: CORS });
-      }
-      const body = route.request().postDataJSON() as DiffBody;
-      const token = (route.request().headers()["authorization"] ?? "").replace(/^Bearer\s+/i, "");
-      if (zen.rejected.has(token)) {
-        return route.fulfill({
-          status: 401,
-          headers: CORS,
-          contentType: "application/json",
-          body: JSON.stringify({ error: { message: "Unauthorized" } }),
-        });
-      }
-      if (ENTITY_KEYS.some((k) => (body[k]?.length ?? 0) > 0)) {
-        zen.pushStarts += 1;
-        if (zen.pushDelayMs > 0) await new Promise((r) => setTimeout(r, zen.pushDelayMs));
-      } else {
-        zen.pullStarts += 1;
-        const delay = zen.pullDelays.shift() ?? 0;
-        if (delay > 0) await new Promise((r) => setTimeout(r, delay));
-      }
-      return route.fulfill({
-        status: 200,
-        headers: CORS,
-        contentType: "application/json",
-        body: JSON.stringify(zen.respond(body, token)),
-      });
-    });
+    await setupFakeZen(context, zen);
     await use(zen);
   }, { auto: true }],
   page: async ({ page }, use) => {

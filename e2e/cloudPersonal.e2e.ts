@@ -7,8 +7,8 @@
  * показывали внебалансовые счета.
  */
 import type { Page } from "@playwright/test";
-import { test, expect, connectZen, type FakeZen } from "./harness";
-import { USER } from "./fixtures/zenAccount";
+import { test, expect, connectZen, preparePage, setupFakeZen, type FakeZen } from "./harness";
+import { NOW, USER } from "./fixtures/zenAccount";
 import { CLOUD_APP, SERVICE_ACCOUNT_TITLE, buildDocReminder, buildServiceAccount } from "../src/lib/cloudSettings";
 import type { ZenReminder } from "../src/lib/zenmoney";
 
@@ -107,4 +107,68 @@ test("своё со второго устройства — приезжает",
   await connectZen(page);
   await enableCloudAsMe(page);
   expect(await localState(page)).toEqual({ includeOffBalance: true, owner: USER });
+});
+
+test("бюджет: «Счета вне баланса» переносятся в обе стороны при расхождении часов", async ({ browser, page, zen }) => {
+  const key = "budget.includeOffBalance";
+  const toggle = (p: Page) => p.getByRole("switch", { name: "Счета вне баланса в бюджете" });
+  const settings = (p: Page) => p.getByRole("button", { name: "Настройки бюджета" });
+  const savings = (p: Page) => p.locator("main").getByRole("button", { name: "Накопления", exact: true });
+  // Полная синхронизация видит служебный счёт и последние версии записей обоих профилей.
+  zen.patchFull = (diff) => ({
+    ...diff,
+    user: diff.user.map((u) => ({ ...u, planBalanceMode: "balance", planSettings: "[]" })),
+    account: [
+      ...diff.account.map((a) => a.id === "acc-save" ? { ...a, inBalance: false } : a),
+      ...zen.pushes.flatMap((p) => p.account ?? []),
+    ],
+    reminder: [...(diff.reminder ?? []), ...new Map(zen.pushes.flatMap((p) => p.reminder ?? []).map((r) => [r.id, r])).values()],
+  });
+
+  await connectZen(page, "/budgets");
+  await enableCloudAsMe(page);
+  await expect(savings(page)).toHaveCount(1);
+  await settings(page).click();
+  await expect(toggle(page)).toHaveAttribute("aria-checked", "false");
+  await toggle(page).click();
+  await page.keyboard.press("Escape");
+  await expect.poll(() => pushedSettings(zen)?.fields[key]).toMatchObject({ v: true });
+  expect(zen.pushes.flatMap((p) => p.account ?? [])).toHaveLength(1);
+
+  const other = await browser.newPage();
+  try {
+    await setupFakeZen(other.context(), zen);
+    await preparePage(other);
+    await other.clock.setFixedTime(new Date(NOW.getTime() - 60_000));
+    await connectZen(other, "/budgets");
+    await expect(savings(other)).toHaveCount(1);
+    await enableCloudAsMe(other);
+    await expect(savings(other)).toHaveCount(0);
+    expect((await localState(other)).includeOffBalance).toBe(false);
+    await other.reload();
+    await settings(other).click();
+    await expect(toggle(other)).toHaveAttribute("aria-checked", "true");
+    if (process.env.E2E_SHOTS) {
+      await other.locator("[data-popover-surface]").filter({ has: toggle(other) }).screenshot({
+        path: `${process.env.E2E_SHOTS}/budget-cloud.png`,
+      });
+    }
+    await toggle(other).click();
+    await expect(toggle(other)).toHaveAttribute("aria-checked", "false");
+    await expect.poll(() => pushedSettings(zen)?.fields[key]).toMatchObject({ v: false });
+
+    // На первом устройстве достаточно обычной синхронизации с последней записью второго.
+    zen.cloudReminders = [...(zen.pushes.at(-1)?.reminder ?? [])];
+    await page.evaluate(async () => {
+      type S = { getState: () => { sync: (opts: { skipPush: boolean }) => Promise<unknown> } };
+      const store = (window as unknown as { __store: (n: string) => Promise<Record<string, S>> }).__store;
+      const { useZenmoneyStore } = await store("useZenmoneyStore");
+      await useZenmoneyStore.getState().sync({ skipPush: true });
+    });
+    await expect(savings(page)).toHaveCount(1);
+    await settings(page).click();
+    await expect(toggle(page)).toHaveAttribute("aria-checked", "false");
+  } finally {
+    await other.close();
+  }
 });

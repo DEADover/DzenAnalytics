@@ -1302,45 +1302,37 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       // есть: на большом аккаунте полный путь занимает секунды. Метку сервера
       // тоже не двигаем — следующий запрос с прежней вернёт то же самое, а
       // справочники не перечитают кэш впустую.
-      if (
-        prevCache &&
-        canSkipEmptySync({
-          hasCache: true,
-          backfill: backfill.length,
-          diffEmpty: isEmptyDiff(diff),
-          haveTransactions: useDataStore.getState().transactionsRaw.length > 0,
-          feedCurrent: (await db.loadJSON<number>(FEED_STAMP_KEY)) === prevCache.serverTimestamp,
-        })
-      ) {
-        stage = "cloud";
-        const afterCloud = await useCloudSettingsStore.getState().step({ token, cache: prevCache, deletions: [] });
-        if (afterCloud === prevCache) {
-          stage = "finish";
-          return await finishSync({
-            diff,
-            cache: prevCache,
-            isFull: false,
-            total: useDataStore.getState().transactionsRaw.length,
-            skipPush: !!opts.skipPush,
-            startedAt,
-            advanceStamp: false,
-          });
-        }
-        // Перенос настроек что-то записал в облако — дальше обычным путём.
-      }
+      const reuseCache = prevCache && canSkipEmptySync({
+        hasCache: true,
+        backfill: backfill.length,
+        diffEmpty: isEmptyDiff(diff),
+        haveTransactions: useDataStore.getState().transactionsRaw.length > 0,
+        feedCurrent: (await db.loadJSON<number>(FEED_STAMP_KEY)) === prevCache.serverTimestamp,
+      });
       stage = "plans";
-      let nextCache = await applyDiffWithPlans(prevCache, diff, fetchPlansFrom(token), {
+      const beforeCloud = reuseCache ? prevCache : await applyDiffWithPlans(prevCache, diff, fetchPlansFrom(token), {
         replaceMarkers: backfill.includes("reminderMarker"),
       });
-      // Настройки и правила, перенесённые с других устройств, — и отправка
-      // своих, если облако отстало. Выключено — шаг ничего не делает; упал —
-      // синхронизация операций от этого не страдает.
+      // Даже при пустом ответе могли отправиться настройки. Сохраняем результат
+      // этого шага, иначе повторная отправка со старым кэшем создаст дубли.
       stage = "cloud";
-      nextCache = await useCloudSettingsStore.getState().step({
+      const nextCache = await useCloudSettingsStore.getState().step({
         token,
-        cache: nextCache,
+        cache: beforeCloud,
         deletions: diff.deletion ?? [],
       });
+      if (reuseCache && nextCache === prevCache) {
+        stage = "finish";
+        return await finishSync({
+          diff,
+          cache: prevCache,
+          isFull: false,
+          total: useDataStore.getState().transactionsRaw.length,
+          skipPush: !!opts.skipPush,
+          startedAt,
+          advanceStamp: false,
+        });
+      }
       stage = "save";
       await saveZenCache(nextCache);
       stage = "apply";
