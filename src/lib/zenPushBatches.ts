@@ -34,6 +34,12 @@ export function sameTransaction(a: ZenTransaction, b: ZenTransaction | undefined
   const keys = new Set([...Object.keys(a), ...Object.keys(b)] as (keyof ZenTransaction)[]);
   for (const key of keys) {
     if (ignoreStamp && key === "changed") continue;
+    // Облако может вернуть прежние повторы ID. Первую категорию и
+    // порядок остальных при сверке по-прежнему учитываем.
+    if (key === "tag" && a.tag && b.tag) {
+      if (!sameEntry([...new Set(a.tag)], [...new Set(b.tag)])) return false;
+      continue;
+    }
     if (!sameEntry(a[key], b[key])) return false;
   }
   return true;

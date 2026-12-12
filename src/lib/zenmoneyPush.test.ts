@@ -2346,6 +2346,17 @@ describe("unifyPushTransactions — одна операция, одна запи
     merchantSurvivors: new Map<string, string>(),
   };
 
+  it("при правке комментария убирает дубли тегов, сохраняя порядок, связь с планом и исходный кэш", () => {
+    const base = row({ tag: ["cafe", "cafe", "travel", "cafe"], reminderMarker: "marker" });
+    const out = unifyPushTransactions({
+      ...none,
+      cache: cacheOf(base),
+      edits: [{ ...base, comment: "стало", changed: 200 }],
+    });
+    expect(out).toEqual([{ ...base, tag: ["cafe", "travel"], comment: "стало", changed: 200 }]);
+    expect(base.tag).toEqual(["cafe", "cafe", "travel", "cafe"]);
+  });
+
   it("правка комментария и удаление категории той же операции — одна запись с обоими изменениями", () => {
     const base = row({});
     const out = unifyPushTransactions({

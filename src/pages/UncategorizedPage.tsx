@@ -18,7 +18,7 @@ import {
 import { useDataStore } from "../store/useDataStore";
 import { useDisplayStore } from "../store/useDisplayStore";
 import { openTableRowMenu } from "../store/useTableRowMenu";
-import { EDIT_STORE_KEYS, useEditsStore, type TransactionEdit } from "../store/useEditsStore";
+import { EDIT_STORE_KEYS, useEditsStore } from "../store/useEditsStore";
 import { applyFilters } from "../store/useFiltersStore";
 import { useRegisterFilters } from "../hooks/useRegisterFilters";
 import { useLocalPeriod } from "../hooks/useLocalPeriod";
@@ -120,7 +120,6 @@ export function UncategorizedPage() {
   const base = useDataStore((s) => s.rates.base);
   const applyRulesNow = useDataStore((s) => s.applyRulesNow);
   const refresh = useDataStore((s) => s.refresh);
-  const setEditMany = useEditsStore((s) => s.setEditMany);
   const filters = useRegisterFilters();
   const monthStartDay = useReportPeriodStore((s) => s.monthStartDay);
 
@@ -281,15 +280,6 @@ export function UncategorizedPage() {
   }
 
   /** Массовая правка — то же окно, что в «Операциях»: категория, счёт, комментарий. */
-  async function applyBulk(patch: TransactionEdit) {
-    const ids = Array.from(selected);
-    if (ids.length === 0) return;
-    await setEditMany(ids, patch);
-    await refresh();
-    setSelected(new Set());
-    setBulkOpen(false);
-  }
-
   function exportCsv() {
     const text = buildCsv(
       ["Дата", "Счёт", "Контрагент", "Комментарий", "Сумма", "Валюта", "Подсказка", "Уверенность"],
@@ -513,9 +503,9 @@ export function UncategorizedPage() {
 
       {bulkOpen && (
         <BulkEditModal
-          count={selected.size}
+          selected={selected}
           allTransactions={transactions}
-          onApply={applyBulk}
+          onApplied={() => setSelected(new Set())}
           onClose={() => setBulkOpen(false)}
         />
       )}

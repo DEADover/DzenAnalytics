@@ -2100,7 +2100,9 @@ export function unifyPushTransactions(input: {
 
   const { tagReplacements, merchantSurvivors } = input;
   return [...out.values()].map((t) => {
-    const retag = !!t.tag && t.tag.some((id) => tagReplacements.has(id));
+    // В исходной операции один и тот же ID категории может встретиться
+    // несколько раз. Даже правка одного комментария отправляет весь массив.
+    const retag = t.tag?.some((id, i, tags) => tags.indexOf(id) !== i || tagReplacements.has(id));
     const survivor = t.merchant ? merchantSurvivors.get(String(t.merchant)) : undefined;
     if (!retag && !survivor) return t;
     return {

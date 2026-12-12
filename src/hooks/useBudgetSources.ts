@@ -1,4 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  filterPlannedOpsByBudgetTags,
+  filterTransactionsByBudgetTags,
+  type BudgetTagFilter,
+} from "../lib/budgetTagFilter";
 import type { BudgetMonthSources } from "../lib/budgetMonth";
 import { plannedOps, type PlannedOp } from "../lib/plannedOps";
 import { plannedPlans } from "../lib/plannedPlans";
@@ -68,15 +73,27 @@ export function useBudgetSources(enabled = true) {
   // План из назначенных операций. Строки групп переводов («Кредиты и
   // кредитки», «Накопления»…) плана не получают — в приложении у них только
   // «Платежи на …».
-  const plannedAsPlan = useMemo(
-    () => plannedPlans(zenPlannedAll, scope, undefined, monthStartDay, !!zenRules?.forecasts).filter((p) => !p.planGroup),
-    [zenPlannedAll, scope, monthStartDay, zenRules]
+  const plansFrom = useCallback(
+    (ops: PlannedOp[]) => plannedPlans(ops, scope, undefined, monthStartDay, !!zenRules?.forecasts).filter((p) => !p.planGroup),
+    [scope, monthStartDay, zenRules]
   );
+  const plannedAsPlan = useMemo(() => plansFrom(zenPlannedAll), [plansFrom, zenPlannedAll]);
 
-  const sources = useMemo<BudgetMonthSources>(
-    () => ({ lines, transactions, monthStartDay, zenForecasts, zenLoaded, zenRules, plannedAsPlan, livePaths, rowOrder }),
+  const sources = useMemo(
+    () => ({ lines, transactions, monthStartDay, zenForecasts, zenLoaded, zenRules, plannedAsPlan, livePaths, rowOrder } satisfies BudgetMonthSources),
     [lines, transactions, monthStartDay, zenForecasts, zenLoaded, zenRules, plannedAsPlan, livePaths, rowOrder]
   );
 
-  return { sources, scope, zenRules, zenPlanned, zenPlannedAll, plannedAsPlan, livePaths };
+  // Отбираем до суммирования по статьям. У годовой формы PDF свой выбор тегов.
+  const sourcesForTags = useCallback((filter?: BudgetTagFilter) => {
+    if (!filter?.tags.size) return { ...sources, filtered: false };
+    return {
+      ...sources,
+      transactions: filterTransactionsByBudgetTags(sources.transactions, filter),
+      plannedAsPlan: plansFrom(filterPlannedOpsByBudgetTags(zenPlannedAll, filter)),
+      filtered: true,
+    };
+  }, [sources, plansFrom, zenPlannedAll]);
+
+  return { sources, sourcesForTags, scope, zenRules, zenPlanned, zenPlannedAll, plannedAsPlan, livePaths };
 }

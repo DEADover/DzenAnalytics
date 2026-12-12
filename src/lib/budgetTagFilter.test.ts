@@ -4,12 +4,14 @@ import type { BudgetLine } from "./budgets";
 import type { Transaction } from "../types";
 import {
   budgetTagOptions,
+  filterPlannedOpsByBudgetTags,
   filterTransactionsByBudgetTags,
   pruneMonthRowsWithoutFact,
   pruneYearReportWithoutFact,
   transactionMatchesBudgetTags,
 } from "./budgetTagFilter";
 import type { BudgetMonthRow } from "./budgetMonth";
+import type { PlannedOp } from "./plannedOps";
 
 let seq = 0;
 function tx(p: Partial<Transaction>): Transaction {
@@ -155,5 +157,69 @@ describe("pruneMonthRowsWithoutFact", () => {
       "Еда",
       "Связь",
     ]);
+  });
+});
+
+describe("filterPlannedOpsByBudgetTags", () => {
+  function planned(p: Partial<PlannedOp>): PlannedOp {
+    return {
+      id: `p${++seq}`,
+      reminder: "r1",
+      repeating: true,
+      date: "2026-10-15",
+      kind: "expense",
+      amountBase: 490,
+      amount: 490,
+      currency: "RUB",
+      toAmount: null,
+      toCurrency: null,
+      account: "Карта",
+      toAccount: null,
+      payee: "",
+      comment: "",
+      category: "Банк",
+      forecast: false,
+      ...p,
+    };
+  }
+
+  it("пустой отбор — все назначенные", () => {
+    const ops = [planned({ comment: "обслуживание" })];
+    expect(
+      filterPlannedOpsByBudgetTags(ops, {
+        tags: new Set(),
+        mode: "hashtags",
+      })
+    ).toBe(ops);
+  });
+
+  it("в режиме категорий учитывает любую выбранную и настройку основной категории с #", () => {
+    const primary = planned({ category: "#Дом / Ремонт" });
+    const extra = planned({ extraCategories: ["Отпуск"], done: true });
+    const ops = [primary, extra, planned({ comment: "#Отпуск" })];
+    const filter = { mode: "categories" as const, tags: new Set(["#Дом / Ремонт", "Отпуск"]) };
+    expect(filterPlannedOpsByBudgetTags(ops, filter)).toEqual([extra]);
+    expect(filterPlannedOpsByBudgetTags(ops, { ...filter, includePrimaryHashCategories: true }))
+      .toEqual([primary, extra]);
+  });
+
+  it("оставляет назначенную с #Assets, прячет без тега", () => {
+    const withTag = planned({
+      id: "assets",
+      comment: "взнос #Assets",
+      amountBase: 200,
+      category: "Инвестиции",
+    });
+    const plain = planned({
+      id: "bank",
+      comment: "обслуживание счёта",
+      amountBase: 490,
+      category: "Банк",
+    });
+    const got = filterPlannedOpsByBudgetTags([withTag, plain], {
+      tags: new Set(["Assets"]),
+      mode: "hashtags",
+    });
+    expect(got.map((p) => p.id)).toEqual(["assets"]);
   });
 });

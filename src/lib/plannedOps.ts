@@ -1,4 +1,5 @@
 import { accountKeyOf } from "./accountKey";
+import { resolveZenCategories } from "./zenmoneyMap";
 import type { ZenCache } from "./zenmoneyCache";
 import type { CurrencyRates, Transaction } from "../types";
 import { isDebtAccountType } from "./accountType";
@@ -43,6 +44,7 @@ export interface PlannedOp {
   payee: string;
   comment: string;
   category: string;
+  extraCategories?: string[];
   /** true = прогноз Дзена, false = запланировано вручную. */
   forecast: boolean;
   /**
@@ -97,19 +99,6 @@ export function plannedOps(
     const code = instrumentById.get(instrumentId)?.shortTitle || rates.base;
     return code === rates.base ? amount : roundMoney(amount * (rates.rates[code] || 1));
   };
-  /** «Категория / Подкатегория» from the marker's first tag. NB: unlike the
-   *  transaction mapper we do NOT relabel transfers as «Перевод» — a planned
-   *  transfer already reads as one from its two accounts — but a debt leg DOES
-   *  get the «Долг» label, so a planned loan payment isn't shown as a plain
-   *  «Карта → Кредит» transfer. */
-  const categoryOf = (tags: string[] | null): string => {
-    const id = tags && tags.length ? tags[0] : null;
-    const tag = id ? tagById.get(id) : null;
-    if (!tag) return "";
-    const parent = tag.parent ? tagById.get(tag.parent) : null;
-    return parent ? `${parent.title} / ${tag.title}` : tag.title;
-  };
-
   // Долг — сторона со счётом «Долги» (`isDebtAccountType`), как и в разборе операций.
   // Исполненные — по состоянию или по ссылке настоящей операции (issue #86).
   const linked = opts.withProcessed
@@ -168,6 +157,9 @@ export function plannedOps(
     }
 
     const plan = reminderById.get(m.reminder);
+    const { cat, extraCategories } = resolveZenCategories(m.tag, tagById);
+    // Без статьи план не участвует в бюджете. Долг сохраняет свою служебную категорию.
+    const category = m.tag?.length && tagById.has(m.tag[0]) ? cat.full : "";
     // Счёт плана — та же нога, что дала `account`.
     const mainAcc = kind === "income" ? inAcc : outAcc;
     out.push({
@@ -187,7 +179,8 @@ export function plannedOps(
       ...(isTransfer ? { toAccountKey: inAcc ? accountKeyOf(inAcc) : null } : {}),
       payee: (m.payee || "").trim(),
       comment: (m.comment || "").trim(),
-      category: involvesDebt ? "Долг" : categoryOf(m.tag),
+      category: involvesDebt ? "Долг" : category,
+      ...(extraCategories.length ? { extraCategories } : {}),
       forecast: m.isForecast === true,
       member: outAcc?.role ?? inAcc?.role ?? null,
       ...(done ? { done: true } : {}),
@@ -251,6 +244,7 @@ export function plannedAsTransaction(p: PlannedOp): Transaction {
     payee: p.payee,
     brand: p.payee || null,
     comment: p.comment,
+    ...(p.extraCategories?.length ? { extraCategories: p.extraCategories } : {}),
     outcomeAccount: p.kind === "income" ? "" : p.account,
     outcomeAmount: p.kind === "income" ? 0 : p.amount,
     outcomeCurrency: p.currency,

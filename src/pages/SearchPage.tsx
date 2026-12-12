@@ -6,8 +6,6 @@ import { Select } from "../components/Select";
 import { Search, Calendar, Coins, Tag, X, Pencil, Trash2 } from "lucide-react";
 import { useDataStore } from "../store/useDataStore";
 import { useDrillStore } from "../store/useDrillStore";
-import { useEditsStore } from "../store/useEditsStore";
-import type { TransactionEdit } from "../store/useEditsStore";
 import { formatMoney, formatDate, formatNum, payeeSearchText } from "../lib/format";
 import { kindGlyphClass, kindSignGlyph, kindTone } from "../lib/txKindStyle";
 import { EmptyState } from "../components/EmptyState";
@@ -62,8 +60,6 @@ function searchText(t: Transaction, field: SearchField): string {
 export function SearchPage() {
   const transactions = useDataStore((s) => s.transactions);
   const base = useDataStore((s) => s.rates.base);
-  const refresh = useDataStore((s) => s.refresh);
-  const setEditMany = useEditsStore((s) => s.setEditMany);
   const showDrill = useDrillStore((s) => s.show);
 
   const [query, setQuery] = useState("");
@@ -79,15 +75,6 @@ export function SearchPage() {
   // ── Bulk selection + edit ──────────────────────────────────────────
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [bulkOpen, setBulkOpen] = useState(false);
-
-  async function applyBulk(patch: TransactionEdit) {
-    const ids = Array.from(selected);
-    if (ids.length === 0) return;
-    await setEditMany(ids, patch);
-    await refresh();
-    setSelected(new Set());
-    setBulkOpen(false);
-  }
 
   async function deleteBulk() {
     const ids = Array.from(selected);
@@ -455,9 +442,9 @@ export function SearchPage() {
 
       {bulkOpen && (
         <BulkEditModal
-          count={selected.size}
+          selected={selected}
           allTransactions={transactions}
-          onApply={applyBulk}
+          onApplied={() => setSelected(new Set())}
           onClose={() => setBulkOpen(false)}
         />
       )}

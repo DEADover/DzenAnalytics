@@ -34,7 +34,7 @@ export interface ToastOptions {
 }
 
 /** С «Отменить» плашка висит дольше: её надо успеть прочитать и решить. */
-export const UNDO_MS = 6000;
+export const UNDO_MS = 5000;
 const PLAIN_MS = 2500;
 /** Итог синхронизации — как и прежде под кнопками шапки. */
 const RESULT_MS = 5000;

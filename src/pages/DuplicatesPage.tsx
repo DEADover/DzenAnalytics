@@ -6,7 +6,6 @@ import { useDataStore } from "../store/useDataStore";
 import { useDisplayStore } from "../store/useDisplayStore";
 import { openTableRowMenu, tableRowMenu } from "../store/useTableRowMenu";
 import { useEditsStore } from "../store/useEditsStore";
-import type { TransactionEdit } from "../store/useEditsStore";
 import { useDuplicateExclusionsStore } from "../store/useDuplicateExclusionsStore";
 import { detectDuplicates, kindTotals, type DuplicateGroup } from "../lib/aggregations";
 import { formatMoney, formatDate, formatNum } from "../lib/format";
@@ -96,8 +95,6 @@ function copiesOf(g: DuplicateGroup): Transaction[] {
 export function DuplicatesPage() {
   const transactions = useDataStore((s) => s.transactions);
   const base = useDataStore((s) => s.rates.base);
-  const refresh = useDataStore((s) => s.refresh);
-  const setEditMany = useEditsStore((s) => s.setEditMany);
   const edits = useEditsStore((s) => s.edits);
 
   // «Не дубликаты» exceptions (by group signature), persisted + manageable.
@@ -164,15 +161,6 @@ export function DuplicatesPage() {
   const toggleOne = useRangeToggle(opIds, setSelected);
   const allSelected = allOps.length > 0 && allOps.every((t) => selected.has(t.id));
   const someSelected = selected.size > 0 && !allSelected;
-
-  async function applyBulk(patch: TransactionEdit) {
-    const ids = Array.from(selected);
-    if (ids.length === 0) return;
-    await setEditMany(ids, patch);
-    await refresh();
-    setSelected(new Set());
-    setBulkOpen(false);
-  }
 
   async function deleteBulk() {
     const ids = Array.from(selected);
@@ -376,9 +364,9 @@ export function DuplicatesPage() {
 
       {bulkOpen && (
         <BulkEditModal
-          count={selected.size}
+          selected={selected}
           allTransactions={transactions}
-          onApply={applyBulk}
+          onApplied={() => setSelected(new Set())}
           onClose={() => setBulkOpen(false)}
         />
       )}

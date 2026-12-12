@@ -306,6 +306,7 @@ describe("buildBudgetYear", () => {
     );
     const g = r.expense.groups.find((x) => x.category === "Дети")!;
     expect(g.total.cells[8].plan).toBe(20_000);
+    expect(g.total.scheduled).toBe(true);
   });
 
   it("периметр счетов отсекает чужие операции, а перевод наружу становится статьёй", () => {

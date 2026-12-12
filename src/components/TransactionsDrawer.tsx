@@ -21,7 +21,6 @@ import { ScrollTopButton } from "./ScrollTopButton";
 import { ExitGhost } from "./ExitGhost";
 import { useDataStore } from "../store/useDataStore";
 import { useEditsStore } from "../store/useEditsStore";
-import type { TransactionEdit } from "../store/useEditsStore";
 import { useDraftsStore } from "../store/useDraftsStore";
 import { useZenmoneyStore } from "../store/useZenmoneyStore";
 import { Tooltip } from "./Tooltip";
@@ -90,15 +89,6 @@ export function TransactionsDrawer() {
   const narrow = useMediaQuery(NARROW_QUERY);
   const [bulkOpen, setBulkOpen] = useState(false);
   const [mergeOpen, setMergeOpen] = useState(false);
-
-  async function applyBulk(patch: TransactionEdit) {
-    const ids = Array.from(selected);
-    if (ids.length === 0) return;
-    await setEditMany(ids, patch);
-    await refresh();
-    setSelected(new Set());
-    setBulkOpen(false);
-  }
 
   async function deleteBulk() {
     const ids = Array.from(selected);
@@ -590,9 +580,9 @@ export function TransactionsDrawer() {
 
       {bulkOpen && (
         <BulkEditModal
-          count={selected.size}
+          selected={selected}
           allTransactions={allTransactions}
-          onApply={applyBulk}
+          onApplied={() => setSelected(new Set())}
           onClose={() => setBulkOpen(false)}
         />
       )}

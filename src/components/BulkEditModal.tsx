@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { Layers } from "lucide-react";
 import { Combobox } from "./Combobox";
 import { HashtagTextarea } from "./HashtagTextarea";
+import { bulkEditWithUndo } from "../lib/undoable";
 import { pluralOps } from "../lib/plural";
 import { extractHashtags } from "../lib/aggregations";
 import { useCategoryDictionary } from "../hooks/useCategoryDictionary";
@@ -29,19 +30,14 @@ import { useZenTags } from "../hooks/useCategoryNodes";
  * affected by ancestor layout (e.g. `space-y` margins).
  */
 interface Props {
-  count: number;
+  selected: ReadonlySet<string>;
   allTransactions: Transaction[];
-  /** Apply the patch to all selected. `commentAppend`, when set, means the
-   *  comment must be *appended* to each row's existing comment (the caller
-   *  computes it per-transaction) rather than replaced via `patch.comment`. */
-  onApply: (
-    patch: TransactionEdit,
-    commentAppend?: string
-  ) => void | Promise<void>;
+  onApplied: () => void;
   onClose: () => void;
 }
 
-export function BulkEditModal({ count, allTransactions, onApply, onClose }: Props) {
+export function BulkEditModal({ selected, allTransactions, onApplied, onClose }: Props) {
+  const count = selected.size;
   // No enable-checkboxes: a field is "to be changed" iff the user typed
   // something into it. Empty = leave that field untouched.
   const [category, setCategory] = useState("");
@@ -115,9 +111,6 @@ export function BulkEditModal({ count, allTransactions, onApply, onClose }: Prop
     if (/^\d{4}-\d{2}-\d{2}$/.test(date)) {
       patch.date = date;
     }
-    // In «Заменить» the comment rides in the patch. In «Дополнить» it doesn't —
-    // it's handed to the caller as `commentAppend` so each row keeps its own
-    // existing comment and the new text is added on.
     const append = commentMode === "append" ? comment.trim() : "";
     if (comment.trim() && commentMode === "replace") {
       patch.comment = comment.trim();
@@ -125,7 +118,9 @@ export function BulkEditModal({ count, allTransactions, onApply, onClose }: Prop
     if (Object.keys(patch).length === 0 && !append) return;
     setSaving(true);
     try {
-      await onApply(patch, append || undefined);
+      await bulkEditWithUndo([...selected], patch, append);
+      onApplied();
+      onClose();
     } finally {
       setSaving(false);
     }

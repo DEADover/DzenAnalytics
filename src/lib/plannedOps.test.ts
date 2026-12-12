@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { filterPlannedOpsByBudgetTags } from "./budgetTagFilter";
 import { plannedOps, plannedBreakdown, ownPlannedOps, type PlannedOp } from "./plannedOps";
 import {
   backfillEntities,
@@ -58,6 +59,15 @@ function cache(markers: ZenReminderMarker[], extraAccounts: ZenAccount[] = []): 
 }
 
 describe("plannedOps — маппинг планируемых операций", () => {
+  it("сохраняет вторые категории для отбора, пропускает повторы и неизвестные теги", () => {
+    const data = cache([marker({ outcome: 490, tag: ["food", "cafe", "food", "missing", "cafe"] })]);
+    const ops = plannedOps(data, rates);
+    expect(ops[0]).toMatchObject({ category: "Еда", extraCategories: ["Еда / Кафе"] });
+    const tags = new Set(["Еда / Кафе"]);
+    expect(filterPlannedOpsByBudgetTags(ops, { tags, mode: "categories" })).toHaveLength(1);
+    expect(filterPlannedOpsByBudgetTags(ops, { tags, mode: "hashtags" })).toHaveLength(0);
+  });
+
   it("расход: сумма в базовой валюте, счёт и категория с родителем", () => {
     const out = plannedOps(cache([marker({ outcome: 500, tag: ["cafe"] })]), rates);
     expect(out).toHaveLength(1);

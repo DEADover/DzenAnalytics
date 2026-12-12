@@ -132,6 +132,21 @@ function buildCategory(
   return { category: tag.title, subcategory: null, full: tag.title };
 }
 
+/** Основная категория и теги в одном порядке для операций и назначенных платежей. */
+export function resolveZenCategories(tagIds: string[] | null, tagsById: Map<string, ZenTag>) {
+  const cat = buildCategory(tagIds, tagsById);
+  // Вторые и следующие категории (#69). Основная уже в `cat`; повтор основной
+  // и неизвестные теги отбрасываем, порядок — как в Дзен-мани.
+  const extraCategories: string[] = [];
+  for (const tagId of (tagIds ?? []).slice(1)) {
+    const extra = buildCategory([tagId], tagsById);
+    if (extra.category === NO_CATEGORY) continue;
+    if (extra.full === cat.full || extraCategories.includes(extra.full)) continue;
+    extraCategories.push(extra.full);
+  }
+  return { cat, extraCategories };
+}
+
 export function mapZenmoneyDiff(diff: ZenDiffResponse, options?: { drafts?: boolean }): MappedDiff {
   // Defensive defaults — the API can omit whole sections (e.g. on a
   // brand-new account with no transactions yet, `transaction` simply
@@ -263,16 +278,7 @@ export function mapZenmoneyDiff(diff: ZenDiffResponse, options?: { drafts?: bool
         ? opRawAmount
         : null;
 
-    const cat = buildCategory(zt.tag, tagsById);
-    // Вторые и следующие категории (#69). Основная уже в `cat`; повтор основной
-    // и неизвестные теги отбрасываем, порядок — как в Дзен-мани.
-    const extraCategories: string[] = [];
-    for (const tagId of (zt.tag ?? []).slice(1)) {
-      const extra = buildCategory([tagId], tagsById);
-      if (extra.category === NO_CATEGORY) continue;
-      if (extra.full === cat.full || extraCategories.includes(extra.full)) continue;
-      extraCategories.push(extra.full);
-    }
+    const { cat, extraCategories } = resolveZenCategories(zt.tag, tagsById);
     // Display-only overrides. The transaction's tag/category from Zenmoney is
     // preserved in `*Original` fields below (for category rules to match
     // against), but the visible `category` / `categoryFull` are forced to our

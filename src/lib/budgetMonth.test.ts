@@ -12,6 +12,7 @@ import {
 import type { BudgetLine } from "./budgets";
 import { ALL_ACCOUNTS, type BudgetScope } from "./budgetScope";
 import { categoryPathKey } from "./budgetYear";
+import { pruneMonthRowsWithoutFact } from "./budgetTagFilter";
 import { buildZenPlanRules, zenPlanSettings, type PlanAccount } from "./zenPlanRules";
 import { zenPlanKey } from "./zenBudgets";
 import { NO_CATEGORY } from "./zenmoneyMap";
@@ -153,6 +154,7 @@ describe("budgetPlanRows — статьи с планом", () => {
       ["Еда", 1000, false],
       ["Связь", 600, true],
     ]);
+    expect(names(pruneMonthRowsWithoutFact(rows))).toEqual(["Еда", "Связь"]);
   });
 
   it("призрак переименования: имени нет в справочнике и трат нет — строку прячем", () => {

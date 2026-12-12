@@ -237,10 +237,9 @@ export function buildBudgetYear(
     const i = slot.get(p.ym);
     if (i === undefined) continue;
     const r = rowFor(p.kind, p.category, p.subcategory);
-    if (r.cells[i].plan === 0) {
-      r.cells[i].plan = p.amount;
-      r.scheduled = true;
-    }
+    // Назначение удерживает строку при отборе по тегу и при наличии своего плана.
+    r.scheduled = true;
+    if (r.cells[i].plan === 0) r.cells[i].plan = p.amount;
   }
 
   // Факт — из операций.

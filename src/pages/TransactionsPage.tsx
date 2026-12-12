@@ -24,7 +24,7 @@ import {
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useDataStore } from "../store/useDataStore";
-import { useEditsStore, type TransactionEdit } from "../store/useEditsStore";
+import { useEditsStore } from "../store/useEditsStore";
 import { useDraftsStore } from "../store/useDraftsStore";
 import { useDeletedStore } from "../store/useDeletedStore";
 import { useSearchParams } from "react-router-dom";
@@ -57,7 +57,7 @@ import { useDisplayStore } from "../store/useDisplayStore";
 import { useSplitTransaction } from "../hooks/useSplitTransaction";
 import { useColumnResize, type ResizeColumn } from "../hooks/useColumnResize";
 import { BulkEditModal } from "../components/BulkEditModal";
-import { deleteWithUndo } from "../lib/undoable";
+import { bulkEditWithUndo, deleteWithUndo } from "../lib/undoable";
 import { kindTotals, transferTotals, zenPeriodTotals } from "../lib/aggregations";
 import { useOffBalanceExcluded } from "../hooks/useInBalanceTransactions";
 import { useAccountDirectory } from "../hooks/useAccountDirectory";
@@ -228,8 +228,6 @@ export function TransactionsPage() {
   const editsLoaded = useEditsStore((s) => s.loaded);
   const hydrateEdits = useEditsStore((s) => s.hydrate);
   const setEdit = useEditsStore((s) => s.setEdit);
-  const setEditMany = useEditsStore((s) => s.setEditMany);
-  const setEditEach = useEditsStore((s) => s.setEditEach);
   const refresh = useDataStore((s) => s.refresh);
   useEffect(() => {
     if (!editsLoaded) hydrateEdits();
@@ -318,28 +316,6 @@ export function TransactionsPage() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [selected.size, anythingOnTop]);
-
-  async function applyBulk(patch: TransactionEdit, commentAppend?: string) {
-    const ids = Array.from(selected);
-    if (ids.length === 0) return;
-    if (commentAppend) {
-      // «Дополнить»: append to each row's *current* comment individually, in a
-      // single atomic store write (build all patches, then one setEditEach).
-      const byId = new Map(transactions.map((t) => [t.id, t]));
-      const patches: Record<string, TransactionEdit> = {};
-      for (const id of ids) {
-        const cur = (byId.get(id)?.comment || "").trim();
-        const merged = cur ? `${cur} ${commentAppend}` : commentAppend;
-        patches[id] = { ...patch, comment: merged };
-      }
-      await setEditEach(patches);
-    } else {
-      await setEditMany(ids, patch);
-    }
-    await refresh();
-    setSelected(new Set());
-    setBulkOpen(false);
-  }
 
   async function deleteBulk() {
     const ids = Array.from(selected);
@@ -506,9 +482,7 @@ export function TransactionsPage() {
    *  обычные изменения операции, и уезжает в облако как `viewed: true`. */
   async function markSeenBulk() {
     const ids = searched.filter((t) => selected.has(t.id) && t.unseen).map((t) => t.id);
-    if (ids.length === 0) return;
-    await setEditMany(ids, { unseen: false });
-    await refresh();
+    await bulkEditWithUndo(ids, { unseen: false });
   }
 
   // Sums (in base currency) of the currently-selected rows, split by kind — so
@@ -1082,9 +1056,9 @@ export function TransactionsPage() {
 
       {bulkOpen && (
         <BulkEditModal
-          count={selected.size}
+          selected={selected}
           allTransactions={transactions}
-          onApply={applyBulk}
+          onApplied={() => setSelected(new Set())}
           onClose={() => setBulkOpen(false)}
         />
       )}

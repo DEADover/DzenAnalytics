@@ -9,7 +9,7 @@
  * не попадает ни удаление, ни его возврат.
  */
 import { useDataStore } from "../store/useDataStore";
-import { EDIT_STORE_KEYS, useEditsStore } from "../store/useEditsStore";
+import { EDIT_STORE_KEYS, useEditsStore, type TransactionEdit } from "../store/useEditsStore";
 import { useDeletedStore } from "../store/useDeletedStore";
 import { useDraftsStore } from "../store/useDraftsStore";
 import { pruneSpentSnapshots } from "../store/useDeletedPayloadsStore";
@@ -77,6 +77,34 @@ export function editUndo(ids: readonly string[]): () => Promise<void> {
     await useEditsStore.getState().restore(snap);
     await useDataStore.getState().refresh();
   };
+}
+
+/** Одна запись и одна отмена на весь набор, включая индивидуальные комментарии. */
+export async function bulkEditWithUndo(
+  ids: string[],
+  patch: TransactionEdit,
+  commentAppend?: string
+): Promise<void> {
+  const n = ids.length;
+  if (!n) return;
+  const undo = editUndo(ids);
+  const edits = useEditsStore.getState();
+  if (commentAppend) {
+    const comments = new Map(useDataStore.getState().transactions.map((t) => [t.id, t.comment]));
+    const patches: Record<string, TransactionEdit> = {};
+    for (const id of ids) {
+      const current = comments.get(id)?.trim();
+      patches[id] = { ...patch, comment: current ? `${current} ${commentAppend}` : commentAppend };
+    }
+    await edits.setEditEach(patches);
+  } else {
+    await edits.setEditMany(ids, patch);
+  }
+
+  // Плашка удерживает автоотправку уже во время пересчёта списка.
+  const text = n === 1 ? "Операция сохранена" : `${pluralRu(n, ["Изменена", "Изменены", "Изменено"])} ${n} ${pluralOps(n)}`;
+  toast(text, { undo });
+  await useDataStore.getState().refresh();
 }
 
 /**

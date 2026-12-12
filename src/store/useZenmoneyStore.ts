@@ -1963,6 +1963,10 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       const independent = new Set([...editedIds, ...recreatedIds.keys(), ...draftTxs.map((tx) => tx.id)]);
       for (const tx of [...cpMerge.transactions, ...tagDel.transactions, ...linkTxs]) independent.delete(tx.id);
       for (const link of planPush.links) independent.delete(link.txId);
+      // Уже существующая связь с планом не делает правку комментария
+      // зависимой. Новые привязки исключены выше, изменения самих планов
+      // отсеивает canCheckEdits. Для 400/422 без сверки оставляем прежнее правило.
+      const checkable = new Set(independent);
       for (const tx of payload.transaction ?? []) if (tx.reminderMarker) independent.delete(tx.id);
       const reject = (id: string, reason: string, rejected: boolean) => {
         skipped.push({ id, reason, code: "transaction" });
@@ -1973,7 +1977,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       const conflictReason = "После HTTP 500 не удалось подтвердить правку. Сверьте операцию с Дзен-мани.";
       for (let index = 0; index < batches.length; index++) {
         const { payload: batch, planChangeIds, retryBase } = batches[index];
-        const checkBatch = canCheckEdits(batches[index], editedIds, independent);
+        const checkBatch = canCheckEdits(batches[index], editedIds, checkable);
         let sentRows = batch.transaction ?? [];
         if (retryBase) {
           // Пока отправляли соседние строки, могли прийти изменения с телефона

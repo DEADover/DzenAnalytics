@@ -122,7 +122,7 @@ import {
 import {
   budgetTagFilterActive,
   budgetTagOptions,
-  filterTransactionsByBudgetTags,
+  filterPlannedOpsByBudgetTags,
   pruneYearReportWithoutFact,
   pruneMonthRowsWithoutFact,
 } from "../lib/budgetTagFilter";
@@ -170,7 +170,7 @@ export function BudgetsPage() {
   // Периметр, правила «Планов», прогнозы и назначенные операции Дзен-мани,
   // живой справочник — общие с «Отчётом за период»: бюджет месяца у обоих
   // считается одной функцией (`lib/budgetMonth`).
-  const { sources, scope, zenRules, zenPlanned, plannedAsPlan, livePaths } = useBudgetSources();
+  const { sources, sourcesForTags, scope, zenRules, zenPlanned, zenPlannedAll, livePaths } = useBudgetSources();
 
   // График движения денег считает сам по операциям — ему отдаём только то, что
   // внутри периметра.
@@ -183,25 +183,27 @@ export function BudgetsPage() {
   const tagField = tagMode === "hashtags" ? "hashtags" : "categoryTags";
   const savedTags = settings[tagField];
   const opTags = useMemo(() => new Set(savedTags), [savedTags]);
-  const tagFilterOn = opTags.size > 0;
+  const tagFilter = useMemo(
+    () => ({ tags: opTags, mode: tagMode, includePrimaryHashCategories }),
+    [opTags, tagMode, includePrimaryHashCategories]
+  );
   const opTagOptions = useMemo(() => {
-    const options = budgetTagOptions(scopedTx, tagMode, includePrimaryHashCategories);
+    // Можно выбрать и тег, по которому пока есть только назначенные операции.
+    const planned = insidePerimeter(zenPlannedAll.map(plannedAsTransaction), scope);
+    const options = budgetTagOptions([...scopedTx, ...planned], tagMode, includePrimaryHashCategories);
     // Даже после смены счетов выбранный тег должен оставаться доступен для снятия.
     return [...new Set([...options, ...opTags])];
-  }, [scopedTx, tagMode, includePrimaryHashCategories, opTags]);
-  const analysisTx = useMemo(
-    () => filterTransactionsByBudgetTags(transactions, {
-      tags: opTags, mode: tagMode, includePrimaryHashCategories,
-    }),
-    [transactions, opTags, tagMode, includePrimaryHashCategories]
-  );
+  }, [scopedTx, zenPlannedAll, scope, tagMode, includePrimaryHashCategories, opTags]);
+  const analysisSources = useMemo(() => sourcesForTags(tagFilter), [sourcesForTags, tagFilter]);
+  const { transactions: analysisTx, filtered: tagFilterOn } = analysisSources;
   const analysisScopedTx = useMemo(
     () => tagFilterOn ? insidePerimeter(analysisTx, scope) : scopedTx,
     [tagFilterOn, analysisTx, scope, scopedTx]
   );
-  const analysisSources = useMemo(
-    () => tagFilterOn ? { ...sources, transactions: analysisTx } : sources,
-    [sources, tagFilterOn, analysisTx]
+  // Для графика и детализации нужны только ещё не исполненные операции.
+  const pendingOps = useMemo(
+    () => filterPlannedOpsByBudgetTags(zenPlanned, tagFilter),
+    [zenPlanned, tagFilter]
   );
 
   const cur = currentPeriod(monthStartDay);
@@ -249,7 +251,7 @@ export function BudgetsPage() {
     // счёт не должен подрисовывать ступеньку на графике. Пустой периметр —
     // все счета, как и везде в разделе.
     const inScope = (account: string) => inPerimeter(scope, account);
-    for (const p of zenPlanned) {
+    for (const p of pendingOps) {
       if (p.forecast) continue;
       const day = p.date.slice(0, 10);
       if (day < range.from || day > range.to) continue;
@@ -268,7 +270,7 @@ export function BudgetsPage() {
       else if (p.kind === "expense") expense[d] += p.amountBase;
     }
     return { income, expense };
-  }, [zenPlanned, range, scope]);
+  }, [pendingOps, range, scope]);
 
 
   /**
@@ -282,7 +284,7 @@ export function BudgetsPage() {
   const aheadByTag = useMemo(() => {
     const today = localToday();
     const m = new Map<string, { sum: number; ops: PlannedOp[] }>();
-    for (const p of plannedPlans(zenPlanned, scope, today, monthStartDay, !!zenRules?.forecasts)) {
+    for (const p of plannedPlans(pendingOps, scope, today, monthStartDay, !!zenRules?.forecasts)) {
       if (p.ym !== ym || p.ahead <= 0) continue;
       // Ключ тот же, что у `budgetKey` ниже; собираем его здесь, чтобы не
       // тянуть объявление функции выше по файлу.
@@ -292,7 +294,7 @@ export function BudgetsPage() {
       });
     }
     return m;
-  }, [zenPlanned, scope, ym, monthStartDay, zenRules]);
+  }, [pendingOps, scope, ym, monthStartDay, zenRules]);
 
   // ── Inline add: a draft row inside the «Расходы»/«Доходы» section ──
   const [draftKind, setDraftKind] = useState<BudgetKind | null>(null);
@@ -454,18 +456,18 @@ export function BudgetsPage() {
   // нет, и без единой траты за год не висели в отчёте (#77). В режиме CSV
   // справочника нет, хук вернёт null, и ничего не отсеивается.
   const buildYearReportFrom = useCallback(
-    (targetYear: number, txs: Transaction[], filtered: boolean, previous = false) => {
+    (targetYear: number, data: typeof analysisSources, previous = false) => {
       const report = buildBudgetYear(
-        lines, txs, targetYear, scope, rowOrder,
-        previous ? [] : plannedAsPlan, livePaths ?? undefined, monthStartDay
+        lines, data.transactions, targetYear, scope, rowOrder,
+        previous ? [] : data.plannedAsPlan, livePaths ?? undefined, monthStartDay
       );
-      return filtered ? pruneYearReportWithoutFact(report) : report;
+      return data.filtered ? pruneYearReportWithoutFact(report) : report;
     },
-    [lines, scope, rowOrder, plannedAsPlan, livePaths, monthStartDay]
+    [lines, scope, rowOrder, livePaths, monthStartDay]
   );
   const buildYearReport = useCallback(
-    (targetYear: number) => buildYearReportFrom(targetYear, analysisTx, tagFilterOn),
-    [buildYearReportFrom, analysisTx, tagFilterOn]
+    (targetYear: number) => buildYearReportFrom(targetYear, analysisSources),
+    [buildYearReportFrom, analysisSources]
   );
   const yearReport = useMemo(() => buildYearReport(year), [buildYearReport, year]);
   /** Сдвиг года сохраняет месяц: вернувшись в месячный вид, попадаешь в тот же. */
@@ -473,8 +475,8 @@ export function BudgetsPage() {
 
   // ── Выгрузка годового отчёта в Excel ──
   const prevYearReport = useMemo(
-    () => buildYearReportFrom(year - 1, analysisTx, tagFilterOn, true),
-    [buildYearReportFrom, year, analysisTx, tagFilterOn]
+    () => buildYearReportFrom(year - 1, analysisSources, true),
+    [buildYearReportFrom, year, analysisSources]
   );
   /**
    * Месяц, по которому считаются показатели «за месяц» и отрезок «с начала
@@ -512,10 +514,13 @@ export function BudgetsPage() {
   );
   // Выгрузка полного отчёта меняет только скрытую печатную копию.
   const [fullPrint, setFullPrint] = useState(false);
-  const fullReports = useCallback(() => ({
-    current: buildYearReportFrom(year, transactions, false),
-    previous: buildYearReportFrom(year - 1, transactions, false, true),
-  }), [buildYearReportFrom, year, transactions]);
+  const fullReports = useCallback(() => {
+    const full = sourcesForTags();
+    return {
+      current: buildYearReportFrom(year, full),
+      previous: buildYearReportFrom(year - 1, full, true),
+    };
+  }, [buildYearReportFrom, year, sourcesForTags]);
   const printDashboard = useMemo(() => {
     if (!fullPrint) return dashboard;
     const { current, previous } = fullReports();
@@ -548,18 +553,17 @@ export function BudgetsPage() {
   const yearForm = useMemo(() => {
     if (!yearFormOpen) return null;
     const { year: formYear, tags, hideZeros } = yearFormOpts;
-    const filtered = budgetTagFilterActive(tags);
-    const txs = filterTransactionsByBudgetTags(transactions, {
+    const formSources = sourcesForTags({
       tags, mode: tagMode, includePrimaryHashCategories,
     });
-    const current = buildYearReportFrom(formYear, txs, filtered);
-    const previous = buildYearReportFrom(formYear - 1, txs, filtered, true);
+    const current = buildYearReportFrom(formYear, formSources);
+    const previous = buildYearReportFrom(formYear - 1, formSources, true);
     return buildBudgetYearForm(
       buildBudgetDashboard(current, previous, YEAR_FORM_MONTH),
       { tags, hideZeros }
     );
   }, [
-    yearFormOpen, yearFormOpts, transactions, tagMode, includePrimaryHashCategories,
+    yearFormOpen, yearFormOpts, sourcesForTags, tagMode, includePrimaryHashCategories,
     buildYearReportFrom,
   ]);
 
@@ -710,19 +714,19 @@ export function BudgetsPage() {
    * приложении. Итог «план − факт» тут не годится: перерасход одной статьи
    * гасил в нём остаток всех остальных, и пунктир лежал плоско.
    */
-  const monthLeft = useMemo(() => {
+  const remainingFor = useCallback((monthRows: Row[], ops: PlannedOp[]) => {
     const pending = new Map<string, number>();
     // Назначенные переводы через границу баланса («Платежи на …» у строк
     // «Кредиты и кредитки», «Накопления») — у них плана нет, остаток строки
     // = то, что ещё впереди. Сверено: «Ещё в планах» 86 935 = 19 721 + 67 214.
     const groupAhead = { income: 0, expense: 0 };
-    for (const p of plannedPlans(zenPlanned, scope, undefined, monthStartDay, !!zenRules?.forecasts)) {
+    for (const p of plannedPlans(ops, scope, undefined, monthStartDay, !!zenRules?.forecasts)) {
       if (p.ym !== ym) continue;
       if (p.planGroup) groupAhead[p.kind] += p.ahead;
       else pending.set([p.kind, p.category, p.subcategory ?? ""].join("\u0000"), p.amount);
     }
     const left = monthResidues(
-      allMonthRows.map((r) => ({
+      monthRows.map((r) => ({
         kind: r.line.kind,
         category: r.line.category,
         subcategory: r.line.subcategory ?? null,
@@ -734,7 +738,8 @@ export function BudgetsPage() {
       }))
     );
     return { income: left.income + groupAhead.income, expense: left.expense + groupAhead.expense };
-  }, [allMonthRows, zenPlanned, scope, monthStartDay, zenRules, ym]);
+  }, [scope, monthStartDay, zenRules, ym]);
+  const monthLeft = useMemo(() => remainingFor(rows, pendingOps), [remainingFor, rows, pendingOps]);
 
   /**
    * «Свободно / Не хватает до конца месяца» — как в «Планах» Дзен-мани:
@@ -748,11 +753,16 @@ export function BudgetsPage() {
     localToday(),
     settings.includeOffBalance
   );
+  // Остаток на счетах нельзя прогнозировать по части будущих платежей.
+  const balanceLeft = useMemo(
+    () => tagFilterOn && isCurrent && balanceSpan ? remainingFor(allMonthRows, zenPlanned) : monthLeft,
+    [tagFilterOn, isCurrent, balanceSpan, remainingFor, allMonthRows, zenPlanned, monthLeft]
+  );
   const monthLeftover =
     isCurrent && balanceSpan
       ? (zenRules?.openingBalance ? balanceSpan.now : balanceSpan.now - balanceSpan.start) +
-        monthLeft.income -
-        monthLeft.expense
+        balanceLeft.income -
+        balanceLeft.expense
       : null;
 
   /**
@@ -1759,7 +1769,8 @@ function Section({
     // Статья с НАЗНАЧЕННОЙ операцией под спойлер не уходит: операции ещё не
     // было по определению, но дата и сумма известны — это «ожидается», а не
     // «пусто», и прятать её значит прятать ровно то, ради чего строка есть.
-    const scheduled = !!g.parent?.scheduled || g.subs.some((r) => r.scheduled);
+    const scheduled = g.parent?.scheduled || g.parent?.includesScheduled ||
+      g.subs.some((r) => r.scheduled || r.includesScheduled);
     if (rollupFact === 0 && !scheduled) emptyCats.push(cat);
     else if (isOutOfPlan(g)) {
       outOfPlan.push(cat);

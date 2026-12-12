@@ -45,8 +45,20 @@ for (const append of [false, true]) {
   });
 }
 
-for (const mode of ["одна ошибка", "нет сверки", "серия ошибок"] as const) {
+for (const mode of ["повторы категорий", "связи с планами", "одна ошибка", "нет сверки", "серия ошибок"] as const) {
   test(`массовая правка после HTTP 500 — ${mode}`, async ({ page, zen }) => {
+    const duplicates = mode === "повторы категорий";
+    const linked = mode === "связи с планами" || duplicates;
+    if (linked) {
+      zen.patchFull = (diff) => ({
+        ...diff,
+        transaction: diff.transaction.slice(-3).map((row, i) => ({
+          ...row,
+          reminderMarker: i === 0 ? null : diff.reminderMarker![i - 1].id,
+          tag: i === 0 ? ["tag-cafe"] : ["tag-food", duplicates ? "tag-food" : "tag-home"],
+        })),
+      });
+    }
     await connectZen(page, "/transactions");
     await setPushMode(page, "manual");
     const attempts: string[][] = [];
@@ -55,7 +67,8 @@ for (const mode of ["одна ошибка", "нет сверки", "серия 
       const ids = body?.transaction?.map((row) => row.id);
       if (ids?.length) {
         attempts.push(ids);
-        if (mode === "одна ошибка" && ids.length === 1 && ids[0] !== attempts[0][1]) return route.fallback();
+        if (duplicates && body?.transaction?.every((row) => row.tag?.length === 1)) return route.fallback();
+        if (ids.length === 1 && (linked || (mode === "одна ошибка" && ids[0] !== attempts[0][1]))) return route.fallback();
       } else if (mode !== "нет сверки" || !attempts.length || body?.serverTimestamp !== 0) {
         return route.fallback();
       }
@@ -77,8 +90,18 @@ for (const mode of ["одна ошибка", "нет сверки", "серия 
       return { failed, ids, pending: Object.keys(useEditsStore.getState().edits), issues: useZenmoneyStore.getState().pendingIssues };
     });
     const [a, b, c] = result.ids;
-    expect(result.failed).toBe(true);
     expect(attempts[0]).toEqual(result.ids);
+    if (linked) {
+      expect(attempts).toEqual(duplicates ? [[a, b, c]] : [[a, b, c], [a], [b], [c]]);
+      expect(result.failed).toBe(false);
+      expect(result.pending).toEqual([]);
+      const sent = zen.pushes.flatMap((p) => p.transaction ?? []);
+      expect(sent.filter((row) => row.reminderMarker)).toHaveLength(2);
+      expect(sent.filter((row) => row.tag?.length === 2)).toHaveLength(duplicates ? 0 : 2);
+      expect(sent.every((row) => row.comment === "Отмечено")).toBe(true);
+      return;
+    }
+    expect(result.failed).toBe(true);
     if (mode === "одна ошибка") {
       expect(result.pending).toEqual([b]);
       expect(result.issues[b].reason).toContain("HTTP 500");

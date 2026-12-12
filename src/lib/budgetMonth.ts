@@ -48,6 +48,8 @@ export interface BudgetMonthRow {
   locked?: boolean;
   /** План взят из назначенной операции Дзен-мани, своего плана у статьи нет. */
   scheduled?: boolean;
+  /** У статьи есть свой план, а назначенный платёж уже входит в него. */
+  includesScheduled?: boolean;
   /**
    * Плана у статьи нет вовсе — строка собрана из одних фактов (issue #82):
    * итог месяца обязан сходиться с лентой операций за тот же месяц. План ноль,
@@ -138,13 +140,17 @@ export function budgetPlanRows(src: BudgetMonthSources, ym: string, scope: Budge
   const shown = inWindow.filter((r) => r.planned !== 0);
   // Статьи без своего плана, но с НАЗНАЧЕННОЙ на месяц операцией: сумма и
   // дата известны. Где план есть, Дзен-мани уже прибавил назначенные к нему.
-  const withPlan = new Set(shown.map((r) => budgetKey(r.line.kind, r.line.category, r.line.subcategory ?? null)));
+  const withPlan = new Map(shown.map((r) => [budgetKey(r.line.kind, r.line.category, r.line.subcategory ?? null), r]));
   // Факт у всех строк считается вторым проходом ниже.
   const scheduled: BudgetMonthRow[] = [];
   for (const p of src.plannedAsPlan) {
     if (p.ym !== ym) continue;
     const key = budgetKey(p.kind, p.category, p.subcategory);
-    if (withPlan.has(key)) continue;
+    const own = withPlan.get(key);
+    if (own) {
+      own.includesScheduled = true;
+      continue;
+    }
     scheduled.push({
       line: emptyLine(`scheduled:${key}`, p.kind, p.category, p.subcategory, ym),
       planned: p.amount,

@@ -12,6 +12,78 @@ test.beforeEach(async ({ page }) => {
 
 const toastEl = (page: Page) => page.locator("[data-toast]");
 
+async function applyBulkComment(page: Page, mode: "Заменить" | "Дополнить", text: string) {
+  const bar = page.getByRole("region", { name: "Массовые действия" });
+  await bar.getByRole("button", { name: "Изменить", exact: true }).click();
+  const modal = page.getByRole("dialog").filter({ hasText: "Массовое изменение" });
+  await modal.getByText(mode, { exact: true }).click();
+  await modal.locator("textarea").fill(text);
+  await modal.getByRole("button", { name: /Применить к выбранным/ }).click();
+  await page.mouse.move(10, 10);
+  await expect(modal).toHaveCount(0);
+}
+
+test("массовая замена: отмена во время отсчёта возвращает все комментарии до автоотправки", async ({ page, zen }) => {
+  await connectZen(page, "/transactions");
+  await setPushMode(page, "auto");
+  const rows = page.locator("main .op-row");
+  const before = await Promise.all([0, 1, 2].map((i) => rows.nth(i).innerText()));
+  for (const i of [0, 1, 2]) await rows.nth(i).getByLabel("Выбрать операцию").check();
+  await applyBulkComment(page, "Заменить", "Общая правка");
+  const toast = toastEl(page);
+  await expect(toast).toContainText("Изменены 3 операции");
+  await expect(rows.filter({ hasText: "Общая правка" })).toHaveCount(3);
+  const timer = toast.getByRole("timer");
+  expect(await timer.getAttribute("data-countdown")).toBe("5");
+  if (process.env.E2E_SHOTS) {
+    await page.waitForTimeout(300);
+    await page.screenshot({
+      path: process.env.E2E_SHOTS + "/bulk-undo.png",
+      clip: { x: 440, y: 780, width: 560, height: 120 },
+    });
+  }
+  await expect(timer).toHaveAttribute("data-countdown", /[12]/);
+  expect(zen.pushStarts).toBe(0);
+  await toast.getByRole("button", { name: "Отменить" }).click();
+  await expect(toast).toContainText("Отменено");
+  for (const [i, text] of before.entries()) await expect(rows.nth(i)).toHaveText(text, { useInnerText: true });
+  await expect(page.getByTitle(/^Просмотреть изменения перед отправкой/)).toHaveCount(0);
+  await page.waitForTimeout(2500);
+  expect(zen.pushStarts).toBe(0);
+});
+
+test("массовое дополнение из поиска: ⌘Z сохраняет предыдущие неотправленные правки", async ({ page }) => {
+  await connectZen(page, "/search");
+  await setPushMode(page, "manual");
+  await page.getByPlaceholder("Слова через пробел").fill("Пятёрочка");
+  const boxes = page.getByLabel("Выбрать строку", { exact: true });
+  await boxes.first().check();
+  await applyBulkComment(page, "Заменить", "Локальный текст");
+  const previous = page.getByRole("cell", { name: "Локальный текст", exact: true });
+  await expect(previous).toBeVisible();
+  for (const i of [0, 1]) await boxes.nth(i).check();
+  await applyBulkComment(page, "Дополнить", "ещё");
+  await expect(page.getByRole("cell", { name: "Локальный текст ещё" })).toBeVisible();
+  const pending = page.getByTitle(/^Просмотреть изменения перед отправкой/);
+  await expect(pending).toHaveText("2");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(toastEl(page)).toContainText("Отменено");
+  await expect(previous).toBeVisible();
+  await expect(pending).toHaveText("1");
+});
+
+test("«Просмотрено» можно отменить для всех выбранных новых операций", async ({ page }) => {
+  await connectZen(page, "/transactions");
+  const boxes = page.getByRole("checkbox", { name: "Выбрать операцию" });
+  for (const i of [0, 1, 2]) await boxes.nth(i).check();
+  const seen = page.getByRole("button", { name: /Просмотрено/ });
+  await seen.click();
+  await expect(seen).toHaveCount(0);
+  await expect(toastEl(page)).toContainText("Изменены 2 операции");
+  await toastEl(page).getByRole("button", { name: "Отменить" }).click();
+  await expect(seen).toContainText("(2)");
+});
+
 test("удаление: без окна-вопроса, с плашкой; «Отменить» возвращает операцию", async ({ page }) => {
   await connectZen(page, "/transactions");
   const firstText = () => page.locator(".op-row").first().innerText();
@@ -64,6 +136,7 @@ test("правка: ⌘Enter сохраняет, «Отменить» возвр
 
   await expect(dialog).toHaveCount(0);
   await expect(toastEl(page)).toContainText("Операция сохранена");
+  expect(await toastEl(page).getByRole("timer").getAttribute("data-countdown")).toBe("5");
   await expect(row).toContainText("Проверка отмены");
 
   // ⌘Z вне полей — то же «Отменить».
@@ -198,7 +271,7 @@ test("плашка: по центру снизу, над панелью выде
     await page.screenshot({ path: process.env.E2E_SHOTS + "/toast-over-bar.png", clip: { x: 360, y: 680, width: 720, height: 220 } });
 
   const secs = () => t.locator("[data-countdown]").getAttribute("data-countdown").then(Number);
-  expect(await secs()).toBe(6);
+  expect(await secs()).toBe(5);
   await expect.poll(secs, { timeout: 3000 }).toBeLessThanOrEqual(4);
   // Мышь на плашке — отсчёт стоит.
   await t.hover();

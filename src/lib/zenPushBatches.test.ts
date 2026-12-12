@@ -41,6 +41,14 @@ describe("сверка массовой правки после HTTP 500", () =>
     expect(reconcileEdits(rows, before, rows)).toEqual({ confirmed: rows, retry: [], conflicts: [] });
   });
 
+  it("при сверке не считает дубли ID разными тегами, но учитывает порядок категорий", () => {
+    const sent = { ...rows[0], tag: ["food", "cafe"] };
+    const duplicate = { ...sent, tag: ["food", "food", "cafe"] };
+    const reversed = { ...sent, tag: ["cafe", "food"] };
+    expect(reconcileEdits([sent], before, [duplicate]).confirmed).toEqual([duplicate]);
+    expect(reconcileEdits([sent], before, [reversed]).conflicts).toEqual([sent.id]);
+  });
+
   it("не разделяет создание, удаление, справочники и связанные изменения", () => {
     const group = { payload: { transaction: rows }, planChangeIds: [] };
     const subset = new Set(rows.slice(1).map((row) => row.id));
