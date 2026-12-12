@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ACCOUNTS, fullDiff, MARKERS, NOW, TAGS } from "../../e2e/fixtures/zenAccount";
 import type { PushPayload } from "./zenmoney";
-import { splitZenPush, isolateTransaction, oversizedTransaction } from "./zenPushBatches";
+import { canCheckEdits, reconcileEdits, splitZenPush, isolateTransaction, oversizedTransaction } from "./zenPushBatches";
 
 const serverTimestamp = Math.floor(NOW.getTime() / 1000);
 const tx = fullDiff(serverTimestamp).transaction[0];
@@ -19,6 +19,42 @@ function bytes(payload: PushPayload) {
     ...payload,
   })).byteLength;
 }
+
+describe("сверка массовой правки после HTTP 500", () => {
+  const before = fullDiff(serverTimestamp).transaction.slice(0, 5);
+  const rows = before.map((row) => ({ ...row, comment: "Новый текст", changed: serverTimestamp }));
+  const ids = new Set(rows.map((row) => row.id));
+
+  it("досылает только неизменённые, не трогает чужие изменения, удалённые и пропавшие", () => {
+    const accepted = { ...rows[0], changed: serverTimestamp + 1 };
+    const cloud = [
+      { ...before[3], deleted: true }, { ...before[2], outcome: 123 },
+      before[1], accepted,
+    ];
+    const result = reconcileEdits(rows, before, cloud);
+    expect(result.confirmed).toEqual([accepted]);
+    expect(result.retry).toEqual([{ payload: { transaction: [rows[1]] }, planChangeIds: [], retryBase: before[1] }]);
+    expect(result.conflicts).toEqual(rows.slice(2).map((t) => t.id));
+  });
+
+  it("при полном успехе не отправляет ничего повторно", () => {
+    expect(reconcileEdits(rows, before, rows)).toEqual({ confirmed: rows, retry: [], conflicts: [] });
+  });
+
+  it("не разделяет создание, удаление, справочники и связанные изменения", () => {
+    const group = { payload: { transaction: rows }, planChangeIds: [] };
+    const subset = new Set(rows.slice(1).map((row) => row.id));
+    expect(canCheckEdits(group, ids, ids)).toBe(true);
+    expect(canCheckEdits(group, subset, ids)).toBe(false);
+    expect(canCheckEdits(group, ids, subset)).toBe(false);
+    expect(canCheckEdits({ ...group, planChangeIds: ["plan"] }, ids, ids)).toBe(false);
+    expect(canCheckEdits({ ...group, payload: { transaction: [rows[0]] } }, ids, ids)).toBe(false);
+    expect(canCheckEdits({ ...group, payload: { transaction: rows, tag: TAGS } }, ids, ids)).toBe(false);
+    expect(canCheckEdits({ ...group, payload: { transaction: rows, deletion: [
+      { id: tx.id, object: "transaction", stamp: serverTimestamp, user: tx.user },
+    ] } }, ids, ids)).toBe(false);
+  });
+});
 
 describe("splitZenPush", () => {
   it("считает размер всего запроса в UTF-8", () => {

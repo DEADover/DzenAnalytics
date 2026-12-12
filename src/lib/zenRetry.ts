@@ -45,6 +45,7 @@ export async function retryTransient<T>(
     delays?: readonly number[];
     sleep?: (ms: number) => Promise<void>;
     onRetry?: (attempt: number, error: unknown) => void;
+    shouldRetry?: (error: unknown) => boolean;
   } = {}
 ): Promise<T> {
   const delays = opts.delays ?? RETRY_DELAYS_MS;
@@ -54,7 +55,7 @@ export async function retryTransient<T>(
       return await fn();
     } catch (e) {
       const wait = attempt < delays.length ? retryDelayFor(e, delays[attempt]) : null;
-      if (wait === null) throw e;
+      if (wait === null || opts.shouldRetry?.(e) === false) throw e;
       opts.onRetry?.(attempt + 1, e);
       await sleep(wait);
     }

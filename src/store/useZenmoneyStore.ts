@@ -28,7 +28,9 @@ import {
   type SyncStage,
 } from "../lib/syncDiagnostics";
 import type { PushPayload, ZenDeletion, ZenDiffResponse, ZenTermUnit, ZenTransaction } from "../lib/zenmoney";
-import { isolateTransaction, splitZenPush, oversizedTransaction } from "../lib/zenPushBatches";
+import {
+  canCheckEdits, isolateTransaction, splitZenPush, oversizedTransaction, reconcileEdits, sameTransaction,
+} from "../lib/zenPushBatches";
 import { mapZenmoneyDiff } from "../lib/zenmoneyMap";
 import {
   loadZenCache,
@@ -1967,15 +1969,31 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         issues[id] = { reason, version: version(id), rejected };
       };
 
+      let failedSingles = 0;
+      const conflictReason = "После HTTP 500 не удалось подтвердить правку. Сверьте операцию с Дзен-мани.";
       for (let index = 0; index < batches.length; index++) {
-        const { payload: batch, planChangeIds } = batches[index];
+        const { payload: batch, planChangeIds, retryBase } = batches[index];
+        const checkBatch = canCheckEdits(batches[index], editedIds, independent);
+        let sentRows = batch.transaction ?? [];
+        if (retryBase) {
+          // Пока отправляли соседние строки, могли прийти изменения с телефона
+          // или пользователь мог поправить / отменить эту строку в панели.
+          const id = retryBase.id;
+          if (!sameEntry(edits[id], useEditsStore.getState().edits[id]) ||
+              useDeletedStore.getState().deletedIds.includes(id)) continue;
+          if (!sameTransaction(retryBase, nextCache.transactions.find((t) => t.id === id))) {
+            reject(id, conflictReason, false);
+            continue;
+          }
+        }
         stage = "push-send";
         let response: ZenDiffResponse;
+        let fullRead = false;
         try {
-          response = await sendPush(token, nextCache.serverTimestamp, batch);
+          response = await sendPush(token, nextCache.serverTimestamp, batch, checkBatch || !!retryBase);
+          failedSingles = 0;
         } catch (error) {
-          // Дробить можно только явно отклонённый запрос. При обрыве
-          // связи или 5xx результат неизвестен, повторять по частям нельзя.
+          // Отказ валидации отличается от 500: отклонённое можно разделить сразу.
           if (error instanceof ZenApiError && (error.status === 400 || error.status === 422) &&
               /invalid object transaction\b|debt\s*(?:→|->)\s*debt|invalid transaction\b/i.test(error.message)) {
             const isolated = isolateTransaction(batches[index], independent, error.message, recreatedIds);
@@ -1988,16 +2006,43 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
               continue;
             }
           }
-          if (nextCache === cache) throw error;
-          sendFailure = { error };
-          break;
+          if (error instanceof ZenApiError && error.status === 500 && retryBase) {
+            reject(retryBase.id, conflictReason, false);
+            sendFailure = { error };
+            // Единичный сбой не мешает остальным. При серии сбоев не
+            // продолжаем слать всю очередь по одной строке.
+            if (++failedSingles >= 2) break;
+            continue;
+          }
+          if (error instanceof ZenApiError && error.status === 500 && checkBatch) {
+            // Отсутствие строки в обычном diff не доказывает, что запись
+            // не прошла. Перед досылкой читаем полные версии операций.
+            const fresh = await fetchDiff(token, 0).catch(() => null);
+            if (!fresh?.transaction?.length || !fresh.account?.length ||
+                !fresh.user?.some((u) => nextCache.user?.some((v) => v.id === u.id)) ||
+                !(fresh.serverTimestamp >= nextCache.serverTimestamp)) {
+              if (nextCache === cache) throw error;
+              sendFailure = { error };
+              break;
+            }
+            const checked = reconcileEdits(sentRows, nextCache.transactions, fresh.transaction);
+            for (const id of checked.conflicts) reject(id, conflictReason, false);
+            batches.splice(index + 1, 0, ...checked.retry);
+            sentRows = checked.confirmed;
+            response = fresh;
+            fullRead = true;
+          } else {
+            if (nextCache === cache) throw error;
+            sendFailure = { error };
+            break;
+          }
         }
 
         stage = "push-apply";
         // Удаления сервер не возвращает. Свои даты и правила плана тоже
         // вносим сразу, отдавая приоритет данным из ответа.
         nextCache = await applyDiffWithPlans(
-          nextCache,
+          fullRead ? null : nextCache,
           {
             ...response,
             reminderMarker: [...(batch.reminderMarker ?? []), ...(response.reminderMarker ?? [])],
@@ -2014,9 +2059,13 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
           (response.transaction ?? []).filter((row) => !row.deleted).map((row) => String(row.id))
         );
         const confirmed: string[] = [];
-        for (const row of batch.transaction ?? []) {
+        for (const row of sentRows) {
           const id = String(row.id);
-          if (returnedIds.has(id)) {
+          // После сбоя один ID недостаточен: сервер мог вернуть ту же
+          // операцию со старым комментарием или правкой с другого устройства.
+          if (retryBase && !sameTransaction(row, response.transaction?.find((t) => t.id === id), true)) {
+            reject(id, conflictReason, false);
+          } else if (returnedIds.has(id)) {
             confirmed.push(id);
             confirmedTxs.add(id);
           } else {

@@ -1,4 +1,5 @@
-import type { PushPayload } from "./zenmoney";
+import type { PushPayload, ZenTransaction } from "./zenmoney";
+import { sameEntry } from "./pushQueue";
 
 export const ZEN_PUSH_MAX_BYTES = 250_000;
 export const ZEN_PUSH_MAX_TRANSACTIONS = 100;
@@ -14,6 +15,45 @@ export interface ZenPushBatch {
   payload: PushPayload;
   /** Идентификаторы правил и отдельных дат, изменения которых идут с порцией. */
   planChangeIds: string[];
+  /** Исходная версия строки для одиночной досылки после сверки. */
+  retryBase?: ZenTransaction;
+}
+
+/** После 500 можно сверить независимые обновления с неизменными ID.
+ * Создание, пересоздание, планы и изменения справочников здесь не разделяем. */
+export function canCheckEdits(batch: ZenPushBatch, edited: ReadonlySet<string>, independent: ReadonlySet<string>) {
+  const rows = batch.payload.transaction ?? [];
+  return rows.length > 1 && !batch.planChangeIds.length &&
+    Object.keys(batch.payload).every((key) => key === "transaction") &&
+    rows.every((row) => edited.has(row.id) && independent.has(row.id));
+}
+
+/** Порядок полей в JSON не важен. У принятой правки сервер ставит свой changed. */
+export function sameTransaction(a: ZenTransaction, b: ZenTransaction | undefined, ignoreStamp = false) {
+  if (!b || b.deleted) return false;
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)] as (keyof ZenTransaction)[]);
+  for (const key of keys) {
+    if (ignoreStamp && key === "changed") continue;
+    if (!sameEntry(a[key], b[key])) return false;
+  }
+  return true;
+}
+
+export function reconcileEdits(rows: ZenTransaction[], before: ZenTransaction[], cloud: ZenTransaction[]) {
+  const originals = new Map(before.map((tx) => [tx.id, tx]));
+  const current = new Map(cloud.map((tx) => [tx.id, tx]));
+  const confirmed: ZenTransaction[] = [];
+  const retry: ZenPushBatch[] = [];
+  const conflicts: string[] = [];
+  for (const row of rows) {
+    const remote = current.get(row.id);
+    const base = originals.get(row.id);
+    if (remote && sameTransaction(row, remote, true)) confirmed.push(remote);
+    else if (base && sameTransaction(base, remote)) {
+      retry.push({ payload: { transaction: [row] }, planChangeIds: [], retryBase: base });
+    } else conflicts.push(row.id);
+  }
+  return { confirmed, retry, conflicts };
 }
 
 interface Dependencies {

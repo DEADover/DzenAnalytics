@@ -49,7 +49,7 @@
  */
 
 import { retryTransient } from "./zenRetry";
-import { pushDiff, type PushPayload } from "./zenmoney";
+import { pushDiff, ZenApiError, type PushPayload } from "./zenmoney";
 import type {
   ZenAccount,
   ZenBudget,
@@ -1580,6 +1580,7 @@ export async function sendPush(
   token: string,
   serverTimestamp: number,
   payload: PushPayload,
+  checkOn500 = false,
 ): Promise<ZenDiffResponse> {
   // Debug aid: surface the full payload in DevTools so it's easy to
   // verify which fields actually landed in the request body. Disabled
@@ -1604,7 +1605,10 @@ export async function sendPush(
   // Временный сбой (сеть, 5xx, 429) — ещё попытка. Безопасно: каждая
   // запись уходит под своим id, и повтор обновляет принятое, а не заводит
   // второе.
-  return retryTransient(() => pushDiff(token, serverTimestamp, payload));
+  return retryTransient(() => pushDiff(token, serverTimestamp, payload), {
+    // У массовой правки ответ 500 мог прийти уже после записи части строк.
+    shouldRetry: (e) => !(checkOn500 && e instanceof ZenApiError && e.status === 500),
+  });
 }
 
 /** A pending patch onto a tag — only the touched fields are present. Mirrors
