@@ -3,10 +3,13 @@ import {
   achievement,
   atMonth,
   buildBudgetDashboard,
+  dashboardRowHasActivity,
+  filterDashboardRows,
   growth,
   prevMonth,
   variance,
   ytd,
+  type DashboardRow,
 } from "./budgetDashboard";
 import { buildBudgetYear } from "./budgetYear";
 import type { BudgetLine } from "./budgets";
@@ -353,5 +356,71 @@ describe("buildBudgetDashboard", () => {
     const r = buildBudgetYear([], [tx({ date: "2026-12-10", amountBase: 10 })], 2026);
     expect(buildBudgetDashboard(r, empty(), 99).monthIndex).toBe(11);
     expect(buildBudgetDashboard(r, empty(), -3).monthIndex).toBe(0);
+  });
+});
+
+describe("filterDashboardRows — hideEmpty (#167)", () => {
+  function row(p: Partial<DashboardRow> & Pick<DashboardRow, "category">): DashboardRow {
+    const zeros = Array(12).fill(0);
+    return {
+      kind: "expense",
+      subcategory: null,
+      label: p.category,
+      factByMonth: [...zeros],
+      planByMonth: [...zeros],
+      prevFactByMonth: [...zeros],
+      ...p,
+    };
+  }
+
+  it("скрывает строку с нулевым планом и фактом за месяц и YTD", () => {
+    const plan = Array(12).fill(0);
+    plan[5] = 1000; // июнь — вне марта
+    const dead = row({ category: "Животные", planByMonth: plan });
+    expect(dashboardRowHasActivity(dead, 2)).toBe(false); // март: месяц и YTD пусты
+    expect(filterDashboardRows([dead], 2, true)).toEqual([]);
+  });
+
+  it("месячный горизонт прячет январскую активность в феврале; YTD — оставляет", () => {
+    const fact = Array(12).fill(0);
+    fact[0] = 200; // январь
+    const live = row({ category: "Еда", factByMonth: fact });
+    expect(dashboardRowHasActivity(live, 1, "month")).toBe(false);
+    expect(dashboardRowHasActivity(live, 1, "ytd")).toBe(true);
+    expect(filterDashboardRows([live], 1, true, "month")).toEqual([]);
+    expect(filterDashboardRows([live], 1, true, "ytd").map((r) => r.category)).toEqual([
+      "Еда",
+    ]);
+  });
+
+  it("оставляет строку с фактом только в YTD при горизонте any", () => {
+    const fact = Array(12).fill(0);
+    fact[0] = 200; // январь — в YTD марта
+    const live = row({ category: "Еда", factByMonth: fact });
+    expect(dashboardRowHasActivity(live, 2)).toBe(true);
+    expect(filterDashboardRows([live], 2, true).map((r) => r.category)).toEqual(["Еда"]);
+  });
+
+  it("при hideEmpty=false ничего не режет", () => {
+    const dead = row({ category: "Пусто" });
+    expect(filterDashboardRows([dead], 0, false)).toHaveLength(1);
+  });
+
+  it("оставляет родителя, если жива подкатегория", () => {
+    const fact = Array(12).fill(0);
+    fact[0] = 50;
+    const rows = [
+      row({ category: "Еда" }),
+      row({
+        category: "Еда",
+        subcategory: "Кафе",
+        label: "Еда · Кафе",
+        factByMonth: fact,
+      }),
+    ];
+    expect(filterDashboardRows(rows, 0, true).map((r) => r.label)).toEqual([
+      "Еда",
+      "Еда · Кафе",
+    ]);
   });
 });

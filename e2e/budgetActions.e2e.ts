@@ -1,7 +1,8 @@
 /**
  * Действие бюджета — одна кнопка-значок рядом с настройками: в «Месяце» —
- * «Заполнить план», в «Годе» и на «Дашборде» — годовой отчёт файлом. Место
- * постоянное: при переключении видов ничего в шапке не сдвигается.
+ * «Заполнить план», в «Годе» и на «Дашборде» — меню выгрузки (годовой отчёт
+ * или годовая форма PDF). Место постоянное: при переключении видов ничего в
+ * шапке не сдвигается.
  */
 import { test, expect, connectZen, setPushMode } from "./harness";
 
@@ -35,8 +36,138 @@ test("кнопка рядом с настройками: «Заполнить п
     expect(await xOf()).toBe(monthX);
     expect(await segX()).toBe(monthSeg);
     await report.click();
-    await expect(page.getByRole("dialog")).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: /Годовой отчёт/ })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: /Годовая форма PDF/ })).toBeVisible();
+    await page.getByRole("menuitem", { name: /Годовой отчёт/ }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    // PDF-формы (#165): к месяцу / к году / обе — после выбора PDF.
+    await dialog.getByRole("radio", { name: /PDF/i }).click();
+    await expect(dialog.getByRole("group", { name: "Форма PDF" })).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "К месяцу" })).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "К году" })).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Обе" })).toBeVisible();
     await page.keyboard.press("Escape");
+  }
+});
+
+test("годовая форма PDF: явный тег операции режет сумму (#164)", async ({ page, zen }) => {
+  zen.patchFull = (diff) => {
+    const sample = diff.transaction.find((tx) => tx.outcome > 0 && tx.income === 0)!;
+    return {
+      ...diff,
+      transaction: [
+        ...diff.transaction,
+        {
+          ...sample,
+          id: "year-form-assets",
+          date: "2026-10-05",
+          outcome: 217,
+          income: 0,
+          comment: "Вклад #Assets",
+        },
+        {
+          ...sample,
+          id: "year-form-plain",
+          date: "2026-10-06",
+          outcome: 383,
+          income: 0,
+          comment: "Без тега",
+        },
+      ],
+    };
+  };
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await connectZen(page, "/budgets");
+  await page.getByRole("button", { name: "Год", exact: true }).first().click();
+  await page.getByRole("button", { name: "Скачать годовой отчёт" }).click();
+  await page.getByRole("menuitem", { name: /Годовая форма PDF/ }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText(/Годовая форма за/)).toBeVisible();
+  await expect(dialog.getByLabel("Год формы")).toBeVisible();
+  const tags = dialog.getByRole("button", { name: /^Теги/ });
+  await expect(tags).toBeVisible();
+  await expect(tags).toHaveAccessibleName(/Теги:.*Все/);
+  await tags.click();
+  const assets = page.getByRole("checkbox", { name: "#Assets" });
+  await expect(assets).toBeVisible();
+  await expect(assets).not.toBeChecked();
+  await assets.check();
+  await expect(assets).toBeChecked();
+  // Явный выбор одного тега не схлопывается в «Все» (даже если тег в списке один).
+  await expect(tags).toHaveAccessibleName(/Теги:.*1/);
+  await page.keyboard.press("Escape");
+  // Печатный корень уже пересобран: факт по тегу 217, без 383 без тега.
+  const printRoot = page.locator(".print-year-form-root");
+  await expect(printRoot).toContainText("217");
+  await expect(printRoot).not.toContainText("383");
+  await expect(printRoot).toContainText("#Assets");
+  await expect(dialog.getByRole("group", { name: "Нулевые строки" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Скачать PDF" })).toBeVisible();
+  await page.keyboard.press("Escape");
+});
+
+test("крестик в вопросе про тег отменяет выгрузку Excel и PDF", async ({ page, zen }) => {
+  zen.patchFull = (diff) => {
+    const sample = diff.transaction.find((tx) => tx.outcome > 0 && tx.income === 0)!;
+    return {
+      ...diff,
+      transaction: [
+        ...diff.transaction,
+        {
+          ...sample,
+          id: "export-tag-cancel",
+          date: "2026-10-05",
+          outcome: 150,
+          income: 0,
+          comment: "Тест #Assets",
+        },
+      ],
+    };
+  };
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await connectZen(page, "/budgets");
+  await page.getByRole("button", { name: "Год", exact: true }).first().click();
+  const headerTags = page.getByRole("button", { name: /^Теги/ }).first();
+  await headerTags.click();
+  await page.getByRole("checkbox", { name: "#Assets" }).check();
+  await page.keyboard.press("Escape");
+
+  const openExport = async () => {
+    await page.getByRole("button", { name: "Скачать годовой отчёт" }).click();
+    await page.getByRole("menuitem", { name: /Годовой отчёт/ }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    return dialog;
+  };
+
+  for (const format of ["Excel", "PDF"] as const) {
+    const dialog = await openExport();
+    if (format === "PDF") {
+      await dialog.getByRole("radio", { name: /PDF/i }).click();
+    }
+    await dialog.getByRole("button", { name: "Скачать" }).click();
+    const ask = page.getByRole("dialog", { name: "Учесть отбор по тегу?" });
+    await expect(ask).toBeVisible();
+    const downloadPromise = page.waitForEvent("download", { timeout: 1500 }).then(
+      () => "downloaded",
+      () => "none"
+    );
+    await ask.getByRole("button", { name: "Закрыть" }).click();
+    expect(await downloadPromise).toBe("none");
+    await expect(ask).toBeHidden();
+    // Окно выгрузки остаётся — можно выбрать снова; закрываем его.
+    await page.keyboard.press("Escape");
+  }
+});
+
+test("в шапке бюджета есть отбор по тегу на всех видах (#163)", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await connectZen(page, "/budgets");
+  for (const view of ["Дашборд", "Месяц", "Год"]) {
+    await page.getByRole("button", { name: view, exact: true }).first().click();
+    await expect(page.getByRole("button", { name: /Теги/ }).first()).toBeVisible();
   }
 });
 

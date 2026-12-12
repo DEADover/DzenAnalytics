@@ -240,12 +240,25 @@ export function transactionsForCell(
   scope: BudgetScope,
   cell: BudgetCell,
   ym?: string,
-  monthStartDay: number = 1
+  monthStartDay: number = 1,
+  /**
+   * Начало отрезка (ключ месяца). Вместе с `ym` даёт «с начала года до
+   * выбранного месяца» для расшифровки YTD-графиков дашборда (#163).
+   */
+  fromYm?: string
 ): Transaction[] {
   // Месяц бюджета — отрезок дат, а не префикс «ГГГГ-ММ»: с первым днём 15
   // «2026-09» это 15.09–14.10. Иначе список за ячейкой показывал бы не те
   // операции, из которых сложилась её сумма.
-  const range = ym ? periodRange(ym, monthStartDay) : null;
+  let range: { from: string; to: string } | null = null;
+  if (ym && fromYm) {
+    range = {
+      from: periodRange(fromYm, monthStartDay).from,
+      to: periodRange(ym, monthStartDay).to,
+    };
+  } else if (ym) {
+    range = periodRange(ym, monthStartDay);
+  }
   return transactions.filter((t) => {
     if (range) {
       const day = (t.date || "").slice(0, 10);

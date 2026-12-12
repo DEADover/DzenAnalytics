@@ -34,7 +34,8 @@ export function ConfirmDialog() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
-        close(false);
+        // Escape = закрыть без выбора (не путать с кнопкой «Нет»/«Отмена»).
+        close(null);
       } else if (e.key === "Enter") {
         // Don't hijack Enter when the user is typing in an input/
         // textarea — they'd lose mid-edit context. Anywhere else,
@@ -76,7 +77,7 @@ export function ConfirmDialog() {
 
   return (
     <Modal
-      onClose={() => close(false)}
+      onClose={() => close(null)}
       layer="confirm"
       tone={tone === "danger" ? "danger" : tone === "warning" ? "warning" : "default"}
       // Шире обычной ступени: длинный текст в узкой колонке уходил вниз
@@ -115,7 +116,7 @@ export function ConfirmDialog() {
         </div>
         <button
           type="button"
-          onClick={() => close(false)}
+          onClick={() => close(null)}
           className="btn-icon shrink-0 -mr-1.5 -mt-1"
           aria-label="Закрыть"
         >

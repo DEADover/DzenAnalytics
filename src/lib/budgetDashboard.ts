@@ -156,6 +156,67 @@ export function variance(fact: number, plan: number, kind: BudgetKind): number {
 }
 
 /**
+ * Горизонт «есть ли движение» для hideEmpty (#167).
+ *
+ * `month` / `ytd` — для конкретного блока диаграмм (месяц и с начала года
+ * режутся раздельно). `any` — запасной вариант «месяц ИЛИ YTD».
+ */
+export type DashboardActivityHorizon = "month" | "ytd" | "any";
+
+/**
+ * Есть ли у строки план или факт на выбранном горизонте (issue #167).
+ *
+ * Критерий — нулевые план и факт за период блока, а не величина отклонения:
+ * статья с планом = фактом остаётся в блоке отклонений с нулём.
+ */
+export function dashboardRowHasActivity(
+  row: DashboardRow,
+  monthIndex: number,
+  horizon: DashboardActivityHorizon = "any"
+): boolean {
+  const m = monthIndex;
+  const monthPlan = atMonth(row.planByMonth, m);
+  const monthFact = atMonth(row.factByMonth, m);
+  const ytdPlan = ytd(row.planByMonth, m);
+  const ytdFact = ytd(row.factByMonth, m);
+  if (horizon === "month") return monthPlan !== 0 || monthFact !== 0;
+  if (horizon === "ytd") return ytdPlan !== 0 || ytdFact !== 0;
+  return monthPlan !== 0 || monthFact !== 0 || ytdPlan !== 0 || ytdFact !== 0;
+}
+
+/**
+ * Отбор строк дашборда под «Статьи без операций = Скрывать».
+ *
+ * Родитель без своего движения остаётся, если жива хотя бы одна подкатегория —
+ * иначе ветка потеряла бы заголовок. При `hideEmpty === false` список не трогаем.
+ * `horizon` задаёт период конкретного блока (месяц vs с начала года).
+ */
+export function filterDashboardRows(
+  rows: DashboardRow[],
+  monthIndex: number,
+  hideEmpty: boolean,
+  horizon: DashboardActivityHorizon = "any"
+): DashboardRow[] {
+  if (!hideEmpty) return rows;
+  const keep = new Set<number>();
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i]!;
+    if (!dashboardRowHasActivity(r, monthIndex, horizon)) continue;
+    keep.add(i);
+    if (r.subcategory !== null) {
+      for (let j = i - 1; j >= 0; j--) {
+        const parent = rows[j]!;
+        if (parent.category === r.category && parent.subcategory === null) {
+          keep.add(j);
+          break;
+        }
+      }
+    }
+  }
+  return rows.filter((_, i) => keep.has(i));
+}
+
+/**
  * Собрать дашборд по годовому своду текущего и предыдущего года.
  *
  * `prev` может быть отчётом за год без данных — тогда сравнение с прошлым годом
