@@ -897,12 +897,9 @@ export function DashboardView() {
   const scopeRange = periodRange(m.ym, m.monthStartDay);
 
   return (
-    <div className="flex flex-col gap-5 3xl:gap-6">
+    <div className="space-y-6">
       {hasPageHeading && (
-        // Шапка и фильтры — с тем же зазором, что на остальных разделах
-        // (`space-y-6`): у виджетов главной свой, на ширинах до 3xl он меньше,
-        // и панель фильтров стояла здесь на 4 пикселя выше, чем везде.
-        <div className="flex flex-col gap-6">
+        <>
           <PageHeader
             icon={LayoutDashboard}
             title="Главная"
@@ -954,92 +951,92 @@ export function DashboardView() {
                 : "Фильтры на главной применяются к текущему месяцу"}
             />
           )}
-        </div>
+        </>
       )}
-      <LayoutToolbar layout={layout} />
+      <div className="flex flex-col gap-5 3xl:gap-6">
+        <LayoutToolbar layout={layout} />
 
-      {scope.filteredOut && (
-        <SectionEmpty icon={Filter} title="Под фильтры не попала ни одна операция" />
-      )}
-      {!scope.filteredOut && visible.length === 0 && <EmptyDashboard />}
-      {shownCells.length > 0 && (scope.filteredOut || visible.length > 0) && (
-        <section data-tour="widgets" className="grid grid-cols-1 lg:grid-cols-3 gap-5 3xl:gap-6">
-          {shownCells.map((cell, ci) => {
-            if (cell.type === "gap") {
-              // В ряду дырок бывает две: перенос на новый ряд и отступ слева от
-              // виджета. Ключ по одному лишь соседу их бы склеил — подсвечивались
-              // бы обе разом.
-              const gapKey = `gap:${ci}:${cell.before ?? "end"}`;
-              // Помещается ли виджет, если начать его с этой клетки. Считаем
-              // до конца РЯДА, а не по ширине самой дырки: виджет, который
-              // бросают в собственный отступ, занимает и то место, где стоял.
-              const gapCol = colOf.get(cell) ?? 0;
-              const fits = drag.dragKey !== null && gapCol + dragSpan <= 3;
-              // Клетка зовёт, только если бросок что-то изменит и виджет
-              // встанет именно в неё (см. `canDropIntoGap`).
-              const accepts =
-                drag.dragKey !== null &&
-                canDropIntoGap(layout, drag.dragKey, cell.before, gapCol);
-              const refusal =
-                drag.dragKey !== null && !fits ? "Не поместится — двигайте стрелками" : null;
-              // Вне настройки дырка — просто пустое место: ни рамки, ни
-              // приглашения, ни обработчиков.
-              if (!editing) {
+        {scope.filteredOut && (
+          <SectionEmpty icon={Filter} title="Под фильтры не попала ни одна операция" />
+        )}
+        {!scope.filteredOut && visible.length === 0 && <EmptyDashboard />}
+        {shownCells.length > 0 && (scope.filteredOut || visible.length > 0) && (
+          <section data-tour="widgets" className="grid grid-cols-1 lg:grid-cols-3 gap-5 3xl:gap-6">
+            {shownCells.map((cell, ci) => {
+              if (cell.type === "gap") {
+                // В ряду дырок бывает две: перенос на новый ряд и отступ слева от
+                // виджета. Ключ по одному лишь соседу их бы склеил — подсвечивались
+                // бы обе разом.
+                const gapKey = `gap:${ci}:${cell.before ?? "end"}`;
+                // Помещается ли виджет, если начать его с этой клетки. Считаем
+                // до конца РЯДА, а не по ширине самой дырки: виджет, который
+                // бросают в собственный отступ, занимает и то место, где стоял.
+                const gapCol = colOf.get(cell) ?? 0;
+                const fits = drag.dragKey !== null && gapCol + dragSpan <= 3;
+                // Клетка зовёт, только если бросок что-то изменит и виджет
+                // встанет именно в неё (см. `canDropIntoGap`).
+                const accepts =
+                  drag.dragKey !== null &&
+                  canDropIntoGap(layout, drag.dragKey, cell.before, gapCol);
+                const refusal =
+                  drag.dragKey !== null && !fits ? "Не поместится — двигайте стрелками" : null;
+                // Вне настройки дырка — просто пустое место: ни рамки, ни
+                // приглашения, ни обработчиков.
+                if (!editing) {
+                  return (
+                    <div
+                      key={gapKey}
+                      aria-hidden
+                      className={clsx("hidden lg:block", cell.span === 2 && "lg:col-span-2")}
+                    />
+                  );
+                }
                 return (
-                  <div
+                  <WidgetGap
                     key={gapKey}
-                    aria-hidden
-                    className={clsx("hidden lg:block", cell.span === 2 && "lg:col-span-2")}
+                    span={cell.span}
+                    dragging={drag.dragKey !== null}
+                    accepts={accepts}
+                    refusal={refusal}
+                    highlight={drag.overKey === gapKey}
+                    layout={layout}
+                    beforeKey={cell.before}
+                    onEnter={() => drag.enter(gapKey)}
+                    onDrop={(sourceKey) => drag.dropBefore(sourceKey, cell.before, gapCol)}
+                    onAdded={setJustAdded}
                   />
                 );
               }
+              const p = cell.placement;
               return (
-                <WidgetGap
-                  key={gapKey}
-                  span={cell.span}
-                  dragging={drag.dragKey !== null}
-                  accepts={accepts}
-                  refusal={refusal}
-                  highlight={drag.overKey === gapKey}
-                  layout={layout}
-                  beforeKey={cell.before}
-                  onEnter={() => drag.enter(gapKey)}
-                  onDrop={(sourceKey) => drag.dropBefore(sourceKey, cell.before, gapCol)}
-                  onAdded={setJustAdded}
-                />
+              <WidgetShell
+                key={p.key}
+                placement={p}
+                meta={widgetMeta(p.kind)}
+                bare={isBareWidget(widgetMeta(p.kind), p.view)}
+                sunken={widgetView(widgetMeta(p.kind), p.view)?.sunken === true}
+                editing={editing}
+                appearing={justAdded === p.key}
+                dragging={drag.dragKey === p.key}
+                dropTarget={
+                  drag.overKey === p.key && drag.dragKey !== null && drag.dragKey !== p.key
+                }
+                onDragStart={() => drag.start(p.key)}
+                onDragEnter={() => drag.enter(p.key)}
+                onDragEnd={drag.end}
+                onDrop={(sourceKey) => drag.drop(sourceKey, p.key)}
+                onShift={(dir) => void shift(p.key, dir)}
+                // Шаг есть, пока рядом сосед или пустая клетка своего ряда.
+                canBack={canShiftWidget(layout, p.key, -1)}
+                canForward={canShiftWidget(layout, p.key, 1)}
+              >
+                {widgetBody(p)}
+              </WidgetShell>
               );
-            }
-            const p = cell.placement;
-            return (
-            <WidgetShell
-              key={p.key}
-              placement={p}
-              meta={widgetMeta(p.kind)}
-              bare={isBareWidget(widgetMeta(p.kind), p.view)}
-              sunken={widgetView(widgetMeta(p.kind), p.view)?.sunken === true}
-              editing={editing}
-              appearing={justAdded === p.key}
-              dragging={drag.dragKey === p.key}
-              dropTarget={
-                drag.overKey === p.key && drag.dragKey !== null && drag.dragKey !== p.key
-              }
-              onDragStart={() => drag.start(p.key)}
-              onDragEnter={() => drag.enter(p.key)}
-              onDragEnd={drag.end}
-              onDrop={(sourceKey) => drag.drop(sourceKey, p.key)}
-              onShift={(dir) => void shift(p.key, dir)}
-              // Шаг есть, пока рядом сосед или пустая клетка своего ряда.
-              canBack={canShiftWidget(layout, p.key, -1)}
-              canForward={canShiftWidget(layout, p.key, 1)}
-            >
-              {widgetBody(p)}
-            </WidgetShell>
-            );
-          })}
-        </section>
-      )}
-
-
+            })}
+          </section>
+        )}
+      </div>
     </div>
   );
 }

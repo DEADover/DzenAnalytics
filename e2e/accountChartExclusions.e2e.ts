@@ -99,11 +99,11 @@ test("учёт внебалансовых на графике подчиняет
   await page.getByRole("button", { name: "Всё", exact: true }).click();
   const chart = balanceChart(page);
   const outside = accountRow(page, "Резерв вне баланса");
-  const showOffBalance = chart.getByRole("switch", { name: "Учитывать внебалансовые счета на графике" });
-  await showOffBalance.check();
+  const showOffBalance = chart.getByRole("button", { name: "С внебалансовыми" });
+  await showOffBalance.click();
   await showLatestBalance(page, chart, /580\s150/);
   await exclude(outside).click();
-  await expect(showOffBalance).toBeChecked();
+  await expect(showOffBalance).toHaveAttribute("aria-pressed", "true");
   await showLatestBalance(page, chart, /480\s150/);
   await chart.getByRole("button", { name: "Совокупно", exact: true }).click();
   await showLatestBalance(page, chart, /480\s150/);

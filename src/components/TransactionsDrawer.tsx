@@ -93,8 +93,7 @@ export function TransactionsDrawer() {
   async function deleteBulk() {
     const ids = Array.from(selected);
     if (ids.length === 0) return;
-    await deleteWithUndo(ids);
-    setSelected(new Set());
+    if (await deleteWithUndo(ids)) setSelected(new Set());
   }
 
   const edits = useEditsStore((s) => s.edits);
@@ -602,9 +601,9 @@ export function TransactionsDrawer() {
           }
           onSplit={
             apiConnected
-              ? () => {
+              ? (comment) => {
                   setEditing(null);
-                  setSplitting(editing);
+                  setSplitting({ ...editing, comment });
                 }
               : undefined
           }

@@ -43,6 +43,7 @@ export function InfoPopover({
   label = "Как это считается",
   tone = "default",
   focusable = true,
+  preferAbove = false,
   children,
 }: {
   /** Подпись кнопки — она же в подсказке при наведении. */
@@ -54,6 +55,8 @@ export function InfoPopover({
    * клик не оставляет фокус внутри `aria-hidden`-поддерева.
    */
   focusable?: boolean;
+  /** Для подписей полей, когда важно оставить видимым само значение. */
+  preferAbove?: boolean;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -92,7 +95,8 @@ export function InfoPopover({
       // Наверх уходим, только когда снизу СОВСЕМ негде (кнопка у нижнего края)
       // и сверху места больше. Во всех остальных случаях — вниз, а слишком
       // длинное содержимое прокручивается внутри панели.
-      const flip = vh > 0 && spaceBelow < MIN_BELOW && spaceAbove > spaceBelow;
+      const flip = (preferAbove && spaceAbove >= h) ||
+        (vh > 0 && spaceBelow < MIN_BELOW && spaceAbove > spaceBelow);
       const top = flip ? Math.max(MARGIN, a.top - Math.min(h, spaceAbove) - 6) : below;
       setPos({ left, top, maxH: Math.max(120, flip ? spaceAbove : spaceBelow), up: flip });
     };
@@ -103,7 +107,7 @@ export function InfoPopover({
       window.removeEventListener("scroll", place, true);
       window.removeEventListener("resize", place);
     };
-  }, [open]);
+  }, [open, preferAbove]);
 
   // Escape закрывает панель. Клика мимо мало: с клавиатуры её было не убрать
   // вовсе, а по всему сервису Escape закрывает любой слой поверх страницы —

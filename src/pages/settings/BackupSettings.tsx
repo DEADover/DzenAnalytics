@@ -8,6 +8,7 @@ import { useDataStore } from "../../store/useDataStore";
 import { useZenmoneyStore } from "../../store/useZenmoneyStore";
 import { useCloudSnapshotStore } from "../../store/useCloudSnapshotStore";
 import { confirm } from "../../store/useConfirmStore";
+import { noticeError } from "../../lib/noticeText";
 import { toast } from "../../store/useToastStore";
 import { snapshotDeletionUndo } from "../../lib/cloudSnapshots";
 import { pluralRu } from "../../lib/plural";
@@ -73,10 +74,8 @@ export function BackupSettings({ currentUserId }: { currentUserId: number | null
     try {
       await runBackupNow();
       toast("Копия данных создана", { tone: "ok" });
-    } catch (e) {
-      toast(
-        `Копия не скачалась. Попробуйте ещё раз${e instanceof Error && e.message ? ` (${e.message})` : ""}`, { tone: "err" }
-      );
+    } catch {
+      toast("Не удалось скачать резервную копию. Повторите попытку.", { tone: "err" });
     } finally {
       setBackupBusy(false);
     }
@@ -96,9 +95,7 @@ export function BackupSettings({ currentUserId }: { currentUserId: number | null
     } catch (e) {
       // Разбор и распаковка бросают готовые фразы «что не так и что делать».
       toast(
-        e instanceof Error && e.message
-          ? e.message
-          : "Файл копии не прочитался. Выберите файл копии сервиса (.json) и попробуйте ещё раз",
+        noticeError(e, "Не удалось прочитать файл. Выберите копию в формате JSON, ZIP или GZ."),
         { tone: "err" }
       );
       return;
@@ -132,12 +129,8 @@ export function BackupSettings({ currentUserId }: { currentUserId: number | null
       // перезагрузки. Перезагрузка снимает этот класс ошибок целиком — все
       // сторы поднимаются штатным путём, и забыть что-то физически нельзя.
       setTimeout(() => window.location.reload(), 1200);
-    } catch (e) {
-      toast(
-        `Данные из копии не восстановились. Обновите страницу и попробуйте ещё раз${
-          e instanceof Error && e.message ? ` (${e.message})` : ""
-        }`, { tone: "err" }
-      );
+    } catch {
+      toast("Не удалось восстановить данные. Обновите страницу и попробуйте снова.", { tone: "err" });
     } finally {
       setBackupBusy(false);
     }

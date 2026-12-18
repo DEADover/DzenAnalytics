@@ -216,7 +216,6 @@ export function GlobalFilters({
   showDateRange = true,
   dateRangeHint,
   showDataFilters = true,
-  compact = false,
   dataFiltersHint,
   dimmed = false,
   period,
@@ -245,8 +244,6 @@ export function GlobalFilters({
    * управляет, нельзя.
    */
   showDataFilters?: boolean;
-  /** На невысоком экране оставляем место для списка и графика рядом. */
-  compact?: boolean;
   /** Чем объяснить, почему фильтры данных недоступны. Подсказкой и строкой под панелью. */
   dataFiltersHint?: string;
   /**
@@ -634,9 +631,6 @@ export function GlobalFilters({
   // есть что сбросить.
   const hasData = transactions.length > 0;
   const docked = useDisplayStore((s) => s.filtersMode) === "button";
-  // В невысоком окне период занимает первую строку, остальные фильтры
-  // делят вторую. На «Капитале» из них доступен только период.
-  const dense = compact && showDataFilters && !docked;
   const registerDock = useFiltersDockStore((s) => s.register);
   const setDockActive = useFiltersDockStore((s) => s.setActive);
   const dockEl = useFiltersDockStore((s) => s.dockEl);
@@ -652,7 +646,7 @@ export function GlobalFilters({
   if (docked && !dockEl) return null;
 
   const panel = (
-    <div className={docked ? undefined : dense ? "mb-3" : "mb-4 md:mb-6"}>
+    <div className={docked ? undefined : "mb-4 md:mb-6"}>
       <div
         data-tour={docked ? undefined : "filters"}
         className={clsx(
@@ -662,7 +656,7 @@ export function GlobalFilters({
           // двойным кантом.
           docked
             ? "glass border-b border-border app-gutter py-3"
-            : dense ? "card-tray px-4 py-2" : "card-tray p-3 md:card-pad md:p-4",
+            : "card-tray p-3 md:card-pad md:p-4",
           // `inert` снимает и клики, и обход с клавиатуры, и внимание читалок —
           // одним атрибутом, без перебора всех контролов внутри.
           dimmed && "opacity-45 grayscale select-none"
@@ -685,7 +679,7 @@ export function GlobalFilters({
             // `basis-0`, чтобы делить строку со сбросом; `relative` — для меню
             // «Дополнительно», которое на телефоне открывается во всю эту ширину.
             "max-sm:-order-2 max-sm:basis-0 max-sm:flex-1 max-sm:min-w-0 max-sm:relative",
-            !showDataFilters && (compact ? "hidden" : "opacity-45")
+            !showDataFilters && "opacity-45"
           )}
           title={!showDataFilters ? dataFiltersHint : undefined}
           aria-disabled={!showDataFilters || undefined}
@@ -839,7 +833,7 @@ export function GlobalFilters({
                 // `order-1` уводит период в конец ряда: иначе на своей строке он
                 // утаскивал за собой кнопку сброса, и та висела в пустой строке
                 // одна, вместе с осиротевшим разделителем.
-                dense ? "-order-1 basis-full" : "max-filters:flex-wrap max-filters:basis-full max-filters:order-1 max-sm:min-w-0",
+                "max-filters:basis-full max-filters:order-1 max-sm:min-w-0",
                 !showDateRange && "opacity-45"
               )}
               title={!showDateRange ? dateRangeHint : undefined}
@@ -918,16 +912,15 @@ export function GlobalFilters({
         }
 
         {/* Break → row 2 with the data controls, filling the full width. */}
-        {!dense && (showDataFilters || !compact) && <div className="basis-full h-0 max-filters:order-2" />}
+        <div className="basis-full h-0 max-filters:order-2" />
 
         <div
           className={clsx(
             // Ниже `xl` период уходит в конец первой группы (`order-1`), поэтому
             // строке данных нужен свой порядок: иначе счета с категориями
             // вставали ВЫШЕ периода, хотя период — главное в этом ряду.
-            "flex flex-wrap items-center gap-2",
-            dense ? "flex-1" : "basis-full max-filters:order-3",
-            !showDataFilters && (compact ? "hidden" : "opacity-45")
+            "flex flex-wrap items-center gap-2 basis-full max-filters:order-3",
+            !showDataFilters && "opacity-45"
           )}
           title={!showDataFilters ? dataFiltersHint : undefined}
           aria-disabled={!showDataFilters || undefined}

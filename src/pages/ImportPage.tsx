@@ -46,7 +46,7 @@ import { profileLabel } from "../lib/profiles";
 type Mode = "replace" | "merge";
 
 /** CSV прочитался, но ни одной операции в нём не нашлось. */
-const CSV_NO_ROWS = "В файле не нашлось ни одной операции. Проверьте, что это CSV-выгрузка из Дзен-мани.";
+const CSV_NO_ROWS = "В файле нет операций. Выберите CSV из Дзен-мани.";
 
 function DataSectionSummary({ id, title, icon: Icon, children }: {
   id: string;
@@ -328,20 +328,18 @@ export function ImportPage() {
       if (mode === "merge" && transactions.length > 0) {
         const r = await mergeTransactions(result.transactions, importMeta);
         toast(
-          `Добавлено ${r.added} новых, пропущено ${r.duplicates} дубликатов. Всего: ${formatNum(transactions.length + r.added)}.`, { tone: "ok" }
+          `Добавлено операций: ${formatNum(r.added)}. Пропущено дублей: ${formatNum(r.duplicates)}.`, { tone: "ok" }
         );
       } else {
         await setTransactions(result.transactions, importMeta);
-        toast(`Загружено ${formatNum(result.parsed)} ${pluralRu(result.parsed, ["операция", "операции", "операций"])}.`, { tone: "ok" });
+        toast(`${pluralRu(result.parsed, ["Загружена", "Загружены", "Загружено"])} ${formatNum(result.parsed)} ${pluralRu(result.parsed, ["операция", "операции", "операций"])}.`, { tone: "ok" });
       }
       nav("/");
     } catch (e) {
       toast(
         e instanceof Error && e.message === CSV_NO_ROWS
           ? CSV_NO_ROWS
-          : `Файл не прочитался. Проверьте, что это CSV-выгрузка из Дзен-мани, и попробуйте ещё раз${
-              e instanceof Error && e.message ? ` (${e.message})` : ""
-            }`,
+          : "Не удалось прочитать файл. Выберите CSV из Дзен-мани.",
         { tone: "err" }
       );
     } finally {
@@ -758,6 +756,7 @@ export function ImportPage() {
                       "zenmoneyPushMode",
                       "zenmoneySnapshotPolicy",
                       "zenmoneyAutoSyncEnabled",
+                      "zenmoneyAutoLinkCounterparties",
                       "zenmoneyAutoSyncValue",
                       "zenmoneyAutoSyncUnit",
                       "displaySettings",

@@ -15,6 +15,7 @@ import { pluralRu } from "../lib/plural";
 import type { ImportPlan, ParsedRow, PlanRow, RowVerdict } from "../lib/importRows";
 import { Modal, ModalHeader } from "./Modal";
 import { SectionEmpty } from "./SectionEmpty";
+import { noticeError } from "../lib/noticeText";
 import { toast } from "../store/useToastStore";
 import { Badge } from "./Badge";
 
@@ -176,7 +177,7 @@ export function ImportXlsxModal({
       });
       closeEditor();
     } catch (error) {
-      toast(error instanceof Error ? error.message : "Не удалось перепроверить строки", { tone: "err", aboveModal: true });
+      toast(noticeError(error, "Не удалось проверить строки. Попробуйте ещё раз."), { tone: "err", aboveModal: true });
     } finally {
       setBusy(null);
     }
@@ -516,7 +517,7 @@ export function ImportXlsxModal({
                 try {
                   await onCreate(chosen, hold);
                 } catch (error) {
-                  toast(error instanceof Error ? error.message : "Не удалось создать операции", { tone: "err", aboveModal: true });
+                  toast(noticeError(error, "Не удалось завершить импорт. Проверьте список операций."), { tone: "err", aboveModal: true });
                 } finally {
                   setBusy(null);
                 }

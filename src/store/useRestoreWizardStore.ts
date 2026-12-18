@@ -1,3 +1,4 @@
+import { noticeError } from "../lib/noticeText";
 import { toast } from "./useToastStore";
 import { create } from "zustand";
 import {
@@ -89,22 +90,6 @@ interface State {
   restore: () => Promise<void>;
 }
 
-/**
- * Текст ошибки для человека.
- *
- * Дзен-мани отвечает по-английски («It is not allowed to create several user
- * debt accounts»), и раньше эта строка показывалась как есть — то есть от
- * нашего лица. Перевести произвольный ответ сервера нельзя, но можно
- * перестать выдавать его за свою речь: объяснение даём мы, ответ приводим
- * дословно и в кавычках. Наши собственные сообщения уже по-русски — их
- * пропускаем как есть.
- */
-function errText(e: unknown, fallback: string): string {
-  const raw = e instanceof Error ? e.message.trim() : "";
-  if (!raw) return fallback;
-  if (/[А-Яа-яЁё]/.test(raw)) return raw;
-  return `${fallback}. Ответ Дзен-мани: «${raw}»`;
-}
 
 /** Фаза по итогу сверки. Единственное место, где результат превращается в шаг. */
 function phaseFor(p: RestorePreflight): WizardPhase {
@@ -158,7 +143,7 @@ export const useRestoreWizardStore = create<State>((set, get) => ({
     if (!snapshotId || running) return;
     const token = useZenmoneyStore.getState().token;
     if (!token) {
-      toast("Подключите Дзен-мани: без него проверять нечего", { tone: "err", aboveModal: true });
+      toast("Подключите Дзен-мани, чтобы проверить аккаунт.", { tone: "err", aboveModal: true });
       return;
     }
     set({ running: "check" });
@@ -167,9 +152,9 @@ export const useRestoreWizardStore = create<State>((set, get) => ({
       // полон, и без этого шага мастер докладывал бы старое состояние вечно.
       await useZenmoneyStore.getState().sync({ force: true });
       const snap = await loadSnapshot(snapshotId);
-      if (!snap) throw new Error("Снимок не найден — возможно, его удалили. Выберите другой снимок");
+      if (!snap) throw new Error("Снимок не найден. Выберите другой.");
       const cache = await loadZenCache();
-      if (!cache) throw new Error("Нет данных из Дзен-мани: сначала синхронизируйтесь");
+      if (!cache) throw new Error("Сначала загрузите данные из Дзен-мани.");
       const result = restorePreflight(snap.raw, {
         transactions: cache.transactions,
         accounts: cache.accounts,
@@ -184,7 +169,7 @@ export const useRestoreWizardStore = create<State>((set, get) => ({
       });
     } catch (e) {
       set({ running: null });
-      toast(errText(e, "Не удалось проверить аккаунт. Попробуйте ещё раз"), { tone: "err", aboveModal: true });
+      toast(noticeError(e, "Не удалось проверить аккаунт. Попробуйте ещё раз"), { tone: "err", aboveModal: true });
     }
   },
 
@@ -204,7 +189,7 @@ export const useRestoreWizardStore = create<State>((set, get) => ({
         running: null,
         cleanupProgress: null,
       });
-      toast(errText(e, "Не удалось удалить категории и контрагентов. Попробуйте ещё раз"), { tone: "err", aboveModal: true });
+      toast(noticeError(e, "Не удалось удалить категории и контрагентов. Попробуйте ещё раз"), { tone: "err", aboveModal: true });
       return;
     }
     set({ running: null, cleanupProgress: null, cleanupResult: result });
@@ -242,7 +227,7 @@ export const useRestoreWizardStore = create<State>((set, get) => ({
         restoreProgress: null,
         phase: "partial",
       });
-      toast(errText(e, "Восстановление прервалось на середине"), { tone: "err", aboveModal: true });
+      toast(noticeError(e, "Не удалось завершить восстановление"), { tone: "err", aboveModal: true });
     }
   },
 }));

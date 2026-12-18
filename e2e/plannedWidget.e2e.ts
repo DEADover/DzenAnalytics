@@ -90,10 +90,13 @@ test("строка виджета: сохранить план как факт",
   await expect(row(page)).toHaveCount(0);
 
   await send(page);
-  await expect.poll(() => zen.pushes.length).toBe(1);
-  expect(zen.pushes[0].transaction).toEqual(
-    expect.arrayContaining([expect.objectContaining({ reminderMarker: PLAN, outcome: 3_000 })])
-  );
+  await expect.poll(() => zen.pushes.length).toBe(2);
+  const [directory, fact] = zen.pushes;
+  expect(directory.merchant).toHaveLength(1);
+  expect(directory.transaction ?? []).toHaveLength(0);
+  expect(fact.transaction).toMatchObject([
+    { reminderMarker: PLAN, outcome: 3_000, merchant: directory.merchant![0].id },
+  ]);
 });
 
 test("строка виджета: связать план с уже внесённой операцией", async ({ page, zen }) => {

@@ -1,3 +1,4 @@
+import type { ReactElement } from "react";
 import { create } from "zustand";
 
 /**
@@ -35,7 +36,7 @@ export interface ConfirmOptions {
   /** Bold one-liner at the top of the dialog. Optional. */
   title?: string;
   /** Body copy. Can include newlines — rendered as paragraphs. */
-  message: string;
+  message: string | ReactElement;
   /** Confirm-button label. Defaults to "Подтвердить". */
   confirmLabel?: string;
   /** Cancel-button label. Defaults to "Отмена". */

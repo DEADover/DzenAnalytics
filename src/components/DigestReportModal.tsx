@@ -85,8 +85,8 @@ export function DigestReportModal({ spec, onClose }: { spec: ReportSpec; onClose
       onClose();
     } catch (e) {
       console.error(e);
-      toast(`Отчёт не выгрузился в ${FORMAT_LABEL[format]}. Попробуйте ещё раз, а если повторится — обновите страницу.`, {
-        tone: "err",
+      toast(`Не удалось сохранить отчёт в формате ${FORMAT_LABEL[format]}.`, {
+        tone: "err", aboveModal: true,
       });
     } finally {
       setBusy(false);

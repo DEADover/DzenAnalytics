@@ -1,7 +1,13 @@
+import type { EditConflict } from "../lib/editBases";
+import { confirm } from "../store/useConfirmStore";
+import type { ZenTransaction } from "../lib/zenmoney";
+import { zenExclusive } from "../lib/zenLock";
+import { renameCounterparty, restoreCounterparty } from "../lib/counterpartyQueue";
 import { useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
 import {
   CloudOff,
+  CloudDownload,
   Pencil,
   Plus,
   Trash2,
@@ -50,7 +56,7 @@ import { sendPendingWithNotification } from "../hooks/useSyncCommands";
 import { editUndo } from "../lib/undoable";
 import { EditTransactionModal } from "./EditTransactionModal";
 import { CategoryDot } from "./CategoryDot";
-import { formatMoney, formatDate, displayPayee, monthTitle } from "../lib/format";
+import { formatNum, formatMoney, formatDate, displayPayee, monthTitle } from "../lib/format";
 import { accountKindLabel, isDebtAccountType } from "../lib/accountType";
 import { txAccountKey, txInKey, txOutKey } from "../lib/accountKey";
 import { getAccountDirectory, useAccountDirectory } from "../hooks/useAccountDirectory";
@@ -110,6 +116,7 @@ const ASPECTS: Aspect[] = [
     get: (t) => dash((t.extraCategories ?? []).join(", ")),
   },
   { keys: ["payee", "brand"], label: "Контрагент", get: (t) => dash(displayPayee(t)) },
+  { keys: ["unseen"], label: "Статус", get: t => t.unseen ? "Не просмотрено" : "Просмотрено" },
   { keys: ["comment"], label: "Комментарий", get: (t) => dash(t.comment) },
   {
     keys: ["amount", "currency"],
@@ -186,10 +193,12 @@ function PendingChangesModal({ onClose, editId }: { onClose: () => void; editId?
   const deleteTransaction = useDataStore((s) => s.deleteTransaction);
 
   const edits = useEditsStore((s) => s.edits);
+  const bases = useEditsStore(s => s.bases);
   const clearEdit = useEditsStore((s) => s.clearEdit);
   const clearAllEdits = useEditsStore((s) => s.clearAll);
   const drafts = useDraftsStore((s) => s.drafts);
   const clearAllDrafts = useDraftsStore((s) => s.clearAll);
+  const deletionConflicts = useDeletedStore(s => s.conflicts);
   const deletedIds = useDeletedStore((s) => s.deletedIds);
   const restoreDeleted = useDeletedStore((s) => s.restore);
   const restoreManyDeleted = useDeletedStore((s) => s.restoreMany);
@@ -242,7 +251,7 @@ function PendingChangesModal({ onClose, editId }: { onClose: () => void; editId?
   // Полноценный редактор операции прямо из списка: увидел странную правку —
   // открыл и поправил, не выходя в ленту и не ища строку заново (issue #50).
   const [editing, setEditing] = useState<Transaction | null>(() =>
-    editId && (drafts[editId] || edits[editId]) ? transactions.find((t) => t.id === editId) ?? null : null
+    editId && !bases[editId]?.conflict && (drafts[editId] || edits[editId]) ? transactions.find((t) => t.id === editId) ?? null : null
   );
 
   const [openKey, setOpenKey] = useState<string | null>(null);
@@ -261,12 +270,13 @@ function PendingChangesModal({ onClose, editId }: { onClose: () => void; editId?
     () =>
       Object.keys(edits)
         .map((id) => {
-          const tx = byId.get(id);
+          const lost = bases[id]?.conflict?.deleted;
+          const tx = lost ? { ...lost, ...edits[id] } : byId.get(id);
           if (!tx) return null;
           return { id, tx, diff: diffOf(rawById.get(id), tx, edits[id]) };
         })
         .filter((x): x is { id: string; tx: Transaction; diff: FieldDiff[] } => !!x),
-    [edits, byId, rawById]
+    [edits, bases, byId, rawById]
   );
   const draftItems = useMemo(
     () => Object.keys(drafts).map((id) => byId.get(id)).filter((t): t is Transaction => !!t),
@@ -296,6 +306,7 @@ function PendingChangesModal({ onClose, editId }: { onClose: () => void; editId?
   type DictAction = "create" | "edit" | "merge" | "delete";
 
   interface DictItem {
+    locked?: boolean;
     key: string;
     action: DictAction;
     title: string;
@@ -472,12 +483,24 @@ function PendingChangesModal({ onClose, editId }: { onClose: () => void; editId?
 
   const counterpartyItems = useMemo<DictItem[]>(() => {
     const out: DictItem[] = [];
+    const linkedNames = new Set(Object.values(edits).map(e => e.brand?.trim()));
+    const linkedIds = new Set(Object.values(drafts).map(t => t.merchant));
+    for (const plan of Object.values(planActions)) {
+      if (plan.kind === "create") {
+        linkedIds.add(plan.reminder.merchant ?? null);
+        for (const marker of plan.markers) linkedIds.add(marker.merchant ?? null);
+      } else if (plan.kind === "edit") linkedIds.add(plan.patch.merchant ?? null);
+    }
+    const mergeTargets = new Set(Object.values(cpMerges));
     for (const c of cpCreated) {
+      const linked = mergeTargets.has(c.id) || linkedIds.has(c.id) || linkedNames.has(c.title.trim());
       out.push({
         key: `cpnew:${c.id}`,
         action: "create",
         title: c.title,
-        note: "Новый контрагент",
+        note: mergeTargets.has(c.id) ? "Сначала отмените перенос операций к этому контрагенту"
+          : linked ? "Сначала отмените привязку операций или плана" : "Новый контрагент",
+        locked: linked,
         revert: () => useCounterpartyEditsStore.getState().remove(c.id),
       });
     }
@@ -488,7 +511,7 @@ function PendingChangesModal({ onClose, editId }: { onClose: () => void; editId?
         title,
         note: "Переименование",
         diff: [{ label: "Название", from: cpTitle(id), to: title }],
-        revert: () => useCounterpartyEditsStore.getState().rename(id, undefined),
+        revert: () => renameCounterparty(id, title, undefined),
       });
     }
     for (const [id, survivor] of Object.entries(cpMerges)) {
@@ -496,8 +519,8 @@ function PendingChangesModal({ onClose, editId }: { onClose: () => void; editId?
         key: `cpmrg:${id}`,
         action: "merge",
         title: cpTitle(id),
-        note: `Объединение · Операции переедут на «${cpTitle(survivor)}»`,
-        revert: () => useCounterpartyEditsStore.getState().restore(id),
+        note: `Перенос операций к контрагенту «${cpTitle(survivor)}»`,
+        revert: () => restoreCounterparty(id),
       });
     }
     for (const id of cpDeleted) {
@@ -506,11 +529,11 @@ function PendingChangesModal({ onClose, editId }: { onClose: () => void; editId?
         action: "delete",
         title: cpTitle(id),
         note: "Удаление · У операций очистится контрагент",
-        revert: () => useCounterpartyEditsStore.getState().restore(id),
+        revert: () => restoreCounterparty(id),
       });
     }
     return out;
-  }, [cpCreated, cpRenames, cpMerges, cpDeleted, cpTitle]);
+  }, [cpCreated, cpRenames, cpMerges, cpDeleted, cpTitle, edits, drafts, planActions]);
 
   // Просроченные запланированные операции, снятые вручную (issue #71). Подпись
   // и дату берём из очереди, а не из кэша: после отправки операции там уже нет,
@@ -539,6 +562,8 @@ function PendingChangesModal({ onClose, editId }: { onClose: () => void; editId?
                 ? `${reminderLabel(a.reminder)} с ${formatDate(a.date, "short")} · Новый план`
                 : a.kind === "link"
                 ? `План от ${formatDate(a.date, "short")} · Связь с операцией`
+                : a.scope === "rule"
+                  ? `${formatDate(a.date, "short")} · Правка правила плана`
                 : a.scope === "chain"
                   ? `План с ${formatDate(a.date, "short")} · Правка всей цепочки`
                   : `План от ${formatDate(a.date, "short")} · Правка этой даты`,
@@ -573,46 +598,49 @@ function PendingChangesModal({ onClose, editId }: { onClose: () => void; editId?
     counterpartyItems.length +
     plannedItems.length;
 
-  const orphanIds = byId.size ? Object.keys(edits).filter((id) => !byId.has(id)) : [];
+  const orphanIds = byId.size ? Object.keys(edits).filter((id) => !byId.has(id) && !bases[id]?.conflict?.deleted) : [];
 
   async function clearOrphans() {
     const undo = editUndo(orphanIds);
     await useEditsStore.getState().clearMany(orphanIds);
     await refresh();
     onClose();
-    toast(`Убрано зависших правок: ${orphanIds.length}`, { undo });
+    toast(`Удалено правок к отсутствующим операциям: ${formatNum(orphanIds.length)}`, { undo });
   }
 
   // Без вопроса: все неотправленные изменения — правки, черновики, удаления,
   // справочники, бюджет — вернёт «Отменить» на плашке (снимок их хранилищ).
   async function revertAll() {
-    const n = total;
+    const n = total + orphanIds.length;
     const undo = await snapshotPending();
     await clearAllEdits();
     await clearAllDrafts();
-    if (deletedIds.length) await restoreManyDeleted(deletedIds);
-    // Справочники — по одному, у каждого стора своя семантика отмены.
+    if (deletedItems.length) await restoreManyDeleted(deletedItems.map(t => t.id));
+    // Всю очередь контрагентов сбрасываем одной записью. Иначе при
+    // массовой отмене на каждую строку приходилось сохранять весь список.
+    if (counterpartyItems.length) await useCounterpartyEditsStore.getState().clearAll();
     for (const it of [
       ...categoryItems,
       ...accountItems,
-      ...counterpartyItems,
       ...plannedItems,
     ])
       await it.revert();
     // Бюджет — одной записью: поштучная отмена затирала бы соседние правки.
     if (budgetItems.length > 0) await revertBudgetEdits(Object.keys(budgetEdits));
     await refresh();
-    toast(`${pluralRu(n, ["Откачено", "Откачены", "Откачено"])} ${n} ${pluralRu(n, ["изменение", "изменения", "изменений"])}`, {
+    toast(`${pluralRu(n, ["Отменено", "Отменены", "Отменено"])} ${formatNum(n)} ${pluralRu(n, ["изменение", "изменения", "изменений"])}`, {
+      restoreMessage: "Правки восстановлены",
       undo: async () => {
-        await undo();
+        await zenExclusive(undo);
         await refresh();
       },
     });
-    // Откатывать больше нечего — окно закрываем: плашка с «Отменить» живёт
+    // Окно закрываем: плашка с «Восстановить» живёт
     // под окнами и за открытым окном была бы недоступна.
     onClose();
   }
 
+  const queueSize = total + orphanIds.length;
   const firstProblems = (a: { id: string }, b: { id: string }) =>
     Number(invalidIds.has(b.id)) - Number(invalidIds.has(a.id));
   const label = (t: Transaction) =>
@@ -623,13 +651,17 @@ function PendingChangesModal({ onClose, editId }: { onClose: () => void; editId?
       <Modal onClose={onClose} width="3xl">
         <ModalHeader
           icon={CloudOff}
-          title={invalidIds.size ? "Очередь отправки" : "Изменения ждут отправки в Дзен-мани"}
-          subtitle={invalidIds.size ? `Нужно проверить: ${invalidIds.size} · Всего изменений: ${total + orphanIds.length}` : total + orphanIds.length > 0 ? `Всего изменений: ${total + orphanIds.length}` : "Всё отправлено"}
+          title={pushing ? "Отправляем изменения в Дзен-мани" : invalidIds.size || !queueSize ? "Очередь отправки" : "Изменения ждут отправки в Дзен-мани"}
+          subtitle={pushing ? "До конца отправки отмена недоступна"
+            : invalidIds.size ? `Нужно проверить: ${invalidIds.size} · Всего изменений: ${queueSize}`
+            : queueSize ? `Всего изменений: ${queueSize}` : undefined}
           actions={
             total > 0 ? (
               <>
                 <button
-                  onClick={revertAll}
+                  onClick={() => void zenExclusive(revertAll)}
+                  disabled={pushing}
+                  title={pushing ? "Дождитесь окончания отправки" : undefined}
                   className="btn-ghost text-xs text-expense whitespace-nowrap"
                 >
                   <Undo2 className="w-3.5 h-3.5" />
@@ -654,12 +686,12 @@ function PendingChangesModal({ onClose, editId }: { onClose: () => void; editId?
           {orphanIds.length > 0 && (
             <div className="flex items-center justify-between gap-3 py-2 text-sm">
               <span>Зависшие правки ({orphanIds.length}). Исходные операции отсутствуют в данных.</span>
-              <button type="button" className="btn-ghost text-expense" onClick={clearOrphans}>Убрать зависшие правки</button>
+              <button type="button" className="btn-ghost text-expense" disabled={pushing} onClick={clearOrphans}>Убрать зависшие правки</button>
             </div>
           )}
-          {total === 0 && !orphanIds.length ? (
+          {!queueSize ? (
             <SectionEmpty variant="inline">
-              Нет неотправленных изменений — всё отправлено в Дзен-мани.
+              {pushing ? "Завершаем отправку…" : "Нет изменений для отправки."}
             </SectionEmpty>
           ) : (
             <div className="space-y-6">
@@ -683,7 +715,10 @@ function PendingChangesModal({ onClose, editId }: { onClose: () => void; editId?
                   ))}
                 </ActionGroup>
                 <ActionGroup icon={<Pencil className="w-3.5 h-3.5 text-warn" />} title="Изменено" tone={ACTION_TONE.edit} count={editItems.length}>
-                  {[...editItems].sort(firstProblems).map(({ id, tx, diff }) => (
+                  {[...editItems].sort(firstProblems).map(({ id, tx, diff }) => bases[id]?.conflict ? (
+                    <ConflictRow key={id} tx={tx} label={label(tx)}
+                      conflict={bases[id].conflict} patch={edits[id]} />
+                  ) : (
                     <Row
                       key={id}
                       t={tx}
@@ -704,7 +739,9 @@ function PendingChangesModal({ onClose, editId }: { onClose: () => void; editId?
                   ))}
                 </ActionGroup>
                 <ActionGroup icon={<Trash2 className="w-3.5 h-3.5 text-expense" />} title="Удалено" tone={ACTION_TONE.delete} count={deletedItems.length}>
-                  {deletedItems.map((t) => (
+                  {[...deletedItems].sort(firstProblems).map((t) => deletionConflicts[t.id] ? (
+                    <DeletionConflict key={t.id} tx={t} label={label(t)} shown={deletionConflicts[t.id]} />
+                  ) : (
                     <Row
                       key={t.id}
                       t={t}
@@ -773,6 +810,7 @@ function PendingChangesModal({ onClose, editId }: { onClose: () => void; editId?
 type DictActionView = "create" | "edit" | "merge" | "delete";
 
 interface DictItemView {
+  locked?: boolean;
   key: string;
   action: DictActionView;
   title: string;
@@ -874,7 +912,7 @@ function DictGroup({
   const ACTIONS: { action: DictActionView; title: string; icon: React.ReactNode }[] = [
     { action: "create", title: "Создано", icon: <Plus className="w-3.5 h-3.5 text-income" /> },
     { action: "edit", title: "Изменено", icon: <Pencil className="w-3.5 h-3.5 text-warn" /> },
-    { action: "merge", title: "Объединено", icon: <Combine className="w-3.5 h-3.5 text-accent" /> },
+    { action: "merge", title: "К объединению", icon: <Combine className="w-3.5 h-3.5 text-accent" /> },
     { action: "delete", title: "Удалено", icon: <Trash2 className="w-3.5 h-3.5 text-expense" /> },
   ];
   return (
@@ -896,6 +934,157 @@ function DictGroup({
         );
       })}
     </EntityGroup>
+  );
+}
+
+function DeletionConflict({ tx, label, shown }: { tx: Transaction; label: string; shown: ZenTransaction }) {
+  const [saving, setSaving] = useState(false);
+  const busy = useZenmoneyStore(s => s.pushStatus === "syncing" || s.status === "syncing");
+  // Снимок конфликта приходит до обновления ленты. Пока она сохраняется,
+  // не подписываем старые локальные значения как данные из облака.
+  if (busy) return (
+    <section className="py-3 space-y-2 text-sm" aria-busy="true">
+      <div className="font-medium truncate">{label}</div>
+      <p className="text-muted">Загружаем изменённую операцию из Дзен-мани…</p>
+    </section>
+  );
+  async function decide(remove: boolean) {
+    setSaving(true);
+    try {
+      await zenExclusive(async () => {
+        if (!await useDeletedStore.getState().decide(shown, remove)) {
+          toast("Операция изменилась. Проверьте её ещё раз.", { tone: "err", aboveModal: true });
+          return;
+        }
+        await useDataStore.getState().refresh();
+      });
+    } catch {
+      toast("Не удалось сохранить выбор. Проверьте очередь.", { tone: "err", aboveModal: true });
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <section className="py-3 space-y-3 text-sm">
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-medium truncate">{label}</span>
+        <Badge tone="warn">Конфликт</Badge>
+      </div>
+      <p>Вы удалили операцию здесь, а на другом устройстве её изменили. Удаление приостановлено.</p>
+      <div className="rounded-xl border border-border bg-panel2/50 p-3 space-y-1">
+        <div className="text-xs text-muted">В Дзен-мани · {formatDate(tx.date)} · {accountLabel(tx.account)}</div>
+        <div className="font-medium">{formatMoney(tx.amount, tx.currency)} · {tx.categoryFull}</div>
+        <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{shown.comment}</p>
+      </div>
+      <div className="flex flex-wrap gap-2 justify-end">
+        <button type="button" className="btn-ghost text-expense" disabled={saving || busy}
+          onClick={() => void decide(true)}>Всё равно удалить</button>
+        <button type="button" className="btn-primary" disabled={saving || busy}
+          onClick={() => void decide(false)}>Взять из Дзен-мани</button>
+      </div>
+    </section>
+  );
+}
+
+function ConflictRow({ tx, label, conflict, patch }: {
+  tx: Transaction;
+  label: string;
+  conflict: EditConflict;
+  patch: TransactionEdit;
+}) {
+  const [saving, setSaving] = useState(false);
+  const busy = useZenmoneyStore(s => s.pushStatus === "syncing" || s.status === "syncing");
+  const auto = useZenmoneyStore(s => s.pushMode === "auto");
+  const [copy, setCopy] = useState(false);
+  const fields = new Set<string>(conflict.fields);
+  const remote = { ...tx, ...conflict.cloud };
+  const local = { ...remote, ...patch };
+  const aspects = ASPECTS.filter(a => a.keys.some(k => fields.has(k)) &&
+    (a.keys.some(k => k in patch) || a.get(remote) !== a.get(local)));
+  async function choose(choice: "local" | "cloud") {
+    setSaving(true);
+    try {
+      await zenExclusive(async () => {
+        const accepted = await useEditsStore.getState().resolveConflict(tx.id, choice, conflict, patch);
+        if (!accepted) {
+          toast("Операция изменилась. Сравните версии ещё раз.", { tone: "err", aboveModal: true });
+          return;
+        }
+        await useDataStore.getState().refresh();
+      });
+    } catch {
+      toast("Не удалось сохранить выбор. Проверьте очередь.", { tone: "err", aboveModal: true });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (conflict.deleted) return (
+    <section className="py-3 space-y-3 text-sm">
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-medium truncate">{label} · {formatDate(tx.date)} · {formatMoney(tx.amount, tx.currency)}</span>
+        <Badge tone="warn">Конфликт</Badge>
+      </div>
+      <p>В Дзен-мани эту операцию удалили. Ваша правка сохранена только на этом устройстве.</p>
+      <dl className="rounded-xl border border-border bg-panel2/50 p-3 space-y-2">
+        {aspects.map(a => <div key={a.label}>
+          <dt className="text-xs text-muted">{a.label}</dt>
+          <dd className="whitespace-pre-wrap [overflow-wrap:anywhere]">{a.get(local)}</dd>
+        </div>)}
+      </dl>
+      <div className="flex flex-wrap gap-2 justify-end">
+        <button type="button" className="btn-ghost" disabled={saving || busy}
+          onClick={async () => {
+            if (await confirm({ title: "Оставить операцию удалённой?", message: "Ваша локальная правка будет потеряна.",
+              confirmLabel: "Убрать правку", tone: "danger" })) await choose("cloud");
+          }}>Оставить удалённой</button>
+        <button type="button" className="btn-primary" disabled={saving || busy}
+          onClick={() => setCopy(true)}>Создать копию…</button>
+      </div>
+      {copy && <EditTransactionModal template={local} recovery={{ id: tx.id, patch }} onClose={() => setCopy(false)} />}
+    </section>
+  );
+
+  return (
+    <section className="py-3 space-y-3" aria-label={`Выбор версии операции «${label}»`}>
+      <div className="flex items-center gap-3 text-sm">
+        <CategoryDot category={tx.category} size="w-7 h-7" />
+        <div className="min-w-0 flex-1">
+          <div className="font-medium truncate">{label}</div>
+          <div className="text-xs text-muted">{formatDate(tx.date)} · {tx.account}</div>
+        </div>
+        <Badge tone="warn">Конфликт</Badge>
+      </div>
+      <p className="text-sm">Операцию изменили на двух устройствах. Выберите, какие значения сохранить.</p>
+      <div className="grid gap-3 sm:grid-cols-2">
+        {(["local", "cloud"] as const).map(choice => {
+          const mine = choice === "local";
+          const row = mine ? local : remote;
+          return (
+            <div key={choice} className="min-w-0 flex flex-col gap-3 rounded-xl border border-border bg-panel2/50 p-3">
+              <div className="flex items-center gap-2 text-sm font-medium">
+                {mine ? <Pencil className="size-4 text-accent" /> : <CloudDownload className="size-4 text-accent" />}
+                {mine ? "На этом устройстве" : "В Дзен-мани"}
+              </div>
+              <dl className="flex-1 space-y-2">
+                {aspects.map(a => <div key={a.label}>
+                  <dt className="text-xs text-muted">{a.label}</dt>
+                  <dd className="text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">{a.get(row)}</dd>
+                </div>)}
+              </dl>
+              <button type="button" className="btn-ghost w-full text-sm" disabled={saving || busy}
+                onClick={() => void choose(choice)}>
+                {mine ? "Оставить мою версию" : "Взять из Дзен-мани"}
+              </button>
+            </div>
+          );
+        })}
+      </div>
+      <p className="text-xs text-muted">
+        {auto ? "Если оставите свою версию, она отправится автоматически." : "Если оставите свою версию, она останется в очереди на отправку."}
+        {" "}Выбор касается только показанных полей.
+      </p>
+    </section>
   );
 }
 
@@ -1021,17 +1210,21 @@ function DiffPanel({ diff, open }: { diff: FieldDiff[]; open: boolean }) {
  *  перетягивала внимание с самих изменений. Смысл несут подсказка и aria-label,
  *  а «Откатить все» в шапке остаётся с текстом — там действие одно и опасное. */
 function RevertButton({
+  blocked,
   action,
   onAction,
 }: {
   action: string;
+  blocked?: string;
   onAction: () => void | Promise<void>;
 }) {
+  const pushing = useZenmoneyStore(s => s.pushStatus === "syncing");
   return (
     <button
+      disabled={pushing || !!blocked}
       onClick={() => void onAction()}
       className="btn-icon shrink-0 opacity-70 hover:opacity-100 group-hover:opacity-100"
-      title={`${action} (локально, без облака)`}
+      title={pushing ? "Дождитесь окончания отправки" : blocked ?? `${action} (локально, без облака)`}
       aria-label={action}
     >
       <Undo2 className="w-4 h-4" />
@@ -1092,7 +1285,7 @@ function DictRow({
           )}
         </span>
         <span onClick={(e) => e.stopPropagation()}>
-          <RevertButton action="Откатить" onAction={item.revert} />
+          <RevertButton action="Откатить" blocked={item.locked ? item.note : undefined} onAction={item.revert} />
         </span>
       </div>
       {canExpand && <DiffPanel diff={item.diff!} open={!!expanded} />}

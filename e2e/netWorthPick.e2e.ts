@@ -16,7 +16,7 @@ test("снять один счёт — линия без счетов вне б�
   await page.setViewportSize({ width: 1440, height: 1000 });
   await connectZen(page, "/accounts");
   await page.getByRole("button", { name: "Совокупно" }).click();
-  const card = page.locator(".card-tray", { has: page.getByText(/Активы минус долги на каждый день/) });
+  const card = page.getByRole("region", { name: "График остатков по счетам" });
   const axis = card.locator(".recharts-yAxis");
   await expect(axis).toBeVisible();
   const before = (await axis.textContent()) ?? "";
@@ -55,7 +55,7 @@ test("старый сохранённый выбор со счётом вне б
       chartAccounts: ["acc-tbank", "acc-sber", "acc-save", "acc-usd", "acc-mortgage"],
     });
   });
-  const card = page.locator(".card-tray", { has: page.getByText(/Активы минус долги на каждый день/) });
+  const card = page.getByRole("region", { name: "График остатков по счетам" });
   // Ипотека из выбора отсечена: четыре счёта из пяти в балансе.
   await expect(card.getByRole("button", { name: /^Счета/ })).toContainText("4 из 5");
   // Шкала в тысячах: ипотеки на −2,9 млн в линии нет.

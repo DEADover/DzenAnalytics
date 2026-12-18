@@ -8,7 +8,7 @@ async function readFile(file: File) {
   const sheet = await readXlsxSheet(buffer, SHEET_OPS);
   const { columns, missing } = matchHeader(sheet);
   if (missing.length > 0) {
-    throw new Error(`В файле не хватает колонок: ${missing.join(", ")}. Скачайте шаблон и заполните его.`);
+    throw new Error(`Добавьте недостающие столбцы по шаблону: ${missing.join(", ")}.`);
   }
 
   // Форматирование и подсказки шаблона могут доходить до конца листа.
@@ -21,7 +21,7 @@ async function readFile(file: File) {
   }
   const rows = [...rowNumbers].sort((a, b) => a - b)
     .map((row) => readRow(sheet, columns, row)).filter((row) => !isBlankRow(row));
-  if (rows.length === 0) throw new Error("На листе «Операции» нет ни одной заполненной строки.");
+  if (rows.length === 0) throw new Error("На листе «Операции» нет данных. Заполните шаблон.");
   return { rows, fingerprint: fileFingerprint(file.name, buffer) };
 }
 

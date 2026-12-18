@@ -57,7 +57,7 @@ export interface PlanPatch {
 }
 
 interface Base {
-  /** id даты плана (`reminderMarker`) — ключ очереди. */
+  /** Ключ очереди — id даты, а для создания и правки самого правила — id плана. */
   markerId: string;
   /** День даты плана и подпись — для списка изменений, когда даты в кэше уже нет. */
   date: string;
@@ -71,6 +71,8 @@ export type PlanAction =
   | (Base & { kind: "link"; txId: string })
   /** Правка одной даты или всей цепочки (с этой даты и дальше). */
   | (Base & { kind: "edit"; scope: "date" | "chain"; patch: PlanPatch; schedule?: PlanReschedule })
+  /** Правка самого правила без изменения дат (в том числе уже исполненных). */
+  | (Base & { kind: "edit"; scope: "rule"; patch: Pick<PlanPatch, "merchant" | "payee" | "comment">; schedule?: never })
   /**
    * Новый план — «Сделать регулярной» (`lib/planCreate`). Ключ — id правила;
    * правило и даты собраны заранее, с готовыми id: повторная отправка не
@@ -219,6 +221,11 @@ export function applyPlanActions(
 
   for (const a of actions) {
     if (a.kind === "create") continue;
+    if (a.kind === "edit" && a.scope === "rule") {
+      const rule = nextReminders.get(a.markerId);
+      if (rule) nextReminders.set(rule.id, { ...rule, ...a.patch });
+      continue;
+    }
     const m = byId.get(a.markerId);
     if (!m) continue;
     if (a.kind === "fact" || a.kind === "link") {
@@ -362,7 +369,7 @@ export function buildPlanPush(
   const kept: PlanAction[] = [];
   const links: PlanPush["links"] = [];
   for (const a of base.rest) {
-    if (!byId.has(a.markerId)) {
+    if (!(a.kind === "edit" && a.scope === "rule") && !byId.has(a.markerId)) {
       doneIds.push(a.markerId);
       continue;
     }

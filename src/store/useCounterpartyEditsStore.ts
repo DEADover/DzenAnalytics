@@ -26,13 +26,24 @@ interface Persisted {
   renames: Record<string, string>;
   created: NewCounterparty[];
   deleted: string[];
+  /** Подмножество deleted из очистки. Удалять только пока запись пустая и название прежнее. */
+  cleanup: Record<string, string>;
   /** Duplicate merchant id → the id that keeps the operations. */
   merges: Record<string, string>;
 }
 
 const KEY = "counterpartyEdits";
 
+export interface CounterpartyChanges {
+  /** Создание и все переносы к новой записи сохраняются одной правкой очереди. */
+  newTarget?: NewCounterparty;
+  pairs?: { id: string; survivorId: string }[];
+  removeIds?: string[];
+  cleanup?: Record<string, string>;
+}
+
 interface State extends Persisted {
+  applyChanges: (changes: CounterpartyChanges, expected?: State) => Promise<void>;
   loaded: boolean;
   hydrate: () => Promise<void>;
   /** Rename a cached merchant. Passing the cached title clears the overlay. */
@@ -67,11 +78,11 @@ interface State extends Persisted {
     createdIds?: string[];
     deletedIds?: string[];
     mergedIds?: string[];
-  }, sent?: Pick<Persisted, "renames" | "created">) => Promise<void>;
+  }, sent?: Pick<Persisted, "renames" | "created"> & Partial<Pick<Persisted, "merges">>) => Promise<void>;
   clearAll: () => Promise<void>;
 }
 
-const EMPTY: Persisted = { renames: {}, created: [], deleted: [], merges: {} };
+const EMPTY: Persisted = { renames: {}, created: [], deleted: [], cleanup: {}, merges: {} };
 
 /** Действия по одному — без гонки «прочитал → записал» (lib/serialQueue). */
 const queue = serialQueue();
@@ -87,6 +98,7 @@ export const useCounterpartyEditsStore = create<State>((set, get) => {
       renames: s.renames,
       created: s.created,
       deleted: s.deleted,
+      cleanup: s.cleanup,
       merges: s.merges,
     };
   }
@@ -100,7 +112,8 @@ export const useCounterpartyEditsStore = create<State>((set, get) => {
       set({
         renames: data?.renames ?? {},
         created: Array.isArray(data?.created) ? data.created : [],
-        deleted: Array.isArray(data?.deleted) ? data.deleted : [],
+        cleanup: data?.cleanup ?? {},
+      deleted: Array.isArray(data?.deleted) ? data.deleted : [],
         merges: data?.merges ?? {},
         loaded: true,
       });
@@ -130,6 +143,7 @@ export const useCounterpartyEditsStore = create<State>((set, get) => {
     removeManyNew: (ids) => queue(async () => {
       const drop = new Set(ids);
       const s = snapshot();
+      if (Object.values(s.merges).some(id => drop.has(id))) throw new Error("Сначала отмените перенос операций");
       const created = s.created.filter((c) => !drop.has(c.id));
       if (created.length === s.created.length) return;
       const renames = { ...s.renames };
@@ -137,33 +151,7 @@ export const useCounterpartyEditsStore = create<State>((set, get) => {
       await persist({ ...s, renames, created });
     }),
 
-    remove: (id) => queue(async () => {
-      const s = snapshot();
-      const isDraft = s.created.some((c) => c.id === id);
-      if (isDraft) {
-        // Never pushed → just drop the draft (and any rename on it).
-        const renames = { ...s.renames };
-        delete renames[id];
-        await persist({
-          ...s,
-          renames,
-          created: s.created.filter((c) => c.id !== id),
-        });
-        return;
-      }
-      if (s.deleted.includes(id)) return;
-      // A pending rename is moot once the row is being deleted, as is a merge
-      // INTO it — those duplicates would otherwise be re-pointed at a row that
-      // no longer exists.
-      const renames = { ...s.renames };
-      delete renames[id];
-      const merges = { ...s.merges };
-      delete merges[id];
-      for (const [dup, survivor] of Object.entries(merges)) {
-        if (survivor === id) delete merges[dup];
-      }
-      await persist({ ...s, renames, merges, deleted: [...s.deleted, id] });
-    }),
+    remove: (id) => get().applyChanges({ removeIds: [id] }),
 
     restore: (id) => queue(async () => {
       const s = snapshot();
@@ -171,27 +159,54 @@ export const useCounterpartyEditsStore = create<State>((set, get) => {
       const wasMerged = merges[id] !== undefined;
       delete merges[id];
       if (!s.deleted.includes(id) && !wasMerged) return;
-      await persist({ ...s, merges, deleted: s.deleted.filter((d) => d !== id) });
+      const cleanup = { ...s.cleanup };
+      delete cleanup[id];
+      await persist({ ...s, merges, cleanup, deleted: s.deleted.filter((d) => d !== id) });
     }),
 
     merge: async (id, survivorId) => {
       await get().mergeMany([{ id, survivorId }]);
     },
 
-    mergeMany: (pairs) => queue(async () => {
+    mergeMany: (pairs) => get().applyChanges({ pairs }),
+
+    // Проверяем всю пачку перед единственной записью. Нельзя удалить цель
+    // предыдущего объединения или построить цепочку, которую отвергнет push.
+    applyChanges: ({ pairs = [], removeIds = [], cleanup = {}, newTarget }, expected) => queue(async () => {
+      if (expected && get() !== expected) throw new Error("Справочник изменился");
+      const removed = new Set([...removeIds, ...Object.keys(cleanup)]);
+      if (!pairs.length && !removed.size && !newTarget) return;
       const s = snapshot();
       const merges = { ...s.merges };
       const renames = { ...s.renames };
-      const drafts = new Set(s.created.map((c) => c.id));
+      const drafts = new Set(s.created.map(c => c.id));
       const deleted = new Set(s.deleted);
-      for (const { id, survivorId } of pairs) {
-        // A draft has no cloud row and no operations — nothing to fold.
-        if (id === survivorId || drafts.has(id) || drafts.has(survivorId)) continue;
-        if (deleted.has(id) || deleted.has(survivorId)) continue;
-        merges[id] = survivorId;
-        delete renames[id]; // the row is going away — its rename is moot
+      const destinations = new Set([...Object.values(merges), ...pairs.map(p => p.survivorId)]);
+      if (newTarget && (!newTarget.title.trim() || !newTarget.id || drafts.has(newTarget.id) ||
+          !pairs.length || pairs.some(p => p.survivorId !== newTarget.id))) {
+        throw new Error("Проверьте нового контрагента и выбранные записи");
       }
-      await persist({ ...s, renames, merges });
+      for (const id of removed) {
+        if (destinations.has(id) || merges[id]) throw new Error("Запись участвует в объединении");
+        if (Object.hasOwn(cleanup, id) && (drafts.has(id) || deleted.has(id) || renames[id])) {
+          throw new Error("Запись изменилась после выбора");
+        }
+        if (!drafts.has(id)) deleted.add(id);
+        delete renames[id];
+      }
+      for (const { id, survivorId } of pairs) {
+        if (destinations.has(id) || drafts.has(id) || drafts.has(survivorId) ||
+            deleted.has(id) || deleted.has(survivorId) || merges[id] || merges[survivorId]) {
+          throw new Error("Нельзя объединить выбранные записи");
+        }
+        merges[id] = survivorId;
+        delete renames[id];
+      }
+      const created = removed.size ? s.created.filter(c => !removed.has(c.id)) : s.created;
+      await persist({
+        renames, merges, deleted: [...deleted], cleanup: { ...s.cleanup, ...cleanup },
+        created: newTarget ? [...created, newTarget] : created,
+      });
     }),
 
     clearPushed: ({
@@ -207,14 +222,19 @@ export const useCounterpartyEditsStore = create<State>((set, get) => {
         delete renames[id];
       }
       const merges = { ...s.merges };
-      for (const id of mergedIds) delete merges[id];
+      for (const id of mergedIds) {
+        if (!sent?.merges || sent.merges[id] === merges[id]) delete merges[id];
+      }
       const createdDrop = new Set(createdIds);
       const sentCreated = sent && new Map(sent.created.map((item) => [item.id, item]));
       const deletedDrop = new Set(deletedIds);
+      const cleanup = { ...s.cleanup };
+      for (const id of deletedDrop) delete cleanup[id];
       await persist({
         renames,
         merges,
         created: s.created.filter((c) => !createdDrop.has(c.id) || (sentCreated && !sameEntry(c, sentCreated.get(c.id)))),
+        cleanup,
         deleted: s.deleted.filter((d) => !deletedDrop.has(d)),
       });
     }),
@@ -227,7 +247,7 @@ export const useCounterpartyEditsStore = create<State>((set, get) => {
 
 /** How many counterparty changes are waiting to go to the cloud. Shared by the
  *  auto-push scheduler and the «В очереди» counter so both count the same way. */
-export function countCounterpartyPending(s: Persisted): number {
+export function countCounterpartyPending(s: Omit<Persisted, "cleanup">): number {
   return (
     Object.keys(s.renames).length +
     s.created.length +
@@ -244,12 +264,14 @@ export async function loadCounterpartyEdits(): Promise<Persisted> {
       renames: s.renames,
       created: s.created,
       deleted: s.deleted,
+      cleanup: s.cleanup,
       merges: s.merges,
     };
   const disk = await db.loadJSON<Partial<Persisted>>(KEY);
   return {
     renames: disk?.renames ?? {},
     created: Array.isArray(disk?.created) ? disk.created : [],
+    cleanup: disk?.cleanup ?? {},
     deleted: Array.isArray(disk?.deleted) ? disk.deleted : [],
     merges: disk?.merges ?? {},
   };

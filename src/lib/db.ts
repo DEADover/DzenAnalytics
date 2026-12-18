@@ -176,3 +176,13 @@ export async function clearAllExcept(keepKeys: string[]): Promise<void> {
   await tx.done;
   announceWrite(EVERYTHING_KEY);
 }
+
+/** Проверка и изменение связанных очередей в одной транзакции IndexedDB. */
+export async function updateMetaTogether(keys: readonly string[], transform: (values: unknown[]) => unknown[]) {
+  const db = await getDB();
+  const tx = db.transaction("meta", "readwrite");
+  const values = await Promise.all(keys.map(key => tx.store.get(key)));
+  const next = transform(values);
+  await Promise.all([...keys.map((key,i) => tx.store.put(next[i],key)), tx.done]);
+  keys.forEach(announceWrite);
+}

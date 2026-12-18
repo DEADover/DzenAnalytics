@@ -24,31 +24,19 @@ export interface DictionaryCounts {
 }
 
 export function useDictionaryCounts(): DictionaryCounts {
-  // Пересчитываем после синхронизации — справочник мог приехать другим.
-  const serverTimestamp = useZenmoneyStore((s) => s.serverTimestamp);
+  // Счётчики и строки должны меняться вместе, в том числе после локальной
+  // записи кэша, когда метка времени на сервере осталась прежней.
+  const cached = useSyncExternalStore(subscribeZenCache, peekZenCache, peekZenCache);
   const newCats = useNewCategoriesStore((s) => s.items);
   const created = useCounterpartyEditsStore((s) => s.created);
-  const [cached, setCached] = useState<{ tags: number; merchants: number } | null>(
-    null
-  );
-
-  useEffect(() => {
-    let alive = true;
-    void getZenCache().then((cache) => {
-      if (!alive) return;
-      setCached(
-        cache ? { tags: cache.tags.length, merchants: cache.merchants.length } : null
-      );
-    });
-    return () => {
-      alive = false;
-    };
-  }, [serverTimestamp]);
+  useEffect(() => { void getZenCache(); }, []);
 
   if (!cached) return { categories: null, counterparties: null };
   return {
-    categories: cached.tags + newCats.length,
-    counterparties: cached.merchants + created.length,
+    categories: cached.tags.length + newCats.length,
+    counterparties: created.length
+      ? new Set([...cached.merchants, ...created].map(m => m.id)).size
+      : cached.merchants.length,
   };
 }
 
@@ -64,6 +52,12 @@ const cachedMerchants = () => peekZenCache()?.merchants;
  * синхронизации): тогда делить получателей не на что.
  */
 export function useCounterpartyTitles(): Set<string> {
+  const titles = useDirectoryTitles();
+  return useMemo(() => titles ?? new Set<string>(), [titles]);
+}
+
+/** null — справочник Дзен-мани недоступен, например при работе с CSV. */
+export function useDirectoryTitles(): Set<string> | null {
   const merchants = useSyncExternalStore(subscribeZenCache, cachedMerchants, cachedMerchants);
   const created = useCounterpartyEditsStore((s) => s.created);
   const renames = useCounterpartyEditsStore((s) => s.renames);
@@ -75,9 +69,10 @@ export function useCounterpartyTitles(): Set<string> {
   }, []);
 
   return useMemo(() => {
+    if (!merchants) return null;
     const out = new Set<string>();
     const removed = new Set(deleted);
-    for (const { id, title } of [...(merchants ?? []), ...created]) {
+    for (const { id, title } of [...merchants, ...created]) {
       if (!removed.has(id) && !merges[id]) out.add(renames[id] ?? title);
     }
     return out;

@@ -1,8 +1,12 @@
 import { useMemo, useState } from "react";
+import { usePayeeOptions } from "../hooks/usePayeeOptions";
+import { CounterpartyStatus } from "./CounterpartyStatus";
+import { toast } from "../store/useToastStore";
 import { Layers } from "lucide-react";
 import { Combobox } from "./Combobox";
 import { HashtagTextarea } from "./HashtagTextarea";
 import { bulkEditWithUndo } from "../lib/undoable";
+import { operationError } from "../lib/noticeText";
 import { pluralOps } from "../lib/plural";
 import { extractHashtags } from "../lib/aggregations";
 import { useCategoryDictionary } from "../hooks/useCategoryDictionary";
@@ -55,14 +59,14 @@ export function BulkEditModal({ selected, allTransactions, onApplied, onClose }:
   // Categories come from the dictionary as well as the dataset, so a category
   // created in Справочники can be used before it has a single operation.
   const dict = useCategoryDictionary();
+  const payees = usePayeeOptions(allTransactions, category);
 
-  const { categoryOptions, subcatByCategory, payeeOptions, tagOptions } = useMemo(() => {
+  const { categoryOptions, subcatByCategory, tagOptions } = useMemo(() => {
     const cats = new Set<string>(dict.roots);
     const subByCat = new Map<string, Set<string>>();
     for (const [root, subs] of dict.subsByRoot) {
       subByCat.set(root, new Set(subs));
     }
-    const payees = new Set<string>();
     const tags = new Set<string>();
     for (const t of allTransactions) {
       if (t.category) cats.add(t.category);
@@ -74,15 +78,12 @@ export function BulkEditModal({ selected, allTransactions, onApplied, onClose }:
         }
         bucket.add(t.subcategory);
       }
-      const p = (t.brand || t.payee || "").trim();
-      if (p) payees.add(p);
       for (const h of extractHashtags(t.comment)) tags.add(h);
     }
     const cmp = (a: string, b: string) => a.localeCompare(b, "ru");
     return {
       categoryOptions: Array.from(cats).sort(cmp),
       subcatByCategory: subByCat,
-      payeeOptions: Array.from(payees).sort(cmp),
       tagOptions: Array.from(tags).sort(cmp),
     };
   }, [allTransactions, dict]);
@@ -118,9 +119,11 @@ export function BulkEditModal({ selected, allTransactions, onApplied, onClose }:
     if (Object.keys(patch).length === 0 && !append) return;
     setSaving(true);
     try {
-      await bulkEditWithUndo([...selected], patch, append);
+      if (!await bulkEditWithUndo([...selected], patch, append)) return;
       onApplied();
       onClose();
+    } catch (error) {
+      toast(operationError(error, "Не удалось сохранить изменения. Проверьте выбранные операции."), {tone: "err", aboveModal: true});
     } finally {
       setSaving(false);
     }
@@ -158,10 +161,13 @@ export function BulkEditModal({ selected, allTransactions, onApplied, onClose }:
 
         {/* Payee */}
         <div>
-          <label className="label block mb-1">Контрагент</label>
+          <div className="mb-1 flex items-center gap-1.5">
+            <label className="label">Контрагент</label>
+            <CounterpartyStatus value={payee} directory={payees.directory} />
+          </div>
           <Combobox
             value={payee}
-            options={payeeOptions}
+            {...payees.props}
             onChange={setPayee}
             placeholder="Контрагент без изменений"
             maxHeight="200px"

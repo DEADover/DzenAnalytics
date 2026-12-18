@@ -26,6 +26,7 @@ import { buildCategoryPlan } from "../lib/categoryPlan";
 import { Segmented } from "../components/Segmented";
 import { EmptyState } from "../components/EmptyState";
 import { GlobalFilters } from "../components/GlobalFilters";
+import { DictionaryLink } from "../components/DictionaryLink";
 import { PageHeader } from "../components/PageHeader";
 import { CategorySunburst } from "../components/CategorySunburst";
 import { CategoryTable } from "../components/CategoryTable";
@@ -602,6 +603,8 @@ export function CategoriesPage() {
       <PageHeader
         icon={PieChartIcon}
         title="Категории"
+        compactRight
+        right={<DictionaryLink dictionary="categories" />}
       />
       <GlobalFilters />
 

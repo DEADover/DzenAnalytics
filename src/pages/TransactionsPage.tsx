@@ -170,7 +170,7 @@ export function TransactionsPage() {
   const base = useDataStore((s) => s.rates.base);
   const deletedCount = useDeletedStore((s) => s.deletedIds.length);
   const purgeDeleted = useDataStore((s) => s.purgeDeleted);
-  const zenToken = useZenmoneyStore((s) => s.token);
+  const zenLoaded = useZenmoneyStore((s) => s.loaded);
   const [trashOpen, setTrashOpen] = useState(false);
   const trashRef = useRef<HTMLDivElement>(null);
 
@@ -320,8 +320,7 @@ export function TransactionsPage() {
   async function deleteBulk() {
     const ids = Array.from(selected);
     if (ids.length === 0) return;
-    await deleteWithUndo(ids);
-    setSelected(new Set());
+    if (await deleteWithUndo(ids)) setSelected(new Set());
   }
 
   const filtered = useMemo(
@@ -575,7 +574,10 @@ export function TransactionsPage() {
     return Array.from(groups.entries());
   }, [visible, byDate]);
 
-  if (transactions.length === 0) return <EmptyState />;
+  // Даже без операций подключённому аккаунту доступны добавление и планы.
+  if (!transactions.length && !apiConnected) {
+    return zenLoaded ? <EmptyState /> : <div role="status">Загрузка…</div>;
+  }
 
   const showingTail = visibleCount < feedRows.length;
 
@@ -760,7 +762,7 @@ export function TransactionsPage() {
                   сам, и остаётся простая ссылка без счётчика: номера наших
                   удалений копятся всю жизнь, и число на значке только росло бы. */}
               <div ref={trashRef} className="relative">
-                {deletedCount > 0 && !zenToken ? (
+                {deletedCount > 0 && !apiConnected ? (
                   <button
                     type="button"
                     onClick={() => setTrashOpen((o) => !o)}
@@ -978,9 +980,9 @@ export function TransactionsPage() {
           // одновременно.
           onSplit={
             apiConnected
-              ? () => {
+              ? (comment) => {
                   setEditing(null);
-                  setSplitting(editing);
+                  setSplitting({ ...editing, comment });
                 }
               : undefined
           }

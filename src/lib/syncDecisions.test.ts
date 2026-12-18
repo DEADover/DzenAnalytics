@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { autoSyncDue, canSkipEmptySync, pushGate, settleFailure, syncSummary, PUSH_RECHECK_MS } from "./syncDecisions";
+import { autoSyncDue, canSkipEmptySync, pushGate, settleFailure, syncCounts, syncSummary, PUSH_RECHECK_MS } from "./syncDecisions";
 import { backoffMs, type SyncFailure } from "./syncDiagnostics";
 
 const gate = (over: Partial<Parameters<typeof pushGate>[0]> = {}) =>
@@ -34,6 +34,14 @@ describe("pushGate — когда автоматической отправке 
   it("всё, что ждало, отменили — отправлять нечего", () => {
     expect(gate({ pending: false })).toEqual({ action: "drop" });
   });
+});
+
+it("удалённые операции не прибавляются к обновлённым или к повторным удалениям", () => {
+  expect(syncCounts({
+    transaction: [{ id: "1", deleted: true }, { id: "2", deleted: false }, { id: "3", deleted: false }],
+    deletion: [{ id: "1", object: "transaction" }, { id: "2", object: "transaction" }, { id: "3", object: "merchant" }],
+  })).toEqual({ changed: 1, deleted: 3, deletedTransactions: 2 });
+  expect(syncCounts({ transaction: [{ id: "1", deleted: true }] })).toEqual({ changed: 0, deleted: 1, deletedTransactions: 1 });
 });
 
 const failure = (streak: number, at: string): SyncFailure => ({
@@ -103,8 +111,12 @@ describe("журнал и серия ошибок", () => {
     const fmt = (n: number) => String(n);
     expect(syncSummary(true, 5, 1, fmt)).toBe("Загружено заново");
     expect(syncSummary(false, 0, 0, fmt)).toBe("Без изменений");
-    expect(syncSummary(false, 3, 0, fmt)).toBe("+3 новых/изменённых");
-    expect(syncSummary(false, 0, 2, fmt)).toBe("+0 новых/изменённых, 2 удалено");
+    expect(syncSummary(false, 3, 0, fmt)).toBe("Получено операций: 3");
+    expect(syncSummary(false, 0, 2, fmt)).toBe("Удалено записей: 2");
+    expect(syncSummary(false, 0, 0, fmt, 0, true)).toBe("Данные обновлены");
+    expect(syncSummary(false, 0, 0, fmt, 1)).toContain("Конфликтов: 1");
+    expect(syncSummary(false, 2, 1, fmt, 2)).toContain("Конфликтов: 2");
+    expect(syncSummary(true, 5, 1, fmt, 3)).toContain("Конфликтов: 3");
   });
 
   it("удачная синхронизация обнуляет серию, но запись оставляет", () => {

@@ -3,6 +3,7 @@ import {
   backoffMs,
   describeFailure,
   failureDetails,
+  failureNotice,
   failureImpact,
   formatSyncReport,
   friendlyFailure,
@@ -210,5 +211,35 @@ describe("отчёт", () => {
     expect(text).toContain("Данные Дзен-мани в браузере: нет");
     expect(text).toContain("Очередь правок: пусто");
     expect(text).toContain("Место сайта в браузере: неизвестно");
+  });
+});
+
+describe("короткие сообщения синхронизации", () => {
+  const push = { ...ctx, kind: "push" as const, stage: "push-send" as const };
+  it.each([new TypeError("Failed to fetch"), new ZenTimeoutError("headers", 60_000), new ZenApiError("private", 500)])(
+    "при потере ответа после отправки предлагает сверку, без обещания повтора", (e) => {
+      const notice = failureNotice(describeFailure(e, push));
+      expect(notice).toContain("полную синхронизацию");
+      expect(notice).toContain("проверьте очередь");
+      expect(notice).not.toContain("private");
+      expect(notice.length).toBeLessThan(110);
+    }
+  );
+  it("при сбое переноса настроек не отправляет в журнал, где нет такой записи", () => {
+    const f = describeFailure(new ZenApiError("private", 403), { ...ctx, stage: "cloud" });
+    expect(failureNotice(f)).toContain("перенести настройки");
+    expect(failureNotice(f)).not.toMatch(/журнал|private/);
+    expect(friendlyFailure(f)).not.toContain("журнал");
+  });
+  it("при загрузке без сети предлагает проверить соединение", () => {
+    const f = describeFailure(new TypeError("Failed to fetch"), ctx);
+    expect(failureNotice(f)).toContain("интернету");
+    expect(friendlyFailure(f)).toContain("VPN");
+  });
+  it("сохраняет существенные указания об аккаунте, паузе и хранении данных", () => {
+    const f = describeFailure(new ZenApiError("private", 401), ctx);
+    expect(failureNotice(f)).toContain("тот же аккаунт");
+    expect(failureNotice({ ...f, status: 429, retryAfterMs: 60100 })).toContain("61 с");
+    expect(failureNotice({ ...f, status: null, name: "QuotaExceededError" })).toContain("Не очищайте");
   });
 });

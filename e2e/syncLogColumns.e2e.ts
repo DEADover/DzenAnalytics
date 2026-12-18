@@ -2,7 +2,41 @@
  * Журнал синхронизаций: итог записи («Без изменений», «+N новых/изменённых»,
  * «Отправлено: N») — своим столбцом «Результат», а не хвостом к типу.
  */
-import { test, expect, connectZen } from "./harness";
+import { test, expect, connectZen, setPushMode } from "./harness";
+
+test("пустая отправка не попадает в журнал, а пропуски остаются видны", async ({ page }) => {
+  await connectZen(page, "/settings?tab=source");
+  await setPushMode(page, "manual");
+  await page.evaluate(async () => {
+    type Log = typeof import("../src/store/useSyncLogStore");
+    const { __store } = window as unknown as { __store: (name: string) => Promise<Log> };
+    const { append } = (await __store("useSyncLogStore")).useSyncLogStore.getState();
+    // Журнал предыдущей версии до перезагрузки.
+    const push = { kind: "push", title: "Отправка правок" } as const;
+    await append({ ...push, status: "ok", summary: "Нет изменений для отправки" });
+    await append({ ...push, status: "partial", summary: "Нет изменений для отправки. Пропущено: 1",
+      details: { skipped: [{ id: "sample", reason: "Категория удалена" }] } });
+  });
+  await page.reload();
+  const debug = page.getByRole("region", { name: "Отладка" });
+  const journal = debug.getByRole("button", { name: /^Журнал синхронизаций/ });
+  await journal.click();
+  const rows = debug.locator("tbody tr");
+  await expect(rows.filter({ hasText: "Пропущено: 1" })).toHaveCount(1);
+  await expect(rows).toHaveCount(2);
+  const result = await page.evaluate(async () => {
+    type Zen = { useZenmoneyStore: { getState(): { pushPendingEdits(): Promise<unknown> } } };
+    const { __store } = window as unknown as { __store: (name: string) => Promise<Zen> };
+    return (await __store("useZenmoneyStore")).useZenmoneyStore.getState().pushPendingEdits();
+  });
+  expect(result).toMatchObject({ pushed: 0, created: 0, skipped: [] });
+  await expect(journal).toContainText("2 записи");
+  await expect(rows.filter({ hasText: "Отправка правок" })).toHaveCount(1);
+  await expect(rows.filter({ hasText: /синхронизация/i })).toHaveCount(1);
+  if (process.env.E2E_SHOTS) {
+    await debug.screenshot({ animations: "disabled", path: `${process.env.E2E_SHOTS}/sync-log-filtered.png` });
+  }
+});
 
 test("журнал раскрывается под своим заголовком на всю ширину", async ({ page }) => {
   await connectZen(page, "/settings?tab=source");
@@ -107,4 +141,40 @@ test("история синхронизаций доступна в раздел
   const table = debug.getByRole("table");
   await expect(table.getByRole("columnheader", { name: /Результат/ })).toBeVisible();
   await expect(table.locator("tbody tr").first().locator("td").first()).toHaveText(/синхронизация/i);
+});
+
+test("страницы журнала доступны после раскрытия и сохраняются при сворачивании", async ({ page }) => {
+  await connectZen(page, "/settings?tab=source");
+  await page.evaluate(async () => {
+    type Log = typeof import("../src/store/useSyncLogStore");
+    const { __store } = window as unknown as { __store: (name: string) => Promise<Log> };
+    const { append } = (await __store("useSyncLogStore")).useSyncLogStore.getState();
+    for (let i = 1; i <= 20; i++) {
+      await append({ kind: "push", status: "ok", title: "Отправка правок", summary: `Создано: ${i}` });
+    }
+  });
+  const debug = page.getByRole("region", { name: "Отладка" });
+  const journal = debug.getByRole("button", { name: /^Журнал синхронизаций/ });
+  const next = debug.getByRole("button", { name: "Следующая" });
+  const prev = debug.getByRole("button", { name: "Предыдущая" });
+  const rows = debug.getByRole("table").locator("tbody tr");
+  await expect(next).toHaveCount(0);
+  await journal.click();
+  await expect(prev).toBeDisabled();
+  await expect(rows.first()).toContainText("Создано: 20");
+  await next.click();
+  await expect(rows.first()).toContainText("Создано: 10");
+  await journal.click();
+  await expect(next).toHaveCount(0);
+  await journal.click();
+  await expect(debug.getByText("Страница 2 из 3")).toBeVisible();
+  await next.press("Enter");
+  await expect(rows).toHaveCount(1);
+  await expect(next).toBeDisabled();
+  await prev.click();
+  await expect(debug.getByText("Страница 2 из 3")).toBeVisible();
+  await debug.getByRole("button", { name: "Записей на странице" }).click();
+  await debug.getByRole("option", { name: "20", exact: true }).click();
+  await expect(debug.getByText("Страница 1 из 2")).toBeVisible();
+  await expect(rows).toHaveCount(20);
 });

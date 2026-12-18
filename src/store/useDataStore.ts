@@ -39,6 +39,7 @@ import { getZenCache } from "../lib/zenCacheMemo";
 import { fillAccountKeys } from "../lib/accountKey";
 import type { ZenTransaction } from "../lib/zenmoney";
 import { loadDrafts, useDraftsStore } from "./useDraftsStore";
+import { loadCounterpartyEdits } from "./useCounterpartyEditsStore";
 import { draftsToTransactions } from "../lib/draftsMap";
 import { onMembersVisibilityChange, useMembersStore } from "./useMembersStore";
 
@@ -128,7 +129,11 @@ interface DataState {
   requestRateDates: (dates: string[]) => void;
   /** Убрать предупреждение о недогруженных курсах, ничего не перезапрашивая. */
   dismissHistRatesWarning: () => void;
-  setTransactions: (txs: Transaction[], meta: ImportMeta) => Promise<void>;
+  setTransactions: (
+    txs: Transaction[],
+    meta: ImportMeta,
+    afterPersist?: () => Promise<void>
+  ) => Promise<void>;
   mergeTransactions: (
     incoming: Transaction[],
     meta: ImportMeta
@@ -285,7 +290,10 @@ async function loadDraftRows(
   const cache = await getZenCache();
   const seen = new Set(existing.map((t) => t.id));
   const hist = useDataStore.getState().histDayRates;
-  return draftsToTransactions(drafts, cache)
+  const { created, renames } = await loadCounterpartyEdits();
+  const localTitles = new Map(created.map(m => [m.id, m.title]));
+  for (const [id, title] of Object.entries(renames)) localTitles.set(id, title);
+  return draftsToTransactions(drafts, cache, localTitles)
     .filter((t) => !seen.has(t.id))
     .map((t) => ({
       ...t,
@@ -766,7 +774,7 @@ export const useDataStore = create<DataState>((set, get) => ({
 
   dismissHistRatesWarning: () => set({ histRatesUnavailable: 0 }),
 
-  setTransactions: async (txs, meta) => {
+  setTransactions: async (txs, meta, afterPersist) => {
     const rates = ensureCurrenciesInRates(get().rates, txs);
     if (rates !== get().rates) await db.saveRates(rates);
     // Синхронизация Дзен-мани приходит сюда ПОЛНЫМ набором, поэтому «новые»
@@ -784,6 +792,9 @@ export const useDataStore = create<DataState>((set, get) => ({
     raw = restoreRuleCategories(raw);
     await db.saveTransactions(raw);
     await db.saveImportMeta(meta);
+    // Подтверждённые правки снимаем с очереди только после записи ленты,
+    // но до применения правил и оставшихся локальных правок.
+    if (afterPersist) await afterPersist();
     await autoApplyToNew(raw, previousIds);
     await runScheduledRules(raw);
     const final = await finalize(raw, rates);
@@ -882,7 +893,8 @@ export const useDataStore = create<DataState>((set, get) => ({
   refresh: async () => {
     const { transactionsRaw: raw, rates } = get();
     const final = await finalize(raw, rates);
-    set({ transactions: final });
+    // Пока читали правки, загрузка могла уже заменить пустой исходный набор.
+    if (get().transactionsRaw === raw) set({ transactions: final });
   },
 
   deleteTransaction: async (id) => {
@@ -998,6 +1010,22 @@ export const useDataStore = create<DataState>((set, get) => ({
 // Сменилось, чьё видно (кто вы, прятать ли чужие личные счета), — операции
 // пересобираются из неизменного сырого набора. После сброса списка счетов.
 onMembersVisibilityChange(() => useDataStore.getState().refresh(), 1);
+
+/** Восстановление из истории браузера без повторного запуска правил и синхронизации. */
+export async function restoreEmptyFeed(): Promise<void> {
+  const before = useDataStore.getState();
+  if (!before.loaded || before.transactions.length) return;
+  if (before.transactionsRaw.length) return before.refresh();
+
+  const [stored, importMeta] = await Promise.all([db.loadTransactions(), db.loadImportMeta()]);
+  if (!stored.length) return;
+  const raw = restoreRuleCategories(recalcBase(stored, before.rates, before.histDayRates));
+  const transactions = await finalize(raw, before.rates);
+  // Не перезаписываем более свежую синхронизацию, очистку или добавление операции.
+  const now = useDataStore.getState();
+  if (now.transactionsRaw !== before.transactionsRaw || now.transactions !== before.transactions) return;
+  useDataStore.setState({ transactionsRaw: raw, transactions, importMeta });
+}
 
 /**
  * Операция по id в том виде, в каком она пришла из облака или файла, — без

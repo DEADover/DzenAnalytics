@@ -44,8 +44,7 @@ function startsWith(head: Uint8Array, magic: readonly number[]): boolean {
 async function gunzip(buf: ArrayBuffer): Promise<string> {
   if (typeof DecompressionStream === "undefined") {
     throw new Error(
-      "Этот браузер не умеет распаковывать .gz. Распакуйте файл вручную и " +
-        "загрузите .json — содержимое подойдёт как есть."
+      "Распакуйте архив .gz вручную и загрузите файл JSON."
     );
   }
   const stream = new Blob([buf])
@@ -55,8 +54,7 @@ async function gunzip(buf: ArrayBuffer): Promise<string> {
     return await new Response(stream).text();
   } catch (e) {
     throw new Error(
-      "Архив .gz не распаковался — возможно, файл скачался не полностью. " +
-        "Скачайте его заново.",
+      "Не удалось распаковать архив .gz. Скачайте его заново.",
       { cause: e }
     );
   }
@@ -80,8 +78,7 @@ async function unzipJson(buf: ArrayBuffer): Promise<string> {
     files = unzipSync(new Uint8Array(buf));
   } catch (e) {
     throw new Error(
-      "Архив .zip не распаковался — возможно, файл скачался не полностью. " +
-        "Скачайте его заново.",
+      "Не удалось распаковать архив .zip. Скачайте его заново.",
       { cause: e }
     );
   }
@@ -104,8 +101,8 @@ async function unzipJson(buf: ArrayBuffer): Promise<string> {
   if (!pick) {
     throw new Error(
       json.length > 1
-        ? `В архиве несколько json (${json.length}) — распакуйте и загрузите нужный.`
-        : "В архиве нет json — распакуйте и загрузите файл снимка."
+        ? `В архиве несколько файлов JSON (${json.length}). Распакуйте архив и выберите нужный файл.`
+        : "В архиве нет файла JSON. Выберите другой архив."
     );
   }
   return strFromU8(files[pick]);

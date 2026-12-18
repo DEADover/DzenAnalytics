@@ -4,7 +4,8 @@ import { TODAY } from "./fixtures/zenAccount";
 
 test.use({ reducedMotion: "reduce" });
 const graph = (page: Page) => page.getByRole("region", { name: "График остатков по счетам" });
-const side = (page: Page) => page.getByRole("switch", { name: "График справа" });
+const side = (page: Page) => page.getByRole("radio", { name: "График справа" });
+const below = (page: Page) => page.getByRole("radio", { name: "График снизу" });
 const row = (page: Page, name: string) => page.locator("table.acc-table").getByRole("row")
   .filter({ has: page.getByText(name, { exact: true }) });
 async function shot(page: Page, name: string) {
@@ -12,6 +13,16 @@ async function shot(page: Page, name: string) {
     await page.mouse.move(5, 5);
     await page.screenshot({ animations: "disabled", path: `${process.env.E2E_SHOTS}/${name}.png` });
   }
+}
+async function checkSixAccounts(page: Page, list: Locator, chart: Locator, name: string) {
+  await page.setViewportSize({ width: 1512, height: 750 });
+  await page.locator(".accounts-panel").scrollIntoViewIfNeeded();
+  await expect(chart).toBeInViewport({ ratio: 0.99 });
+  await shot(page, name);
+  expect(await list.evaluate(el => el.scrollTop)).toBe(0);
+  await expect(list.locator("tbody tr").nth(5)).toBeInViewport({ ratio: 0.99 });
+  await expect(list.locator("tbody tr").nth(6)).not.toBeInViewport({ ratio: 0.99 });
+  expect(await horizontalOverflow(page)).toBe(0);
 }
 async function checkBalance(page: Page, chart: Locator, balance: RegExp) {
   const grid = chart.locator(".recharts-cartesian-grid");
@@ -31,13 +42,21 @@ test("график справа закреплён, настройка сохр�
   });
   await connectZen(page, "/accounts");
   const chart = graph(page);
-  await expect(side(page)).not.toBeChecked();
+  await expect(below(page)).toBeChecked();
+  await expect(chart.getByText("Остатки по счетам", { exact: true })).toBeVisible();
+  await expect(chart).not.toContainText("Каждый счёт своим слоем");
+  if (process.env.E2E_SHOTS) {
+    await chart.screenshot({ animations: "disabled", path: `${process.env.E2E_SHOTS}/balances-below.png` });
+  }
+  await below(page).press("ArrowRight");
+  await expect(side(page)).toBeChecked();
   await side(page).click();
   await expect.poll(async () => (await readMeta<{ chartOnRight: boolean }>(page, "accountsView"))?.chartOnRight).toBe(true);
   await page.reload();
   await expect(side(page)).toBeChecked();
   await expect(page.getByRole("button", { name: "К графику", exact: true })).toHaveCount(0);
   await expect(chart.locator(".recharts-cartesian-grid")).toBeVisible();
+  await expect(chart).not.toContainText("Каждый счёт своим слоем");
   const table = page.locator("table.acc-table");
   expect((await chart.boundingBox())!.x).toBeGreaterThan((await table.boundingBox())!.width);
   await expect(chart).toBeInViewport({ ratio: 0.99 });
@@ -66,12 +85,12 @@ test("график справа закреплён, настройка сохр�
   await expect.poll(scrollTop).toBe(0);
   await chart.getByRole("button", { name: "Все счета", exact: true }).click();
   await page.setViewportSize({ width: 1280, height: 680 });
+  await chart.scrollIntoViewIfNeeded();
   await expect(chart).toBeInViewport({ ratio: 0.99 });
   expect(await horizontalOverflow(page)).toBe(0);
-  await page.evaluate(() => window.scrollTo(0, 0));
-  await expect(chart).toBeInViewport({ ratio: 0.99 });
   await shot(page, "accounts-side-short");
   await page.setViewportSize({ width: 1280, height: 640 });
+  await chart.scrollIntoViewIfNeeded();
   await expect(chart).toBeInViewport({ ratio: 0.99 });
   await expect(chart.locator(".recharts-cartesian-grid")).toBeVisible();
   await page.setViewportSize({ width: 1024, height: 820 });
@@ -98,13 +117,17 @@ test("«График справа» общий для Движения и Кап
   };
   await connectZen(page, "/accounts");
   await side(page).click();
+  const list = page.getByRole("region", { name: "Список счетов", exact: true });
+  await checkSixAccounts(page, list, graph(page), "accounts-capital-macbook");
   await page.getByRole("tab", { name: "Движение" }).click();
   await expect(side(page)).toBeChecked();
   const movement = page.getByRole("region", { name: "График движения по счетам" });
-  const list = page.getByRole("region", { name: "Список счетов", exact: true });
+  await checkSixAccounts(page, list, movement, "accounts-flow-macbook");
+  await page.setViewportSize({ width: 1440, height: 900 });
   const toChart = row(page, "Т-Банк").getByRole("button", { name: "К графику" });
   await expect(toChart).toHaveCount(0);
   await expect(movement.locator(".recharts-cartesian-grid")).toBeVisible();
+  await movement.scrollIntoViewIfNeeded();
   await expect(movement).toBeInViewport({ ratio: 0.99 });
   const box = (await list.boundingBox())!;
   expect((await movement.boundingBox())!.x).toBeGreaterThanOrEqual(box.x + box.width);
@@ -118,6 +141,7 @@ test("«График справа» общий для Движения и Кап
   await expect(movement).toContainText("Изменение по счёту: Т-Банк");
   await shot(page, "accounts-flow-selected");
   await page.setViewportSize({ width: 1280, height: 680 });
+  await movement.scrollIntoViewIfNeeded();
   await expect(movement).toBeInViewport({ ratio: 0.99 });
   expect(await list.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
   // На macOS полоса прокрутки накладывается на содержимое. Проверяем
@@ -136,6 +160,7 @@ test("«График справа» общий для Движения и Кап
   await list.evaluate((el) => el.style.removeProperty("max-width"));
   expect(await horizontalOverflow(page)).toBe(0);
   await page.setViewportSize({ width: 1280, height: 640 });
+  await movement.scrollIntoViewIfNeeded();
   await expect(movement).toBeInViewport({ ratio: 0.99 });
   await page.setViewportSize({ width: 1024, height: 820 });
   await expect(side(page)).toBeHidden();
@@ -145,7 +170,7 @@ test("«График справа» общий для Движения и Кап
   await page.getByRole("button", { name: "Карточки", exact: true }).click();
   await expect(movement).toContainText("Изменение по счёту: Т-Банк");
   await shot(page, "accounts-flow-cards");
-  await side(page).click();
+  await below(page).click();
   await expect(page.getByRole("button", { name: "К графику", exact: true }).first()).toBeVisible();
   await page.getByRole("tab", { name: "Капитал" }).click();
   await expect(side(page)).not.toBeChecked();
@@ -175,7 +200,7 @@ test("выбор в таблице и вкладах общий, исключе�
   const deposit = page.getByRole("table", { name: "Вклады" }).getByText("Весенний вклад");
   await deposit.click({ modifiers: ["ControlOrMeta"] });
   await expect(row(page, "Весенний вклад")).toHaveAttribute("aria-selected", "true");
-  await expect(chart).toContainText("Выбрано счетов: 2");
+  await expect(chart).toHaveAccessibleDescription(/Выбрано счетов: 2/);
   await expect(chart).toContainText(/Итого.*384\s250/);
   const table = page.getByRole("region", { name: "Таблица вкладов" });
   const list = page.getByRole("region", { name: "Список счетов", exact: true });
@@ -223,7 +248,7 @@ test("выбор в таблице и вкладах общий, исключе�
   await expect(deposit.locator("xpath=ancestor::tr")).toHaveAttribute("aria-selected", "false");
   await row(page, "Сбер").click({ modifiers: ["ControlOrMeta"] });
   await row(page, "Сбер").getByRole("button", { name: "Исключить счёт из аналитики" }).click();
-  await expect(chart).toContainText("На графике: 1");
+  await expect(chart).toHaveAccessibleDescription(/На графике: 1/);
   await checkBalance(page, chart, /84\s250/);
   await chart.getByRole("button", { name: "Все счета", exact: true }).click();
   await checkBalance(page, chart, /250\s000/);
@@ -234,7 +259,7 @@ test("выбор в таблице и вкладах общий, исключе�
   await expect(table).toHaveCount(0);
   await page.getByRole("tab", { name: "Капитал", exact: true }).click();
   await expect(table).toHaveCount(1);
-  await side(page).click();
+  await below(page).click();
   await expect(panel).toHaveCount(0);
   const position = async (item: Locator) => (await item.boundingBox())!.y;
   expect(await position(card)).toBeGreaterThan(await position(page.locator("table.acc-table")));
@@ -247,7 +272,7 @@ test("Shift следует порядку строк, карточки и таб
   const rows = page.locator("table.acc-table tbody tr[aria-selected]");
   await rows.first().click();
   await rows.nth(2).click({ modifiers: ["Shift"] });
-  await expect(graph(page)).toContainText("Выбрано счетов: 3");
+  await expect(graph(page)).toHaveAccessibleDescription(/Выбрано счетов: 3/);
   // На macOS физический Ctrl+клик вызывает системное меню. Проверяем
   // отдельно событие Ctrl для других платформ, а ниже — родной модификатор.
   await rows.nth(1).dispatchEvent("click", { ctrlKey: true });
@@ -256,9 +281,68 @@ test("Shift следует порядку строк, карточки и таб
   await expect(rows.nth(1)).toHaveAttribute("aria-selected", "true");
   await page.getByRole("button", { name: "Карточки", exact: true }).click();
   await page.getByRole("button", { name: /^Наличные/ }).first().click({ modifiers: ["ControlOrMeta"] });
-  await expect(graph(page)).toContainText("Выбрано счетов: 4");
+  await expect(graph(page)).toHaveAccessibleDescription(/Выбрано счетов: 4/);
   await shot(page, "accounts-side-cards");
-  await side(page).click();
-  await expect(graph(page)).toContainText("Выбрано счетов: 4");
+  await below(page).click();
+  await expect(graph(page)).toHaveAccessibleDescription(/Выбрано счетов: 4/);
   await expect(page.getByRole("button", { name: "К графику", exact: true }).first()).toBeVisible();
+});
+
+test("сводка счетов сохраняет высоту и размер сумм при переключении между Капиталом и Движением", async ({ page }) => {
+  await connectZen(page, "/accounts");
+  const summary = page.locator(".accounts-summary");
+  const active = summary.locator(".tray:visible");
+  for (const [width, height, right] of [[390, 844, false], [1440, 900, false], [1512, 750, true], [1994, 1050, true], [1280, 800, true]] as const) {
+    await page.setViewportSize({ width, height });
+    if (right) await side(page).click();
+    await page.getByRole("tab", { name: "Капитал" }).click();
+    await expect(active).toContainText("Совокупный баланс");
+    const capital = await active.boundingBox();
+    const amounts = active.locator(".stat-num");
+    await expect(amounts).toHaveCount(2);
+    const fontSize = await amounts.first().evaluate(el => getComputedStyle(el).fontSize);
+    await expect(amounts.last()).toHaveCSS("font-size", fontSize);
+    if (width === 1512) await shot(page, "summary-capital");
+    await page.getByRole("tab", { name: "Движение" }).click();
+    await expect(active).toContainText("Доходы");
+    await expect(active.getByText("Без переводов между счетами", { exact: true })).toHaveCount(2);
+    await expect(active.getByText("Доходы минус расходы", { exact: true })).toBeVisible();
+    await expect(active.getByText("Для сравнения — без фильтра", { exact: true })).toBeVisible();
+    const flow = await active.boundingBox();
+    expect(flow!.height).toBe(capital!.height);
+    expect(flow!.y).toBe(capital!.y);
+    await expect(amounts).toHaveCount(4);
+    for (const amount of await amounts.all()) await expect(amount).toHaveCSS("font-size", fontSize);
+    if (width === 1512) await shot(page, "summary-flow");
+    if (right) {
+      expect(await amounts.evaluateAll(items => items.every(el =>
+        el.getBoundingClientRect().left >= el.nextElementSibling!.getBoundingClientRect().right
+      ))).toBe(true);
+      expect(await active.locator(".truncate").evaluateAll(items =>
+        items.filter(el => el.scrollWidth > el.clientWidth || el.clientHeight > parseFloat(getComputedStyle(el).lineHeight) + 1)
+          .map(el => el.textContent)
+      ), `Ширина ${width}`).toEqual([]);
+    }
+  }
+});
+
+test("при изменении высоты окна фильтр счетов сохраняет обе строки", async ({ page }) => {
+  await page.setViewportSize({ width: 1512, height: 767 });
+  await connectZen(page, "/accounts");
+  await side(page).click();
+  const panel = page.locator('[data-tour="filters"]');
+  for (const tab of ["Капитал", "Движение"]) {
+    await page.getByRole("tab", { name: tab }).click();
+    await expect(panel.getByText("Дополнительно", { exact: true })).toBeVisible();
+    await expect(panel.getByPlaceholder(/Фильтр: получатель/)).toBeVisible();
+    await shot(page, tab);
+    for (const width of [1280, 1512]) {
+      await page.setViewportSize({ width, height: 900 });
+      const height = (await panel.boundingBox())!.height;
+      for (const h of [640, 800, 801, 767]) {
+        await page.setViewportSize({ width, height: h });
+        expect((await panel.boundingBox())!.height).toBe(height);
+      }
+    }
+  }
 });

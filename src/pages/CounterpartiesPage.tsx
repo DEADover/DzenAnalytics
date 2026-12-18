@@ -57,6 +57,7 @@ import { FactTile } from "../components/FactTile";
 import { GlobalFilters } from "../components/GlobalFilters";
 import { InfoPopover, InfoTerm } from "../components/InfoPopover";
 import { MeterRow } from "../components/MeterRow";
+import { DictionaryLink } from "../components/DictionaryLink";
 import { PageHeader } from "../components/PageHeader";
 import { SectionCard, StatCell, StatRow } from "../components/SectionCard";
 import { SectionEmpty } from "../components/SectionEmpty";
@@ -227,6 +228,8 @@ export function CounterpartiesPage() {
       <PageHeader
         icon={Store}
         title="Контрагенты"
+        compactRight
+        right={<DictionaryLink dictionary="counterparties" />}
         info={
           <InfoPopover>
             <p>

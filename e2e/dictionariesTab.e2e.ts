@@ -1,3 +1,4 @@
+import { showDirectoryView } from "./directoryViews";
 /**
  * «Справочники» в настройках открываются ровно: на большом справочнике
  * настройки категорий не перечитываются сотни раз (каждая точка категории
@@ -65,7 +66,12 @@ test("архив и восстановление отправляются для
   expect(hint.x).toBeGreaterThanOrEqual(clear.x + clear.width);
   expect(hint.x + hint.width).toBeLessThan(field.x + field.width);
   await help.click();
-  await expect(page.getByText("Кнопка архива меняет статус", { exact: false })).toBeVisible();
+  const panel = page.getByRole("dialog", { name: "Как это работает" });
+  await expect(panel).toContainText("отправить в архив");
+  await expect(panel).toContainText("не отправляется в Дзен-мани");
+  if (process.env.E2E_SHOTS) {
+    await panel.screenshot({path: process.env.E2E_SHOTS + "/category-help.png", animations: "disabled"});
+  }
   await page.keyboard.press("Escape");
 
   const root = page.getByText("Транспорт", { exact: true }).locator("xpath=../..");
@@ -229,7 +235,7 @@ test("клик в карточке за пределами выбора знач
   await row.getByRole("button", { name: "Изменить категорию" }).click();
   const dialog = page.getByRole("dialog");
   const trigger = dialog.getByRole("button", { name: "Выбрать значок" });
-  const search = dialog.getByRole("textbox", { name: /Имя значка по-английски/ });
+  const search = dialog.getByRole("textbox", { name: "Поиск значка…" });
   const name = dialog.getByRole("textbox", { name: "Название", exact: true });
 
   await trigger.click();
@@ -238,7 +244,11 @@ test("клик в карточке за пределами выбора знач
     await dialog.screenshot({ path: `${process.env.E2E_SHOTS}/category-icon-picker-open.png`, animations: "disabled" });
   }
   await search.click();
+  const car = dialog.getByRole("button", { name: "Автомобиль", exact: true });
+  await search.fill("автом");
+  await expect(car).toHaveAttribute("title", "Автомобиль");
   await search.fill("car");
+  await expect(car).toBeVisible();
   await expect(trigger).toHaveAttribute("aria-expanded", "true");
 
   await name.click();
@@ -255,7 +265,8 @@ test("клик в карточке за пределами выбора знач
   await expect(dialog).toBeVisible();
 
   await trigger.click();
-  await dialog.getByRole("button", { name: /^\d+_/ }).first().click();
+  await car.click();
+  await expect(dialog.getByRole("button", { name: "Автомобиль", exact: true })).toHaveAttribute("aria-expanded", "false");
   await expect(search).toHaveCount(0);
   await expect(dialog).toBeVisible();
 });
@@ -317,4 +328,70 @@ test("«Справочники»: строка поиска и шапка кол
     await page.mouse.wheel(0, -6000);
     await page.waitForTimeout(300);
   }
+});
+
+test("из аналитики в справочник контрагентов, подсказка и последний дубль", async ({ page, zen }) => {
+  zen.patchFull = (diff) => {
+    const { user, changed } = diff.transaction[0];
+    return {
+      ...diff,
+      transaction: diff.transaction.map((tx, i) => i === 0 ? {...tx, merchant: "merchant-0"} : tx),
+      merchant: ["Кофейня", "Кофейня", "Пекарня"].map((title, i) => ({
+        id: `merchant-${i}`, title, user, changed,
+      })),
+    };
+  };
+  await connectZen(page, "/counterparties");
+  await setPushMode(page, "manual");
+  const link = page.getByRole("link", { name: "Справочник", exact: true });
+  await expect(link).toBeVisible();
+  await expect(link).toHaveText("");
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    const icon = (await link.boundingBox())!;
+    expect(width - icon.x - icon.width).toBeLessThan(40);
+  }
+  await link.click();
+  const search = page.getByPlaceholder("Поиск контрагента…");
+  await search.fill("Кофе");
+  const help = search.locator("..").getByRole("button", { name: "Как это работает" });
+  await help.click();
+  const panel = page.getByRole("dialog", { name: "Как это работает" });
+  await expect(panel).toContainText("PYATEROCHKA 123");
+  await expect(panel).toContainText("Перенести операции");
+  await expect(panel).toContainText("При удалении без переноса");
+  if (process.env.E2E_SHOTS) {
+    await panel.screenshot({path: process.env.E2E_SHOTS + "/cp-help.png", animations: "disabled"});
+  }
+  await page.keyboard.press("Escape");
+  await search.clear();
+  const duplicates = page.getByRole("button", { name: /^Дубли/ });
+  await showDirectoryView(page, "Дубли");
+  const merge = page.getByRole("button", { name: "Объединить все" });
+  await expect(merge).toBeEnabled();
+  await merge.click();
+  await page.getByRole("dialog").getByRole("button", { name: "Объединить", exact: true }).click();
+  await page.mouse.move(0, 0);
+  await expect(duplicates).toContainText("0");
+  await expect(merge).toBeDisabled();
+  await showDirectoryView(page, "Все записи");
+  await expect(merge).toHaveCount(0);
+  await expect(page.getByText("Пекарня", { exact: true })).toBeVisible();
+  await page.goBack();
+  await expect(link).toBeVisible();
+});
+
+test("иконка в категориях открывает справочник категорий", async ({ page }) => {
+  await connectZen(page, "/settings?tab=operations&dictionary=counterparties");
+  await expect(page.getByPlaceholder("Поиск контрагента…")).toBeVisible();
+  await page.goto("/categories");
+  const link = page.getByTitle("Справочник категорий", { exact: true });
+  await expect(link).toBeVisible();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    const icon = (await link.boundingBox())!;
+    expect(width - icon.x - icon.width).toBeLessThan(40);
+  }
+  await link.click();
+  await expect(page.getByPlaceholder("Поиск категории…")).toBeVisible();
 });

@@ -1,3 +1,4 @@
+import { noticeError } from "../lib/noticeText";
 import { create } from "zustand";
 import {
   loadSnapshotIndex,
@@ -47,17 +48,6 @@ interface State {
   pruneForeign: (currentUserId: number) => Promise<number>;
 }
 
-/**
- * Текст ошибки для человека: объяснение — наше, ответ сервера — дословно и в
- * кавычках. Дзен-мани отвечает по-английски, и показывать его строку как
- * собственную речь нельзя. Наши сообщения уже по-русски, их пропускаем.
- */
-function errText(e: unknown, fallback: string): string {
-  const raw = e instanceof Error ? e.message.trim() : "";
-  if (!raw) return fallback;
-  if (/[А-Яа-яЁё]/.test(raw)) return raw;
-  return `${fallback}. Ответ Дзен-мани: «${raw}»`;
-}
 
 export const useCloudSnapshotStore = create<State>((set) => ({
   snapshots: [],
@@ -85,7 +75,7 @@ export const useCloudSnapshotStore = create<State>((set) => ({
       return null;
     } catch (e) {
       set({ busy: false, busyOp: null });
-      return errText(e, "Не удалось сделать снимок. Попробуйте ещё раз");
+      return noticeError(e, "Не удалось сделать снимок. Попробуйте ещё раз");
     }
   },
 
@@ -98,7 +88,7 @@ export const useCloudSnapshotStore = create<State>((set) => ({
       return null;
     } catch (e) {
       set({ busy: false, busyOp: null });
-      return errText(e, "Не удалось удалить снимок. Попробуйте ещё раз");
+      return noticeError(e, "Не удалось удалить снимок. Попробуйте ещё раз");
     }
   },
 
@@ -128,7 +118,7 @@ export const useCloudSnapshotStore = create<State>((set) => ({
       return null;
     } catch (e) {
       set({ busy: false, busyOp: null });
-      return errText(e, "Не удалось загрузить снимок. Проверьте файл и попробуйте ещё раз");
+      return noticeError(e, "Не удалось загрузить снимок. Проверьте файл и попробуйте ещё раз");
     }
   },
 

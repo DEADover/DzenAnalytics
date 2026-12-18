@@ -55,10 +55,13 @@ type Scope = "date" | "chain";
 export function PlanEditModal({
   plan,
   title,
+  directory,
   onClose,
 }: {
   plan: PlannedOp;
   title: string;
+  /** Из справочника выбираем по id, в том числе у одноимённых контрагентов. */
+  directory?: { merchantId: string; options: ReadonlyMap<string, string> };
   onClose: () => void;
 }) {
   const transfer = plan.kind === "transfer";
@@ -80,6 +83,7 @@ export function PlanEditModal({
       account: plan.accountKey ?? plan.account,
       toAccount: plan.toAccountKey ?? plan.toAccount ?? "",
       payee: plan.payee,
+      merchantId: directory?.merchantId ?? "",
       comment: plan.comment,
     };
   });
@@ -126,13 +130,14 @@ export function PlanEditModal({
   const titleOf = (key: string) => accountRef(dir, key).title;
   const idOf = (key: string) => accountRef(dir, key).id;
   const payeeOptions = useMemo(() => {
+    if (directory) return [...directory.options.keys()];
     const seen = new Set<string>();
     for (const t of allTransactions) {
       const name = t.brand || t.payee;
       if (name) seen.add(name);
     }
     return [...seen].sort((a, b) => a.localeCompare(b, "ru")).slice(0, 500);
-  }, [allTransactions]);
+  }, [allTransactions, directory]);
   const allTags = useMemo(() => {
     const s = new Set<string>();
     for (const t of allTransactions) for (const h of extractHashtags(t.comment)) s.add(h);
@@ -156,6 +161,11 @@ export function PlanEditModal({
     }
     // Собираем операцию с полями формы — только чтобы перевести названия в
     // id. В облако она не уходит.
+    const payee = directory ? directory.options.get(form.merchantId) : form.payee.trim();
+    if (directory && form.merchantId && !payee) {
+      setError("Контрагент больше не доступен. Выберите другого.");
+      return;
+    }
     const built = buildDraftTransaction(
       {
         id: newDraftId(),
@@ -169,7 +179,7 @@ export function PlanEditModal({
         incomeAmount: transfer ? evalAmount(form.toAmount) ?? undefined : undefined,
         category: transfer ? undefined : form.category || "Без категории",
         subcategory: transfer ? undefined : form.subcategory || null,
-        payee: form.payee.trim() || undefined,
+        payee: payee || undefined,
         comment: form.comment.trim() || undefined,
       },
       cache,
@@ -193,7 +203,10 @@ export function PlanEditModal({
     if (form.category !== original.category || form.subcategory !== original.subcategory) {
       patch.tag = z.tag;
     }
-    if (form.payee !== original.payee) {
+    if (directory && form.merchantId !== original.merchantId) {
+      patch.payee = payee || null;
+      patch.merchant = form.merchantId || null;
+    } else if (form.payee !== original.payee) {
       patch.payee = form.payee.trim() || null;
       patch.merchant = z.merchant;
     }
@@ -354,10 +367,14 @@ export function PlanEditModal({
             <div>
               <span className="label block mb-1">Контрагент</span>
               <Combobox
-                value={form.payee}
+                ariaLabel="Контрагент"
+                value={directory ? form.merchantId : form.payee}
                 options={payeeOptions}
-                onChange={(v) => set("payee", v)}
+                labelOf={directory ? id => directory.options.get(id) ?? "" : undefined}
+                allowCustom={!directory}
+                onChange={(v) => set(directory ? "merchantId" : "payee", v)}
                 placeholder="Кому платите"
+                clearable={!!directory && !debt}
                 searchable
                 portal
               />

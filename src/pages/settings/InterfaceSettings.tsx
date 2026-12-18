@@ -22,6 +22,7 @@ import { useThemeModalStore } from "../../store/useThemeModalStore";
 import { useHeaderNavStore } from "../../store/useHeaderNavStore";
 import { toast } from "../../store/useToastStore";
 import { headerSections } from "../../lib/headerNav";
+import { MAX_UNDO_SECONDS, undoTimeLabel } from "../../lib/undoTimer";
 import { SettingRange } from "../../components/Slider";
 import { withViewTransition } from "../../lib/viewTransition";
 import {
@@ -96,6 +97,8 @@ export function InterfaceSettings() {
   const hideThanks = useDisplayStore((s) => s.hideThanks);
   const quickSettingsOn = useDisplayStore((s) => s.quickSettings);
   const setQuickSettingsOn = useDisplayStore((s) => s.setQuickSettings);
+  const undoSeconds = useDisplayStore(s => s.undoSeconds);
+  const setUndoSeconds = useDisplayStore(s => s.setUndoSeconds);
   const hintsOn = useDisplayStore((s) => s.hints);
   const setHintsOn = useDisplayStore((s) => s.setHints);
   const rowClickSelect = useDisplayStore((s) => s.rowClickSelect);
@@ -298,14 +301,14 @@ export function InterfaceSettings() {
           status={
             hintsOn
               ? "Пояснения появляются при наведении на кнопки и значки"
-              : "Пояснений при наведении нет — только значения на графиках"
+              : "Пояснения скрыты. Заметки о контрагентах доступны при наведении"
           }
           help={
             <p>
-              Пузырь с пояснением, который появляется, если задержать мышь на
-              кнопке, значке или подписи. Освоились — выключите, чтобы не мешали.
-              Значения на графиках и полный текст обрезанной подписи остаются:
-              это сами данные. Окошки «?» открываются кликом, как и раньше.
+              Отключите подсказки, чтобы скрыть пояснения к кнопкам и значкам.
+              При наведении по-прежнему можно прочитать заметки о контрагентах,
+              увидеть значения на графиках и полный текст обрезанных подписей.
+              Справка открывается по нажатию на «?».
             </p>
           }
           control={
@@ -313,6 +316,30 @@ export function InterfaceSettings() {
               checked={hintsOn}
               label="Всплывающие подсказки"
               onChange={(next) => setHintsOn(next)}
+            />
+          }
+        />
+
+        <SettingRow
+          title="Таймер отмены"
+          status={undoSeconds ? undoTimeLabel(undoSeconds) : "Выключен. Изменения применяются без ожидания."}
+          help={
+            <p>
+              Столько времени после действия доступна кнопка «Отменить». Пока идёт отсчёт,
+              автоматическая отправка правок ждёт. При нуле быстрая отмена отключена.
+              Режим отправки в Дзен-мани не меняется.
+            </p>
+          }
+          control={
+            <SettingRange
+              value={undoSeconds}
+              min={0}
+              max={MAX_UNDO_SECONDS}
+              onChange={setUndoSeconds}
+              ariaLabel="Таймер отмены"
+              valueText={undoTimeLabel(undoSeconds)}
+              start={<span className="text-xs">0</span>}
+              end={<span className="text-xs whitespace-nowrap">{MAX_UNDO_SECONDS} с</span>}
             />
           }
         />
@@ -685,7 +712,7 @@ export function InterfaceSettings() {
               label="Скрыть столбец действий"
               onChange={(on) => {
                 void setHideActionsColumn(on).catch(() => {
-                  toast("Не удалось сохранить настройку «Скрыть столбец действий»", { tone: "err" });
+                  toast("Не удалось сохранить вид столбца действий.", { tone: "err" });
                 });
               }}
             />

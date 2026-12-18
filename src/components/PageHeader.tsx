@@ -30,6 +30,8 @@ interface Props {
    * полосу через всю ширину).
    */
   right?: ReactNode;
+  /** Оставить компактное действие рядом с заголовком над переключателями на телефоне. */
+  compactRight?: boolean;
 }
 
 /**
@@ -54,6 +56,7 @@ export function PageHeader({
   icon: Icon,
   info,
   right,
+  compactRight,
 }: Props) {
   const { pathname } = useLocation();
   const group = sectionGroupTitle(pathname);
@@ -94,9 +97,9 @@ export function PageHeader({
           длинные вкладки не помещались и тащили страницу вбок. */}
       <div
         ref={setHeaderSlot}
-        className="ml-auto min-w-0 max-w-full flex flex-wrap items-center justify-end gap-3 empty:hidden max-sm:ml-0 max-sm:basis-full max-sm:justify-start"
+        className={`peer ml-auto min-w-0 max-w-full flex flex-wrap items-center justify-end gap-3 empty:hidden max-sm:ml-0 max-sm:basis-full max-sm:justify-start ${compactRight ? "max-sm:order-last" : ""}`}
       />
-      {right && <div className="shrink-0">{right}</div>}
+      {right && <div className={compactRight ? "shrink-0 flex peer-empty:ml-auto max-sm:ml-auto" : "shrink-0"}>{right}</div>}
     </div>
   );
 }

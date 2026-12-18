@@ -1,7 +1,5 @@
 /**
- * Правка в очереди и изменение того же поля с другого устройства: побеждает
- * последнее. Раньше старая правка отсюда молча перекрывала свежее изменение с
- * телефона — и потом уезжала обратно в облако.
+ * Если одно поле изменили на двух устройствах, версию выбирает пользователь.
  */
 import type { Page } from "@playwright/test";
 import { test, expect, connectZen, setPushMode } from "./harness";
@@ -55,16 +53,25 @@ test.beforeEach(async ({ page }) => {
   await setPushMode(page, "manual");
 });
 
-test("поле поменяли в облаке позже — правка поля снимается, видно облачное", async ({ page, zen }) => {
+test("поле поменяли в облаке позже — локальная правка остаётся до выбора облачной версии", async ({ page, zen }) => {
   const t = await pickTx(page);
   await editHere(page, t.id, { comment: "Правка с компьютера" });
   expect((await shown(page, t.id)).comment).toBe("Правка с компьютера");
 
   zen.cloudEdits.push({ id: t.id, patch: { comment: "С телефона" } });
-  await syncNow(page);
+  await page.locator('button[title^="Синхронизация с Дзен-мани"]').click();
+  const notice = page.locator("[data-toast]");
+  await expect(notice).toContainText("Конфликт версий");
   const after = await shown(page, t.id);
-  expect(after.comment).toBe("С телефона");
-  expect(after.edit).toBeNull();
+  expect(after.comment).toBe("Правка с компьютера");
+  expect(after.edit).toEqual({ comment: "Правка с компьютера" });
+  await notice.getByRole("button", { name: "К очереди" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("С телефона");
+  await dialog.getByRole("button", { name: "Взять из Дзен-мани" }).click();
+  await expect.poll(async () => (await shown(page, t.id)).comment).toBe("С телефона");
+  expect((await shown(page, t.id)).edit).toBeNull();
+  expect(zen.pushStarts).toBe(0);
 });
 
 test("в облаке поменяли другое поле — своя правка остаётся", async ({ page, zen }) => {

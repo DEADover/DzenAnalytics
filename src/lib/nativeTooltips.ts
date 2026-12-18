@@ -137,6 +137,7 @@ function show(el: HTMLElement, text: string): void {
   anchor = el;
   const b = ensureBubble();
   fill(b, text);
+  b.removeAttribute("aria-hidden");
   b.style.opacity = "0";
   // Measure first, then position — the bubble must be laid out to know its size.
   place(el);
@@ -147,7 +148,10 @@ function hide(): void {
     clearTimeout(timer);
     timer = null;
   }
-  if (bubble) bubble.style.opacity = "0";
+  if (bubble) {
+    bubble.style.opacity = "0";
+    bubble.setAttribute("aria-hidden", "true");
+  }
   anchor = null;
   pending = null;
 }

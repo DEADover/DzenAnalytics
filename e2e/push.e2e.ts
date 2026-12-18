@@ -116,7 +116,7 @@ test("ошибка отправки после синхронизации вид
   await editFoodPlan(page, "27500");
   await failBudgetWrites(page);
 
-  const notice = page.locator("[data-toast]").filter({ hasText: /Сервер Дзен-мани ответил ошибкой \(500\)/ });
+  const notice = page.locator("[data-toast]").filter({ hasText: /Ошибка Дзен-мани \(500\)/ });
   const sync = page.getByTitle(/^Синхронизация с Дзен-мани \(только изменения\)/);
   await page.evaluate(async () => {
     type ZenStore = {
@@ -141,7 +141,7 @@ test("ошибка отправки после синхронизации вид
   await expect.poll(async () => (await readMeta<{ streak: number }>(page, "zenmoneyPushFailure"))?.streak, {
     timeout: 20_000,
   }).toBe(2);
-  await expect(notice).toContainText("Не удалось отправить правки.");
+  await expect(notice).toContainText("проверьте очередь");
   await expect(notice).toContainText("выполните полную синхронизацию");
   await expect(page.getByTitle(/^Просмотреть изменения перед отправкой/)).toHaveText("1");
   if (process.env.E2E_SHOTS) {
@@ -470,6 +470,18 @@ async function pendingEdits(page: Page): Promise<Record<string, Record<string, u
     return useEditsStore.getState().edits;
   });
 }
+
+test("Изменение времени считается одной правкой, без отдельного уведомления об удалении", async ({ page, zen }) => {
+  await connectZen(page, "/transactions");
+  await setPushMode(page, "manual");
+  await setEdit(page, "tx-0003", { createdAt: "2026-10-12T15:27:00.000Z" });
+  await page.locator('button[title="Отправить изменения в Дзен-мани"]').click();
+  await page.getByRole("dialog").getByRole("button", { name: "Отправить" }).click();
+  await expect(page.locator("[data-toast]")).toContainText("В Дзен-мани изменена 1 операция.");
+  expect(zen.pushes.flatMap(p => p.deletion ?? [])).toContainEqual(
+    expect.objectContaining({ id: "tx-0003", object: "transaction" }),
+  );
+});
 
 test("«Авто»: правка, сделанная пока шла отправка, не теряется и уходит следом", async ({ page, zen }) => {
   await connectZen(page, "/transactions");

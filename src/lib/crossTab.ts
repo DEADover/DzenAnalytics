@@ -21,6 +21,7 @@ import { EDIT_STORE_KEYS, useEditsStore } from "../store/useEditsStore";
 import { useNewCategoriesStore } from "../store/useNewCategoriesStore";
 import { usePlanActionsStore } from "../store/usePlanActionsStore";
 import { usePlannedDeletionsStore } from "../store/usePlannedDeletionsStore";
+import { SYNC_LOG_KEY, useSyncLogStore } from "../store/useSyncLogStore";
 import { useTagDeletionsStore } from "../store/useTagDeletionsStore";
 import { useTagEditsStore } from "../store/useTagEditsStore";
 import { invalidateLiveAccounts, useZenmoneyStore } from "../store/useZenmoneyStore";
@@ -34,7 +35,7 @@ type Hydratable = { getState: () => { hydrate: () => Promise<void> } };
 const QUEUES: readonly (readonly [Hydratable, readonly string[]])[] = [
   [useEditsStore, EDIT_STORE_KEYS],
   [useDraftsStore, ["pendingTransactions", "pendingTransactionsResend"]],
-  [useDeletedStore, ["deletedTransactions", "deletedTransactionsAt"]],
+  [useDeletedStore, ["deletedTransactions", "deletionConflicts", "deletedTransactionsAt"]],
   [useDeletedPayloadsStore, ["deletedPayloads"]],
   [useTagEditsStore, ["tagEdits"]],
   [useAccountEditsStore, ["accountEdits"]],
@@ -70,6 +71,7 @@ export function planRefresh(keys: readonly string[]): {
 
 async function apply(keys: readonly string[]): Promise<void> {
   const plan = planRefresh(keys);
+  if (keys.includes(SYNC_LOG_KEY) || keys.includes(EVERYTHING_KEY)) await useSyncLogStore.getState().hydrate();
   for (const i of plan.queues) await QUEUES[i][0].getState().hydrate();
   if (plan.cache) {
     invalidateZenCache();

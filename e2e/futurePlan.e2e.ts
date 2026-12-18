@@ -42,17 +42,17 @@ test("копия с будущей датой становится разовы�
 
   await page.locator('button[title="Отправить изменения в Дзен-мани"]').click();
   await page.getByRole("dialog").getByRole("button", { name: "Отправить" }).click();
-  await expect.poll(() => zen.pushes.length).toBe(1);
-  const sent = zen.pushes[0];
+  await expect.poll(() => zen.pushes.length).toBe(2);
+  const [directory, sent] = zen.pushes;
+  expect(directory.merchant).toHaveLength(1);
+  expect(directory.reminder ?? []).toHaveLength(0);
+  expect(directory.transaction ?? []).toHaveLength(0);
+  expect(sent.reminder?.[0].merchant).toBe(directory.merchant![0].id);
   // Ни одной новой операции — только разовый план на 20.10.
   expect(sent.transaction ?? []).toHaveLength(0);
   expect(sent.reminder).toEqual([
     expect.objectContaining({ interval: null, step: 0, points: [0], startDate: "2026-10-20", endDate: "2026-10-20", outcome: 832, outcomeAccount: "acc-sber", tag: ["tag-cafe"] }),
   ]);
-  // Получатель — ссылкой на контрагента, как у операций; новый уходит тем же запросом.
-  const merchant = sent.reminder![0].merchant;
-  expect(merchant).toBeTruthy();
-  expect((sent.merchant ?? []).map((m) => m.id)).toContain(merchant);
   expect(sent.reminderMarker).toEqual([
     expect.objectContaining({ date: "2026-10-20", state: "planned", reminder: sent.reminder![0].id }),
   ]);
@@ -82,8 +82,12 @@ test("копия с «Повторять операцию» становится
 
   await page.locator('button[title="Отправить изменения в Дзен-мани"]').click();
   await page.getByRole("dialog").getByRole("button", { name: "Отправить" }).click();
-  await expect.poll(() => zen.pushes.length).toBe(1);
-  const sent = zen.pushes[0];
+  await expect.poll(() => zen.pushes.length).toBe(2);
+  const [directory, sent] = zen.pushes;
+  expect(directory.merchant).toHaveLength(1);
+  expect(directory.reminder ?? []).toHaveLength(0);
+  expect(directory.transaction ?? []).toHaveLength(0);
+  expect(sent.reminder?.[0].merchant).toBe(directory.merchant![0].id);
   // Операции нет — только план: правило «каждый месяц» и даты на год вперёд.
   expect(sent.transaction ?? []).toHaveLength(0);
   expect(sent.reminder).toEqual([

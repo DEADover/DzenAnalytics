@@ -165,8 +165,7 @@ export function DuplicatesPage() {
   async function deleteBulk() {
     const ids = Array.from(selected);
     if (ids.length === 0) return;
-    await deleteWithUndo(ids);
-    setSelected(new Set());
+    if (await deleteWithUndo(ids)) setSelected(new Set());
   }
 
   async function deleteOne(t: Transaction) {

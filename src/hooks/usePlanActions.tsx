@@ -49,7 +49,7 @@ export function usePlanActions() {
   }
 
   async function removeChain(p: PlannedOp) {
-    await queueDeletion(p, true, "Цепочка плана удалена");
+    await queueDeletion(p, true, "Удалены все повторения плана");
   }
 
   const point = menu?.point;

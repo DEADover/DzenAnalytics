@@ -1,303 +1,150 @@
-// «Удалить контрагента» и «Перенести операции» — одно окно на две задачи.
-//
-// A bare deletion is destructive in a way that isn't obvious: the server
-// cascades it onto every referencing operation and nulls BOTH `merchant` and
-// the free-text `payee`, and re-attaching the counterparty afterwards brings
-// back only the reference — the text is gone for good. So the dialog leads with
-// the safe option: move the operations to another counterparty first.
-//
-// Словарь окна — «контрагент», а не «получатель». Разница в приложении есть:
-// «Получатель» — текст, который прислал банк, «Контрагент» — запись справочника.
-// Но здесь речь именно о записи справочника и её связи с операцией, и мешать
-// два слова в одном окне про контрагента нельзя. Свободный текст банка при
-// удалении гибнет вместе со ссылкой — об этом сказано отдельной фразой.
-//
-// «Перенести» is the same machinery as duplicate merging (buildMerchantMergePush)
-// pointed at an arbitrary target rather than a same-named twin — which is also
-// what «замена контрагента» means (issue #46).
-//
-// Тот же перенос нужен и сам по себе, без удаления: «эти операции на самом деле
-// вот этого контрагента». Раньше до него добирались только через корзину, и
-// догадаться об этом было нельзя. Режим `transfer` — то же окно с убранным
-// вариантом «не переносить»: цель обязательна, и кнопка говорит «Перенести».
+// Перенос объединяет записи с выбранным контрагентом. Только при удалении
+// можно явно отказаться от переноса и потерять названия из выписок.
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Check, ChevronDown, Combine } from "lucide-react";
-import clsx from "clsx";
-import { useCounterpartyEditsStore } from "../store/useCounterpartyEditsStore";
+import { useMemo, useState } from "react";
+import { AlertTriangle, Check, Combine, UserPlus } from "lucide-react";
 import { formatNum } from "../lib/format";
-import { pluralRu } from "../lib/plural";
+import { pluralOps, pluralRu } from "../lib/plural";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "./Modal";
-import { queryMatcher } from "../lib/keyboardLayout";
-import { popSurfaceProps, usePresence } from "../hooks/usePresence";
+import { dupKey, transferMatcher } from "../lib/counterpartyMatches";
+import { useLazyList } from "../hooks/useLazyList";
+import { SearchInput } from "./SearchInput";
 
-/** A counterparty offered as the new home for the deleted one's operations. */
 export interface TransferTarget {
   id: string;
   title: string;
   count: number;
+  unavailable?: string;
 }
 
 interface Props {
-  /**
-   * `delete` — удаление с необязательным переносом; `transfer` — только перенос,
-   * запись при этом складывается в выбранную, как при объединении дублей.
-   */
-  mode?: "delete" | "transfer";
-  /** Rows being deleted — one from the trash button, many from the bulk bar. */
+  mode: "delete" | "transfer";
   targets: { id: string; title: string; count: number; isNew: boolean }[];
-  /** Where the operations may go. Must already exclude the doomed rows. */
   options: TransferTarget[];
   onClose: () => void;
+  onApply: (destination: TransferTarget | { newTitle: string } | null) => void;
 }
 
-export function CounterpartyDeleteModal({
-  mode = "delete",
-  targets,
-  options,
-  onClose,
-}: Props) {
-  const [transferTo, setTransferTo] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
+export function CounterpartyDeleteModal({ mode, targets, options, onClose, onApply }: Props) {
+  const [query, setQuery] = useState("");
+  const [targetId, setTargetId] = useState<string | null>(null);
+  const [withoutTransfer, setWithoutTransfer] = useState(false);
   const moving = mode === "transfer";
+  const [newSelected, setNewSelected] = useState(false);
+  const newTitle = query.trim();
+  const key = dupKey(newTitle);
   const affected = targets.reduce((n, t) => n + t.count, 0);
-  const many = targets.length > 1;
-
-  async function apply() {
-    if (busy) return;
-    // В режиме переноса цель обязательна: без неё это было бы удаление, а его
-    // человек здесь не просил.
-    if (moving && !transferTo) return;
-    setBusy(true);
-    const store = useCounterpartyEditsStore.getState();
-    // An unpushed draft has no cloud row and no operations — it's just dropped,
-    // never merged (merging it would point operations at a row that isn't there).
-    const drafts = targets.filter((t) => t.isNew);
-    const cached = targets.filter((t) => !t.isNew);
-    for (const d of drafts) await store.remove(d.id);
-    if (transferTo) {
-      await store.mergeMany(
-        cached.map((t) => ({ id: t.id, survivorId: transferTo }))
-      );
-    } else {
-      for (const t of cached) await store.remove(t.id);
-    }
-    onClose();
-  }
-
+  const emptyDeletion = !moving && affected === 0;
+  const draftsOnly = targets.every(t => t.isNew);
+  const mixed = !draftsOnly && targets.some(t => t.isNew);
+  const showTransfer = !emptyDeletion && !draftsOnly;
+  const destination = showTransfer && !mixed ? options.find(o => o.id === targetId && !o.unavailable) : null;
+  const canDelete = !moving && (!showTransfer || withoutTransfer);
+  const filtered = useMemo(() => {
+    if (!showTransfer || mixed) return [];
+    const match = transferMatcher(query);
+    const normalized = dupKey(query);
+    const collator = new Intl.Collator("ru", { numeric: true });
+    return options.filter(o => dupKey(o.title) === normalized || match(o.title)).sort((a, b) =>
+      Number(!!a.unavailable) - Number(!!b.unavailable) ||
+      Number(dupKey(b.title) === normalized) -
+      Number(dupKey(a.title) === normalized) ||
+      collator.compare(a.title, b.title));
+  }, [options, query, showTransfer, mixed]);
+  const { visible, hasMore, attachSentinel } = useLazyList(filtered, 60);
+  // Исходные записи исчезнут после переноса. Новое написание их названия
+  // допустимо, пока такое имя не занято за пределами выбранной группы.
+  const sameName = key ? filtered.filter(o => dupKey(o.title) === key) : [];
+  const sourceIds = new Set(targets.map(t => t.id));
+  const onlySources = sameName.length > 0 && sameName.every(o => sourceIds.has(o.id));
+  const unchanged = onlySources && sameName.some(o =>
+    o.title.trim().replace(/\s+/g, " ") === newTitle.replace(/\s+/g, " "));
+  const offerNew = moving && !draftsOnly && !mixed && !!key &&
+    (!sameName.length || (onlySources && !unchanged));
+  const creating = offerNew && !targetId && (newSelected || !filtered.length || onlySources);
+  const n = targets.length;
   return (
-    <Modal onClose={onClose} width="md">
+    <Modal onClose={onClose} width={emptyDeletion ? "md" : "xl"} initialFocus={false}>
       <ModalHeader
         icon={moving ? Combine : AlertTriangle}
         tone={moving ? "accent" : "expense"}
-        title={
-          moving
-            ? "Перенести операции?"
-            : many
-              ? `Удалить ${formatNum(targets.length)} ${pluralRu(targets.length, ["контрагента", "контрагента", "контрагентов"])}?`
-              : "Удалить контрагента?"
-        }
-        subtitle={
-          <span className="block truncate">
-            {many ? targets.map((t) => t.title).join(", ") : targets[0]?.title}
-          </span>
-        }
+        title={moving ? "Перенос операций" : n === 1 ? "Удалить контрагента?" :
+          `Удалить ${formatNum(n)} ${pluralRu(n, ["контрагента", "контрагента", "контрагентов"])}?`}
+        subtitle={emptyDeletion ? "Нет связанных операций" :
+          `${formatNum(n)} ${pluralRu(n, ["контрагент", "контрагента", "контрагентов"])} · ${formatNum(affected)} ${pluralOps(affected)}`}
       />
-
       <ModalBody>
-        <div>
-          <label className="label block mb-1">
-            {affected > 0 ? (
-              <>
-                Куда перенести {formatNum(affected)}{" "}
-                {pluralRu(affected, ["операцию", "операции", "операций"])}
-              </>
-            ) : moving ? (
-              "Куда перенести"
-            ) : (
-              "Куда переносить операции"
-            )}
-          </label>
-          <TransferSelect
-            value={transferTo}
-            options={options}
-            allowNone={!moving}
-            onChange={setTransferTo}
-          />
-          {moving ? (
-            <p className="text-xs text-muted mt-1">
-              {affected === 0
-                ? "Операций у контрагента нет — переедет одна запись справочника. "
-                : `Контрагент сменится у ${formatNum(affected)} ${pluralRu(affected, ["операции", "операций", "операций"])}. `}
-              Запись «{targets[0]?.title}» после переноса исчезнет из справочника: в
-              Дзен-мани перенос — это объединение двух записей в одну.
-            </p>
-          ) : affected === 0 ? (
-            <p className="text-xs text-muted mt-1">
-              {many ? "У выбранных контрагентов нет операций" : "Операций у контрагента нет"}
-              {" "}— переносить нечего.
-            </p>
-          ) : transferTo === null ? (
-            <p className="text-xs text-warn mt-1">
-              У {formatNum(affected)}{" "}
-              {pluralRu(affected, ["операции", "операций", "операций"])} очистится
-              контрагент — вместе с текстом, который прислал банк. После отправки
-              в облако это не отменить.
-            </p>
-          ) : (
-            <p className="text-xs text-muted mt-1">
-              Операции переедут на выбранного контрагента — связь со справочником
-              сохранится. Эти записи удалятся.
-            </p>
-          )}
+        <div className="text-sm break-words max-h-20 overflow-y-auto">
+          {targets.map(t => t.title).join(", ")}
         </div>
-
-        <p className="text-xs text-muted">
-          Правка копится локально и уйдёт в Дзен-мани при отправке в облако — до
-          этого момента её можно отменить.
-        </p>
-      </ModalBody>
-
-      <ModalFooter>
-        <button type="button" onClick={onClose} className="btn-ghost text-sm">
-          Отмена
-        </button>
-        <button
-          type="button"
-          onClick={apply}
-          disabled={busy || (moving && !transferTo)}
-          className={clsx(
-            "text-sm",
-            transferTo || moving ? "btn-primary" : "btn-danger",
-            moving && !transferTo && "opacity-40 cursor-not-allowed"
+        {showTransfer && <>
+          {mixed ? <p className="text-sm text-warn">Для переноса сначала отправьте новых контрагентов в Дзен-мани или снимите с них выделение.</p> : <div>
+            <p className="label mb-1">{moving ? "Выберите контрагента или введите новое название" : "Кому передать операции"} · {formatNum(filtered.length)} из {formatNum(options.length)}</p>
+            <SearchInput value={query} onChange={v => {
+              setQuery(v);
+              setTargetId(null);
+              setNewSelected(false);
+              setWithoutTransfer(false);
+            }} placeholder="Поиск по всему справочнику…" inputProps={{
+              onKeyDown: e => {
+                if (e.key !== "Enter" || e.nativeEvent.isComposing || e.repeat || !creating) return;
+                e.preventDefault();
+                e.stopPropagation();
+                onApply({ newTitle });
+              },
+            }} />
+            <div key={query} role="region" aria-label="Контрагенты для переноса" className="mt-2 h-[min(13rem,30dvh)] overflow-y-auto rounded-lg border border-border divide-y divide-border/60">
+              {offerNew && (
+                <button type="button" aria-pressed={creating}
+                  onClick={() => { setTargetId(null); setNewSelected(true); }}
+                  className="flex items-center gap-2 w-full text-left text-sm px-3 py-2 text-accent hover:bg-panel2 aria-pressed:bg-accent/10">
+                  <UserPlus className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span className="flex-1 min-w-0 break-words">Создать «{newTitle}»</span>
+                  <Check aria-hidden className={`w-4 h-4 shrink-0 ${creating ? "" : "invisible"}`} />
+                </button>
+              )}
+              {visible.map(o => (
+                <button key={o.id} type="button" disabled={!!o.unavailable}
+                  onClick={() => { setTargetId(o.id); setNewSelected(false); setWithoutTransfer(false); }}
+                  aria-pressed={o.id === targetId}
+                  className="flex items-center gap-2 w-full text-left text-sm px-3 py-2 enabled:hover:bg-panel2 disabled:text-muted aria-pressed:bg-accent/10 aria-pressed:text-accent">
+                  <span className="flex-1 min-w-0 break-words">{o.title}</span>
+                  <span className="text-xs text-muted tabular-nums max-w-[50%]">
+                    {o.unavailable ?? `${formatNum(o.count)} ${pluralOps(o.count)}`}
+                  </span>
+                  <Check aria-hidden className={`w-4 h-4 shrink-0 ${o.id === targetId ? "" : "invisible"}`} />
+                </button>
+              ))}
+              {hasMore && <div ref={attachSentinel} className="h-1" />}
+              {!filtered.length && !offerNew && <p className="text-sm text-muted p-3">Ничего не найдено</p>}
+            </div>
+          </div>}
+          {!moving && (
+            <label className="flex items-start gap-2 text-sm cursor-pointer">
+              <input type="checkbox" className="mt-1 accent-accent" checked={withoutTransfer}
+                onChange={e => { setWithoutTransfer(e.target.checked); setTargetId(null); }} />
+              Удалить без переноса операций
+            </label>
           )}
-        >
-          {moving ? "Перенести" : transferTo ? "Перенести и удалить" : "Удалить"}
+        </>}
+        {(!emptyDeletion || draftsOnly) && <p className={`text-sm text-muted break-words ${showTransfer ? "h-24 sm:h-[3.75rem] overflow-auto" : ""}`}>
+          {draftsOnly ? "Выбранные записи ещё не отправлены в Дзен-мани. Они будут удалены с этого устройства."
+            : withoutTransfer ? <span className="text-warn">Операции останутся без привязки. Название получателя тоже может исчезнуть. После отправки в Дзен-мани отменить удаление нельзя.</span>
+            : mixed ? "Чтобы удалить записи без переноса операций, поставьте галочку выше."
+            : moving && unchanged && !destination ? "Так уже называется одна из исходных записей. Измените написание или выберите другого контрагента."
+            : <>Все операции перейдут {creating ? <>к новому контрагенту <strong className="text-text">«{newTitle}»</strong></>
+              : destination ? <>к контрагенту <strong className="text-text">«{destination.title}»</strong></> : "к выбранному контрагенту"}.
+              {n === 1 ? " Исходная запись будет удалена из справочника." : " Исходные записи будут удалены из справочника."}</>}
+        </p>}
+      </ModalBody>
+      <ModalFooter className="flex-wrap">
+        <button type="button" onClick={onClose} className="btn-ghost text-sm">Отмена</button>
+        <button type="button" disabled={!canDelete && !destination && !creating}
+          onClick={() => onApply(creating ? { newTitle } : destination ?? null)}
+          className={`text-sm disabled:opacity-40 ${showTransfer && !mixed ? "sm:min-w-[13rem] max-sm:w-full" : ""} ${canDelete ? "btn-danger" : "btn-primary"}`}>
+          {canDelete || mixed ? "Удалить" : creating ? "Создать и перенести" : "Перенести и объединить"}
         </button>
       </ModalFooter>
     </Modal>
-  );
-}
-
-/** Counterparty picker in the app's style, defaulting to «не переносить».
- *  Searchable — a real dictionary runs to hundreds of rows. */
-function TransferSelect({
-  value,
-  options,
-  allowNone,
-  onChange,
-}: {
-  value: string | null;
-  options: TransferTarget[];
-  /** Есть ли вариант «не переносить». При чистом переносе цель обязательна. */
-  allowNone: boolean;
-  onChange: (id: string | null) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const { mounted, closing, openKey } = usePresence(open);
-  const [query, setQuery] = useState("");
-  const wrapRef = useRef<HTMLDivElement>(null);
-
-  const current = useMemo(
-    () => (value ? options.find((o) => o.id === value) ?? null : null),
-    [value, options]
-  );
-
-  const shown = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const match = queryMatcher(q);
-    const list = q ? options.filter((o) => match(o.title)) : options;
-    return list.slice(0, 200); // the dropdown is a picker, not a directory
-  }, [options, query]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
-  }, [open]);
-
-  return (
-    <div className="relative" ref={wrapRef}>
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        className="input h-[38px] flex items-center justify-between gap-2 w-full text-left"
-      >
-        <span className={clsx("truncate text-sm", !current && "text-muted")}>
-          {current
-            ? current.title
-            : allowNone
-              ? "— Не переносить, очистить контрагента —"
-              : "— Выберите контрагента —"}
-        </span>
-        <ChevronDown
-          className={clsx(
-            "w-4 h-4 text-muted shrink-0 transition-transform",
-            open && "rotate-180"
-          )}
-        />
-      </button>
-
-      {mounted && (
-        <div
-          key={openKey}
-          {...popSurfaceProps(closing)}
-          className="absolute left-0 right-0 z-30 mt-2 border border-border rounded-lg bg-panel p-1 shadow-xl"
-        >
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Поиск контрагента…"
-            autoFocus
-            className="input w-full text-sm mb-1"
-          />
-          <div className="max-h-56 overflow-y-auto">
-            {allowNone && (
-              <button
-                type="button"
-                onClick={() => {
-                  onChange(null);
-                  setOpen(false);
-                }}
-                className={clsx(
-                  "w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-sm text-left",
-                  value === null ? "bg-accent/10 text-accent" : "text-muted hover:bg-panel2"
-                )}
-              >
-                <span className="truncate">— Не переносить, очистить контрагента —</span>
-                {value === null && <Check className="w-3.5 h-3.5 shrink-0" />}
-              </button>
-            )}
-            {shown.map((o) => (
-              <button
-                key={o.id}
-                type="button"
-                onClick={() => {
-                  onChange(o.id);
-                  setOpen(false);
-                }}
-                className={clsx(
-                  "w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-sm text-left",
-                  value === o.id ? "bg-accent/10 text-accent" : "text-text hover:bg-panel2"
-                )}
-              >
-                <span className="truncate">{o.title}</span>
-                <span className="text-muted tabular-nums text-xs shrink-0">
-                  {o.count || "—"}
-                </span>
-              </button>
-            ))}
-            {shown.length === 0 && (
-              <div className="text-sm text-muted py-3 text-center">Ничего не найдено.</div>
-            )}
-          </div>
-        </div>
-      )}
-    </div>
   );
 }

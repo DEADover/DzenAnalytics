@@ -1,4 +1,4 @@
-import { describeFailure, friendlyFailure } from "../lib/syncDiagnostics";
+import { describeFailure, failureNotice, friendlyFailure } from "../lib/syncDiagnostics";
 import { isSyncBusy } from "../lib/syncDecisions";
 import { toast } from "./useToastStore";
 import { create } from "zustand";
@@ -308,7 +308,7 @@ export const useCloudSettingsStore = create<State>((set, get) => ({
       s.accountId &&
       deletions.some((d) => d.object === "account" && String(d.id) === s.accountId)
     ) {
-      const notice = `Служебный счёт «${SERVICE_ACCOUNT_TITLE}» удалили в Дзен-мани, поэтому перенос настроек на этом устройстве выключен. Настройки в браузере остались.`;
+      const notice = `Счёт «${SERVICE_ACCOUNT_TITLE}» удалён. Перенос настроек отключён. Настройки остались в браузере.`;
       await persist({
         enabled: false,
         accountId: null,
@@ -482,11 +482,12 @@ export const useCloudSettingsStore = create<State>((set, get) => ({
       });
       return nextCache;
     } catch (e) {
-      const error = friendlyFailure(describeFailure(e, {
+      const failure = describeFailure(e, {
         kind: "pull", stage: "cloud", streak: 1, version: __APP_VERSION__,
-      }));
+      });
+      const error = friendlyFailure(failure);
       set({ error });
-      toast(`Не удалось перенести настройки. ${error}`, { tone: "err" });
+      toast(failureNotice(failure), { tone: "err" });
       return cache;
     } finally {
       set({ busy: false });

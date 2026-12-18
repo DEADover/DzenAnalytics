@@ -32,6 +32,7 @@ test("массовая замена: отмена во время отсчёта
   await applyBulkComment(page, "Заменить", "Общая правка");
   const toast = toastEl(page);
   await expect(toast).toContainText("Изменены 3 операции");
+  await expect(toast).toContainText("Автоотправка после отсчёта");
   await expect(rows.filter({ hasText: "Общая правка" })).toHaveCount(3);
   const timer = toast.getByRole("timer");
   expect(await timer.getAttribute("data-countdown")).toBe("5");
@@ -45,7 +46,7 @@ test("массовая замена: отмена во время отсчёта
   await expect(timer).toHaveAttribute("data-countdown", /[12]/);
   expect(zen.pushStarts).toBe(0);
   await toast.getByRole("button", { name: "Отменить" }).click();
-  await expect(toast).toContainText("Отменено");
+  await expect(toast).toContainText("Изменения отменены");
   for (const [i, text] of before.entries()) await expect(rows.nth(i)).toHaveText(text, { useInnerText: true });
   await expect(page.getByTitle(/^Просмотреть изменения перед отправкой/)).toHaveCount(0);
   await page.waitForTimeout(2500);
@@ -67,7 +68,7 @@ test("массовое дополнение из поиска: ⌘Z сохран
   const pending = page.getByTitle(/^Просмотреть изменения перед отправкой/);
   await expect(pending).toHaveText("2");
   await page.keyboard.press("ControlOrMeta+z");
-  await expect(toastEl(page)).toContainText("Отменено");
+  await expect(toastEl(page)).toContainText("Изменения отменены");
   await expect(previous).toBeVisible();
   await expect(pending).toHaveText("1");
 });
@@ -79,7 +80,7 @@ test("«Просмотрено» можно отменить для всех в�
   const seen = page.getByRole("button", { name: /Просмотрено/ });
   await seen.click();
   await expect(seen).toHaveCount(0);
-  await expect(toastEl(page)).toContainText("Изменены 2 операции");
+  await expect(toastEl(page)).toContainText("Просмотрено: 2 операции");
   await toastEl(page).getByRole("button", { name: "Отменить" }).click();
   await expect(seen).toContainText("(2)");
 });
@@ -99,7 +100,7 @@ test("удаление: без окна-вопроса, с плашкой; «О�
   }
 
   await toastEl(page).getByRole("button", { name: "Отменить" }).click();
-  await expect(toastEl(page)).toContainText("Отменено");
+  await expect(toastEl(page)).toContainText("Операция восстановлена");
   await expect.poll(firstText).toBe(before);
 });
 
@@ -135,13 +136,13 @@ test("правка: ⌘Enter сохраняет, «Отменить» возвр
   await page.keyboard.press("ControlOrMeta+Enter");
 
   await expect(dialog).toHaveCount(0);
-  await expect(toastEl(page)).toContainText("Операция сохранена");
+  await expect(toastEl(page)).toContainText("Операция изменена");
   expect(await toastEl(page).getByRole("timer").getAttribute("data-countdown")).toBe("5");
   await expect(row).toContainText("Проверка отмены");
 
   // ⌘Z вне полей — то же «Отменить».
   await page.keyboard.press("ControlOrMeta+z");
-  await expect(toastEl(page)).toContainText("Отменено");
+  await expect(toastEl(page)).toContainText("Изменение отменено");
   await expect(row).not.toContainText("Проверка отмены");
   if (before) await expect(row).toContainText(before.slice(0, 15));
 });
@@ -179,7 +180,7 @@ test("«Без категории»: «К следующей» сохраняе�
 
   // Окно на месте — уже со второй операцией; первая ушла из списка.
   await expect(dialog.locator("textarea").first()).toHaveValue("Вторая");
-  await expect(toastEl(page)).toContainText("Операция сохранена");
+  await expect(toastEl(page)).toContainText("Операция изменена");
   await expect(page.locator(".op-row", { hasText: "Первая" })).toHaveCount(0);
 });
 
@@ -229,7 +230,7 @@ test("цель: удаляется без вопроса, «Отменить» �
   await expect(page.locator("main").getByText("Отпуск").first()).toBeVisible();
 });
 
-test("«Откатить все»: без вопроса, «Отменить» возвращает все неотправленные изменения", async ({ page }) => {
+test("«Откатить все»: без вопроса, «Восстановить» возвращает все неотправленные изменения", async ({ page }) => {
   await connectZen(page, "/transactions");
   await setPushMode(page, "manual");
   // Две правки: удаление и смена комментария.
@@ -245,11 +246,27 @@ test("«Откатить все»: без вопроса, «Отменить» �
   await expect(review).toHaveText("2");
   await review.click();
   await page.getByRole("dialog").getByRole("button", { name: "Откатить все" }).click();
-  await expect(toastEl(page)).toContainText("Откачены 2 изменения");
+  await expect(toastEl(page)).toContainText("Отменены 2 изменения");
   await expect(review).toHaveText("0");
 
-  await toastEl(page).getByRole("button", { name: "Отменить" }).click();
+  await toastEl(page).getByRole("button", { name: "Восстановить" }).click();
+  await expect(toastEl(page)).toContainText("Правки восстановлены");
   await expect(review).toHaveText("2");
+});
+
+test("неподвижный курсор над новой плашкой не задерживает автоотправку", async ({ page, zen }) => {
+  await connectZen(page, "/transactions");
+  await setPushMode(page, "auto");
+  const remove = page.locator(".op-row").first().getByRole("button", { name: "Удалить операцию" });
+  await page.mouse.move(720, 860);
+  await remove.press("Enter");
+  const toast = toastEl(page);
+  await expect(toast).toContainText("Операция удалена");
+  await expect(toast.locator("[data-countdown]")).toBeVisible();
+  await expect.poll(() => toast.evaluate(el => el.matches(":hover"))).toBe(true);
+  expect(zen.pushes).toHaveLength(0);
+  await expect(toast).toHaveCount(0, { timeout: 9000 });
+  await expect.poll(() => zen.pushes.length).toBe(1);
 });
 
 test("плашка: по центру снизу, над панелью выделения; отсчёт идёт и стоит на наведении", async ({ page }) => {
@@ -287,6 +304,7 @@ test("удалил → отменил → операцию удалили в Д�
   await setPushMode(page, "manual");
   await page.locator(".op-row").first().getByRole("button", { name: "Удалить операцию" }).click();
   await expect(toastEl(page)).toContainText("Операция удалена");
+  await expect(toastEl(page)).toContainText("В очереди на отправку");
   // Какую именно операцию спрятали — по списку удалённых.
   const id = await page.evaluate(async () => {
     type S = { useDeletedStore: { getState: () => { deletedIds: string[] } } };
@@ -295,7 +313,7 @@ test("удалил → отменил → операцию удалили в Д�
   });
   expect(id).toBeTruthy();
   await toastEl(page).getByRole("button", { name: "Отменить" }).click();
-  await expect(toastEl(page)).toContainText("Отменено");
+  await expect(toastEl(page)).toContainText("Операция восстановлена");
 
   // Снимок «на случай возврата» отмена забирает с собой.
   const snapshots = () =>
@@ -309,7 +327,7 @@ test("удалил → отменил → операцию удалили в Д�
   // Операцию удаляют в самом Дзен-мани; мы синхронизируемся и что-то отправляем.
   zen.cloudDeletes = [id];
   await page.locator('button[title^="Синхронизация с Дзен-мани"]').click();
-  await expect(toastEl(page)).toContainText(/удален/);
+  await expect(toastEl(page)).toContainText("В Дзен-мани удалена 1 операция.");
   await page.evaluate(async () => {
     type S = {
       useEditsStore: { getState: () => { setEdit: (id: string, p: unknown) => Promise<void> } };
@@ -334,6 +352,7 @@ test("«При синхронизации» тоже ждёт плашку: от
 
   await page.locator(".op-row").first().getByRole("button", { name: "Удалить операцию" }).click();
   await expect(toastEl(page)).toContainText("Операция удалена");
+  await expect(toastEl(page)).toContainText("Отправка при синхронизации");
   const pulls = zen.pulls;
   await sync.click();
   await expect.poll(() => zen.pulls).toBeGreaterThan(pulls);
@@ -343,4 +362,31 @@ test("«При синхронизации» тоже ждёт плашку: от
   await toastEl(page).getByRole("button", { name: "Отменить" }).first().click();
   await page.waitForTimeout(2500);
   expect(deletions()).toBe(0);
+});
+
+test("ошибка массового удаления сохраняет выбор и позволяет повторить действие", async ({ page }) => {
+  await connectZen(page, "/transactions");
+  await setPushMode(page, "manual");
+  const rows = page.locator("main .op-row");
+  for (const i of [0, 1]) await rows.nth(i).getByLabel("Выбрать операцию").check();
+  await page.evaluate(async () => {
+    type Actions = { deleteTransactionMany: (ids: string[]) => Promise<void> };
+    type Data = { useDataStore: { getState(): Actions; setState(patch: Actions): void } };
+    const { useDataStore } = await (window as unknown as { __store: (name: string) => Promise<Data> }).__store("useDataStore");
+    const original = useDataStore.getState().deleteTransactionMany;
+    useDataStore.setState({ deleteTransactionMany: async () => {
+      useDataStore.setState({ deleteTransactionMany: original });
+      throw new Error("test storage error");
+    } });
+  });
+  const remove = page.getByRole("region", { name: "Массовые действия" }).getByRole("button", { name: "Удалить" });
+  await remove.click();
+  await expect(toastEl(page)).toHaveText("Не удалось завершить удаление. Проверьте список операций.");
+  await expect(toastEl(page).getByRole("button", { name: "Отменить" })).toHaveCount(0);
+  for (const i of [0, 1]) await expect(rows.nth(i).getByLabel("Выбрать операцию")).toBeChecked();
+  await remove.click();
+  await expect(toastEl(page)).toContainText("Удалены 2 операции");
+  await expect(toastEl(page)).toContainText("В очереди на отправку");
+  await toastEl(page).getByRole("button", { name: "Отменить" }).click();
+  await expect(toastEl(page)).toContainText("Восстановлены 2 операции");
 });

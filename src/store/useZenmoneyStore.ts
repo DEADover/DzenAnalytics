@@ -6,18 +6,21 @@
 
 import { localToday } from "../lib/period";
 import { create } from "zustand";
+import { sentNotice, sentOperationsText } from "../lib/noticeText";
 import { toast, useToastStore } from "./useToastStore";
 import { usePendingReviewStore } from "./usePendingReviewStore";
 import { pluralRu } from "../lib/plural";
 import { changedFields, sameEntry, unchangedSince, pendingVersion, type PendingIssue } from "../lib/pushQueue";
 import { zenExclusive } from "../lib/zenLock";
+import { exactLink, exactMerchantIndex, type ExactLink } from "../lib/exactCounterparties";
 import { pushHoldLeft } from "../lib/pushHold";
-import { autoSyncDue, canSkipEmptySync, isSyncBusy, pushGate, settleFailure, syncSummary } from "../lib/syncDecisions";
+import { autoSyncDue, canSkipEmptySync, isSyncBusy, pushGate, settleFailure, syncCounts, syncSummary } from "../lib/syncDecisions";
 import * as db from "../lib/db";
 import { fetchDiff, fetchTokenUserIds, ZenApiError } from "../lib/zenmoney";
 import {
   describeFailure,
   failureDetails,
+  failureNotice,
   friendlyFailure,
   explainFailure,
   rejectedTransactionReason,
@@ -29,7 +32,7 @@ import {
 } from "../lib/syncDiagnostics";
 import type { PushPayload, ZenDeletion, ZenDiffResponse, ZenTermUnit, ZenTransaction } from "../lib/zenmoney";
 import {
-  canCheckEdits, isolateTransaction, splitZenPush, oversizedTransaction, reconcileEdits, sameTransaction,
+  appliedChanges, mergeConcurrentChanges, canCheckEdits, isolateTransaction, splitZenPush, oversizedTransaction, reconcileEdits, sameTransaction,
 } from "../lib/zenPushBatches";
 import { mapZenmoneyDiff } from "../lib/zenmoneyMap";
 import {
@@ -59,7 +62,7 @@ import {
   buildMerchantMergePush,
   buildTagDeletionPush,
   buildPlannedDeletions,
-  detectConflicts,
+  reconcilePendingEdits,
   matchesCloudDraft,
   sendPush,
   unifyPushTransactions,
@@ -84,6 +87,7 @@ import {
   loadPlannedDeletions,
 } from "./usePlannedDeletionsStore";
 import { usePlanActionsStore, loadPlanActions } from "./usePlanActionsStore";
+import { unusedCounterparties } from "../lib/unusedCounterparties";
 import { buildPlanPush } from "../lib/planActions";
 import { useBudgetEditsStore, loadBudgetEdits } from "./useBudgetEditsStore";
 import { useDraftsStore, loadDrafts } from "./useDraftsStore";
@@ -93,7 +97,9 @@ import {
   takeSnapshot,
   DAILY_WINDOW_MS,
 } from "../lib/cloudSnapshots";
-import { rawTransactionLookup, useDataStore } from "./useDataStore";
+import { retryTransient } from "../lib/zenRetry";
+import { CONFLICT_REASON, pendingConflictIds } from "../lib/editBases";
+import { useDataStore } from "./useDataStore";
 import { useCalibrationStore } from "./useCalibrationStore";
 import { useOffBalanceStore } from "./useOffBalanceStore";
 import { toBase } from "../lib/csv";
@@ -144,6 +150,7 @@ const fetchPlansFrom = (token: string) => (fromTimestamp: number) =>
 const LAST_SYNC_KEY = "zenmoneyLastSyncAt";
 const PUSH_ENABLED_KEY = "zenmoneyPushEnabled";
 const PUSH_MODE_KEY = "zenmoneyPushMode";
+const AUTO_LINK_KEY = "zenmoneyAutoLinkCounterparties";
 const LAST_PUSH_KEY = "zenmoneyLastPushAt";
 const SNAPSHOT_POLICY_KEY = "zenmoneySnapshotPolicy";
 const AUTO_SYNC_ENABLED_KEY = "zenmoneyAutoSyncEnabled";
@@ -253,6 +260,68 @@ export type SyncStatus = "idle" | "queued" | "checking" | "syncing" | "ok" | "er
  */
 export type PushMode = "off" | "manual" | "auto" | "on-sync";
 const PUSH_MODE_DEFAULT: PushMode = "off";
+
+async function findExactLinks(cache: ZenCache, exclude?: ReadonlySet<string>) {
+  const stores = [useEditsStore, useDraftsStore, useDeletedStore, useCounterpartyEditsStore];
+  await Promise.all(stores.filter(s => !s.getState().loaded).map(s => s.getState().hydrate()));
+  const index = exactMerchantIndex(cache.merchants, useCounterpartyEditsStore.getState());
+  const { edits, bases } = useEditsStore.getState();
+  const { deletedSet } = useDeletedStore.getState();
+  const { drafts } = useDraftsStore.getState();
+  const visible = new Map(useDataStore.getState().transactions.map(t => [t.id, t]));
+  const links: ExactLink[] = [];
+  for (const tx of cache.transactions) {
+    const id = tx.id;
+    if (exclude?.has(id) || drafts[id] || deletedSet.has(id)) continue;
+    const row = visible.get(id);
+    if (!row || row.brand || row.payee?.trim() !== tx.payee?.trim()) continue;
+    const edit = edits[id];
+    if (edit?.brand !== undefined || edit?.payee !== undefined || edit?.kind !== undefined || bases[id]?.conflict) continue;
+    const link = exactLink(tx, index);
+    if (link) links.push(link);
+  }
+  return links;
+}
+
+async function applyExactLinks(links: ExactLink[]) {
+  if (!links.length) return 0;
+  const count = await useEditsStore.getState().linkExact(links);
+  if (count) await useDataStore.getState().refresh();
+  return count;
+}
+
+// Первый импорт задаёт границу истории. Обновление категории или снятие
+// привязки на другом устройстве не делает старую операцию новой.
+async function linkNewCounterparties(previous: ZenCache | null, cache: ZenCache, own: string[] = []) {
+  if (!previous || !useZenmoneyStore.getState().autoLinkCounterparties) return;
+  const exclude = new Set(previous.transactions.map(t => t.id));
+  for (const id of own) exclude.add(id);
+  const links = await findExactLinks(cache, exclude);
+  if (useZenmoneyStore.getState().autoLinkCounterparties) await applyExactLinks(links);
+}
+
+/** Не держим блокировку синхронизации, пока человек читает подтверждение. */
+export async function previewCounterpartyLinks() {
+  const preview = await zenExclusive(async () => {
+    const cache = await loadZenCache();
+    const { token, pushMode } = useZenmoneyStore.getState();
+    if (!cache || !token || useDataStore.getState().importMeta?.source !== "api") return null;
+    return { token, pushMode, links: await findExactLinks(cache) };
+  });
+  if (!preview) return null;
+  const { links, pushMode, token } = preview;
+  return {
+    links, pushMode,
+    apply: () => zenExclusive(async () => {
+      const cache = await loadZenCache();
+      if (!cache || useDataStore.getState().importMeta?.source !== "api") return null;
+      const live = await findExactLinks(cache);
+      const zen = useZenmoneyStore.getState();
+      if (token !== zen.token || pushMode !== zen.pushMode || !sameEntry(links, live)) return null;
+      return applyExactLinks(live);
+    }),
+  };
+}
 
 /** Retry cap for a budget edit that keeps getting skipped (its tag isn't in the
  *  cache). After this many consecutive skips the queue drops it, on the
@@ -471,8 +540,9 @@ async function readLiveAccounts(): Promise<LiveAccount[] | null> {
 export async function getBrandTitlesFromCache(): Promise<string[] | null> {
   const cache = await loadZenCache();
   if (!cache) return null;
+  const { renames } = await loadCounterpartyEdits();
   return cache.merchants
-    .map((m) => m.title.trim())
+    .map((m) => (renames[m.id] ?? m.title).trim())
     .filter((t) => t.length > 0)
     .sort((a, b) => a.localeCompare(b, "ru"));
 }
@@ -496,7 +566,10 @@ export interface Counterparty {
  */
 export async function getCounterpartiesFromCache(): Promise<Counterparty[] | null> {
   const cache = await loadZenCache();
-  if (!cache) return null;
+  return cache ? counterpartiesFromCache(cache) : null;
+}
+
+export function counterpartiesFromCache(cache: ZenCache): Counterparty[] {
   const byMerchant = new Map<string, string[]>();
   for (const t of cache.transactions) {
     if (t.deleted || !t.merchant) continue;
@@ -550,15 +623,29 @@ export async function getZenUsersFromCache(): Promise<ZenUserOption[] | null> {
  * автоотправку: свои списки в каждом месте расходились, и правка, которой в
  * списке не было, не уходила, пока не появится другая (issue #113).
  */
-export function hasPendingPush(cache?: Pick<ZenCache, "transactions">): boolean {
+function missingEdits(rows: ZenTransaction[]) {
+  const { drafts } = useDraftsStore.getState();
+  const ids = new Set(Object.keys(useEditsStore.getState().edits).filter(id => !drafts[id]));
+  if (ids.size) for (const row of rows) if (!row.deleted) ids.delete(row.id);
+  return ids;
+}
+
+function localRemovals() {
   const { deletedSet } = useDeletedStore.getState();
+  return deletedSet.size ? useDataStore.getState().transactionsRaw.filter(t => deletedSet.has(t.id)) : [];
+}
+
+export function hasPendingPush(cache?: Pick<ZenCache, "transactions">): boolean {
+  const { edits, bases } = useEditsStore.getState();
+  const { deletedSet, conflicts } = useDeletedStore.getState();
   // При сверке с облаком не считаем уже удалённые операции: их отметки
   // остаются локально, чтобы они не вернулись в ленту из старого кэша.
   const pendingDeletion = deletedSet.size > 0 && (
-    !cache || cache.transactions.some((t) => !t.deleted && deletedSet.has(String(t.id)))
+    cache ? cache.transactions.some(t => !t.deleted && deletedSet.has(t.id) && !conflicts[t.id])
+      : localRemovals().some(t => !conflicts[t.id])
   );
   return (
-    Object.keys(useEditsStore.getState().edits).length > 0 ||
+    Object.keys(edits).some(id => !bases[id]?.conflict) ||
     pendingDeletion ||
     hasPendingRestores() ||
     Object.keys(useDraftsStore.getState().drafts).length > 0 ||
@@ -604,6 +691,22 @@ async function settleDrafts(ids: string[], snapshot: Record<string, ZenTransacti
   await useDraftsStore.getState().settleSent(draftIds, snapshot);
 }
 
+// Потерянный ответ не должен приводить к повторному созданию или удалению.
+// Исчезновения источника недостаточно, если на него ещё ссылаются операции.
+function confirmedDirectoryChanges(cache: ZenCache, queue: Awaited<ReturnType<typeof loadCounterpartyEdits>>) {
+  const names = new Map(cache.merchants.map(m => [m.id, m.title]));
+  const missing = Object.keys(queue.merges).filter(id => !names.has(id));
+  const links = new Set<string>();
+  if (missing.length) {
+    for (const t of cache.transactions) if (!t.deleted && t.merchant) links.add(t.merchant);
+  }
+  return {
+    createdIds: queue.created.filter(m => m.title.trim() && names.get(m.id) === m.title.trim()).map(m => m.id),
+    deletedIds: queue.deleted.filter(id => !names.has(id)),
+    mergedIds: missing.filter(id => names.has(queue.merges[id]) && !links.has(id)),
+  };
+}
+
 /** Reconcile the queue against a full cloud snapshot without sending it. */
 async function settleConfirmedQueue(cache: ZenCache) {
   const stores = [
@@ -624,18 +727,13 @@ async function settleConfirmedQueue(cache: ZenCache) {
   const newTags = Object.fromEntries(categories.items.flatMap(({ id, title, ...fields }) =>
     title.trim() ? [[id, { ...fields, title: title.trim(), archive: false }]] : []
   ));
-  const cloudMerchants = new Map(cache.merchants.map((merchant) => [merchant.id, merchant.title]));
-  const confirmedMerchants = counterparties.created.filter(({ id, title }) =>
-    title.trim() && title.trim() === cloudMerchants.get(id)
-  );
   await Promise.all([
     tags.clearMany(buildTagPush(tags.edits, cache.tags, stamp).satisfied, tags.edits),
     accounts.clearMany(buildAccountPush(accounts.edits, cache.accounts, stamp).satisfied, accounts.edits),
     categories.removeMany(buildTagPush(newTags, cache.tags, stamp).satisfied, categories.items),
     counterparties.clearPushed({
       renamedIds: buildMerchantRenamePush(counterparties.renames, cache.merchants, stamp).satisfied,
-      createdIds: confirmedMerchants.map(({ id }) => id),
-      deletedIds: counterparties.deleted.filter((id) => !cloudMerchants.has(id)),
+      ...confirmedDirectoryChanges(cache, counterparties),
     }, counterparties),
   ]);
 }
@@ -837,6 +935,8 @@ export async function recalcBalanceCalibration(): Promise<void> {
 
 export interface SyncResult {
   count: number;
+  conflicts?: number;
+  pendingPush?: boolean;
   /** True if this was a full sync (cache was empty or {force:true} was passed). */
   full: boolean;
   /** Delta sizes — how many entities arrived this round (helpful for "Свежее: +N"). */
@@ -845,10 +945,16 @@ export interface SyncResult {
     accounts: number;
     tags: number;
     deletions: number;
+    deletedTransactions?: number;
+    other?: boolean;
   };
 }
 
 export interface PushResult {
+  /** Итог подтверждённой отправки совпадает с записью в журнале. */
+  summary?: string;
+  /** Для одной разновидности операций можно точнее описать результат. */
+  operationNotice?: string;
   /** How many local edits were successfully sent and acknowledged by Zenmoney. */
   pushed: number;
   /** How many newly-created operations (drafts) were sent. */
@@ -873,6 +979,8 @@ interface ZenmoneyState {
   // ── Phase 1: bi-directional sync (opt-in, off by default) ─────────────
   /** How edits flow back to Zenmoney. Default "off" (read-only). */
   pushMode: PushMode;
+  autoLinkCounterparties: boolean;
+  setAutoLinkCounterparties: (enabled: boolean) => Promise<void>;
   /** Convenience derived flag: true when pushMode !== "off". Read-only
    *  — drive via `setPushMode`. Kept so existing UI checks "is push at
    *  all enabled?" without enumerating modes. */
@@ -924,6 +1032,8 @@ interface ZenmoneyState {
      * заодно его неотправленные правки было бы неожиданно.
      */
     skipPush?: boolean;
+    /** Пользователь сам нажал «Синхронизировать». */
+    notifyPush?: boolean;
   }) => Promise<SyncResult>;
 
   /** Persist the push mode + recompute `pushEnabled` derived flag. */
@@ -968,6 +1078,7 @@ async function finishSync(a: {
   /** Сколько операций всего — для журнала и итога. */
   total: number;
   skipPush: boolean;
+  notifyPush?: boolean;
   startedAt: number;
   /** Сдвигать ли метку сервера. При пустом ответе — нет: кэш с ней не менялся. */
   advanceStamp: boolean;
@@ -995,17 +1106,23 @@ async function finishSync(a: {
   });
   // Log the result. Full vs incremental + non-zero deltas drive
   // the human-readable summary in the log row.
-  const deltaTx = diff.transaction?.length || 0;
-  const deltaDel = diff.deletion?.length || 0;
+  const { changed: deltaTx, deleted: deltaDel, deletedTransactions } = syncCounts(diff);
+  const other = !isFull && !deltaTx && !deltaDel && !isEmptyDiff(diff);
   // Сколько операций всего — в своём столбце журнала («Всего операций»),
   // в описании его не повторяем.
-  const summary = syncSummary(isFull, deltaTx, deltaDel, formatNum);
-  void useSyncLogStore.getState().append({
+  // В этом режиме проверка при загрузке может остановить всю отправку.
+  // Тогда отдельной записи об отправке не будет, даже при повторной сверке.
+  const sendOnSync = get().pushMode === "on-sync" && !a.skipPush;
+  const { edits, bases } = useEditsStore.getState();
+  const held = sendOnSync ? pendingConflictIds(edits, bases, useDeletedStore.getState().conflicts) : [];
+  const summary = syncSummary(isFull, deltaTx, deltaDel, formatNum, held.length, other);
+  await useSyncLogStore.getState().append({
     kind: "pull",
-    status: "ok",
+    status: held.length ? "partial" : "ok",
     title: isFull ? "Полная синхронизация" : "Синхронизация",
     summary,
     details: {
+      ...(held.length && { skipped: held.map(id => ({ id, reason: CONFLICT_REASON })) }),
       counts: {
         transactions: deltaTx,
         deletions: deltaDel,
@@ -1020,7 +1137,8 @@ async function finishSync(a: {
   // Guarded by there being anything to send (edits, deletions OR
   // locally-created drafts) so the common "nothing changed locally"
   // case stays a no-op.
-  if (get().pushMode === "on-sync" && !a.skipPush && hasPendingPush(a.cache)) {
+  const pendingPush = get().pushMode === "on-sync" && !a.skipPush && hasPendingPush(a.cache);
+  if (pendingPush) {
     // После синхронизации, а не внутри неё: отправка встаёт в ту же
     // очередь (lib/zenLock) и ждёт, пока этот шаг закончится.
     // Висит плашка с «Отменить» — ждём её, как в «Авто»: отменённое не
@@ -1039,18 +1157,22 @@ async function finishSync(a: {
         return;
       }
       if (gate.action === "drop") return;
-      void pushInBackground();
+      void pushInBackground(a.notifyPush && !held.length);
     };
     queueMicrotask(firePush);
   }
   return {
     count: a.total,
+    pendingPush,
+    ...(held.length && { conflicts: held.length }),
     full: isFull,
     delta: {
       transactions: deltaTx,
       accounts: diff.account?.length || 0,
       tags: diff.tag?.length || 0,
+      other,
       deletions: deltaDel,
+      deletedTransactions,
     },
   };
 }
@@ -1073,6 +1195,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
   error: null,
   loaded: false,
   pushMode: PUSH_MODE_DEFAULT,
+  autoLinkCounterparties: false,
   pushEnabled: false,
   lastPushAt: null,
   pushStatus: "idle",
@@ -1094,6 +1217,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       last,
       pushEnabled,
       pushMode,
+      autoLinkCounterparties,
       lastPushAt,
       snapshotPolicy,
       autoSyncEnabled,
@@ -1109,6 +1233,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       db.loadJSON<string>(LAST_SYNC_KEY),
       db.loadJSON<boolean>(PUSH_ENABLED_KEY),
       db.loadJSON<PushMode>(PUSH_MODE_KEY),
+      db.loadJSON<boolean>(AUTO_LINK_KEY),
       db.loadJSON<string>(LAST_PUSH_KEY),
       db.loadJSON<SnapshotPolicy>(SNAPSHOT_POLICY_KEY),
       db.loadJSON<boolean>(AUTO_SYNC_ENABLED_KEY),
@@ -1129,6 +1254,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       serverTimestamp: ts || 0,
       lastSyncAt: last || null,
       pushMode: resolvedMode,
+      autoLinkCounterparties: autoLinkCounterparties === true,
       pushEnabled: resolvedMode !== "off",
       lastPushAt: lastPushAt || null,
       snapshotPolicy: snapshotPolicy || SNAPSHOT_POLICY_DEFAULT,
@@ -1177,7 +1303,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       if (userIds === null) {
         set({
           status: "error",
-          error: "При проверке токена Дзен-мани вернул HTTP 401. Проверьте токен или получите новый.",
+          error: "Дзен-мани отклонил токен. Проверьте его или получите новый.",
         });
         return false;
       }
@@ -1192,7 +1318,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         set({
           status: "error",
           error:
-            "Это токен другого аккаунта Дзен-мани. Чтобы перейти на другой аккаунт, сначала нажмите «Отключить» — или заведите его отдельным аккаунтом в панели.",
+            "Это токен другого аккаунта. Добавьте его в отдельный профиль.",
         });
         return false;
       }
@@ -1216,7 +1342,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       const failure = describeFailure(e, { kind: "pull", stage: "request", streak: 1, version: __APP_VERSION__ });
       set({
         status: "error",
-        error: `Не удалось проверить токен. ${friendlyFailure(failure)}`,
+        error: `Не удалось проверить токен. ${failureNotice(failure)}`,
       });
       return false;
     }
@@ -1238,6 +1364,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
     // тем, что они уедут в другой аккаунт после переподключения.
     await Promise.all([
       db.saveJSON(ISSUES_KEY, {}),
+      db.saveJSON(AUTO_LINK_KEY, false),
       useEditsStore.getState().clearAll(),
       useDeletedStore.getState().clearAll(),
       useDeletedPayloadsStore.getState().clearAll(),
@@ -1253,6 +1380,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
     ]);
     set({
       token: null,
+      autoLinkCounterparties: false,
       pendingIssues: {},
       serverTimestamp: 0,
       lastSyncAt: null,
@@ -1276,10 +1404,11 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       // Incremental by default. `force: true` (or no cache yet) → full sync
       // by sending serverTimestamp=0. The merged cache is then re-mapped
       // in full so renames/deletions propagate everywhere.
-      const prevCache = opts.force ? null : await loadZenCache();
+      const baseline = await loadZenCache();
+      const prevCache = opts.force ? null : baseline;
       // Залежавшиеся снимки возвращённых операций — до свежих данных облака
       // (см. `pruneSpentSnapshots`).
-      await pruneSpentSnapshots(prevCache ?? (await loadZenCache()));
+      await pruneSpentSnapshots(baseline);
       const fromTs = prevCache?.serverTimestamp || 0;
       // Что дозапросить явно. При инкрементальной синхронизации это разовые
       // до-качивания по версии схемы; при полной (кэша нет) — весь список
@@ -1331,6 +1460,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
           isFull: false,
           total: useDataStore.getState().transactionsRaw.length,
           skipPush: !!opts.skipPush,
+          notifyPush: opts.notifyPush,
           startedAt,
           advanceStamp: false,
         });
@@ -1370,14 +1500,17 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       await db.saveRates(mapped.rates);
       // Update store rates as well so re-aggregation uses fresh numbers.
       useDataStore.setState({ rates: mapped.rates });
-      await useDataStore.getState().setTransactions(mapped.transactions, meta);
-      // Снимаем и совпавшие поля, и поля, которые в облаке изменили позже
-      // локальной правки. Остальные намерения остаются в очереди.
-      const changedAt = new Map((diff.transaction ?? []).map((t) => [t.id, t.changed * 1000] as const));
-      if (changedAt.size > 0) {
-        const dropped = await useEditsStore.getState().settleWithServer(changedAt, rawTransactionLookup());
-        if (dropped > 0) await useDataStore.getState().refresh();
-      }
+      // Сохраняем исчезнувшие оригиналы до замены ленты на диске.
+      const missing = missingEdits(nextCache.transactions);
+      if (missing.size) await useEditsStore.getState().compareWithServer(() => undefined, false, missing);
+      await useDeletedStore.getState().compareWithCloud(nextCache.transactions, await loadDeletedPayloads());
+      await useDataStore.getState().setTransactions(mapped.transactions, meta, async () => {
+        const queue = useEditsStore.getState();
+        if (!Object.keys(queue.edits).length) return;
+        const rows = new Map(mapped.transactions.map(t => [t.id, t]));
+        await queue.compareWithServer(id => rows.get(id), true);
+      });
+      await linkNewCounterparties(baseline, nextCache);
 
       // Auto-calibration: the API exposes current real balance per account,
       // which CSV lacks. Anchor the "Совокупный баланс" chart/KPIs to the real
@@ -1412,6 +1545,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         isFull,
         total: mapped.transactions.length,
         skipPush: !!opts.skipPush,
+        notifyPush: opts.notifyPush,
         startedAt,
         advanceStamp: true,
         feedStamp: nextCache.serverTimestamp,
@@ -1426,9 +1560,9 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       });
       logFailure(failure);
       const msg = friendlyFailure(failure);
-      set({ status: "error", error: msg, pullFailure: failure });
+      set({ status: "error", error: failureNotice(failure), pullFailure: failure });
       void db.saveJSON(PULL_FAILURE_KEY, failure).catch(() => {});
-      void useSyncLogStore.getState().append({
+      await useSyncLogStore.getState().append({
         kind: "pull",
         status: "error",
         title: opts.force ? "Полная синхронизация" : "Синхронизация",
@@ -1439,6 +1573,11 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       throw e;
     }
   }),
+
+  setAutoLinkCounterparties: async (enabled) => {
+    await db.saveJSON(AUTO_LINK_KEY, enabled);
+    set({ autoLinkCounterparties: enabled });
+  },
 
   setPushMode: async (mode) => {
     // Persist both the new mode key AND the legacy boolean so older
@@ -1474,12 +1613,13 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       throw new Error(msg);
     }
     if (!pushEnabled) {
-      const msg = "Отправка правок в облако выключена. Включите её в настройках на вкладке «Данные»";
+      const msg = "Включите отправку правок в настройках на вкладке «Данные».";
       set({ pushStatus: "error", pushError: msg });
       throw new Error(msg);
     }
     set({ pushStatus: "syncing", pushError: null });
     const pushStartedAt = Date.now();
+    const pushLogId = crypto.randomUUID();
     let stage: SyncStage = "push-prepare";
     const confirmedTxs = new Set<string>();
     let alreadySent = 0;
@@ -1522,40 +1662,63 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       // 2) Build push items from the current overlay.
       let cache = await loadZenCache();
       if (!cache) {
-        const msg = "Данных из Дзен-мани ещё нет — сначала синхронизируйтесь";
+        const msg = "Данных из Дзен-мани ещё нет. Запустите синхронизацию.";
         set({ pushStatus: "error", pushError: msg });
         throw new Error(msg);
       }
-      const edits = useEditsStore.getState().edits;
       // Снимки возвращённых операций, которым возвращаться незачем, — убираем
       // до свежих данных облака (см. `pruneSpentSnapshots`).
       await pruneSpentSnapshots(cache);
+      const baseline = cache;
 
-      // 2a) Conflict detection. Pull a fresh diff since our last sync and
-      //     check whether any transaction we're about to edit was changed
-      //     in the cloud meanwhile (e.g. on the phone). Such edits would
-      //     clobber a newer remote version, so we skip them (and keep the
-      //     local edit for a retry after the user reviews). Best-effort:
-      //     if the fetch fails we fall back to pushing against the cache.
-      let conflicts = new Set<string>();
+      // Сверяем локальные поля со свежей версией даже при пустом diff:
+      // предыдущая попытка уже могла обновить кэш, оставив конфликт в очереди.
+      let verified = false;
       try {
-        const fresh = await fetchDiff(token, cache.serverTimestamp);
-        conflicts = detectConflicts(Object.keys(edits), cache, fresh.transaction);
+        // Изменение на втором устройстве могло попасть в ту же секунду.
+        const removals = localRemovals();
+        const overlap = Object.keys(useEditsStore.getState().edits).length || removals.length ? 1 : 0;
+        const from = Math.max(0, cache.serverTimestamp - overlap);
+        const fresh = await retryTransient(() => fetchDiff(token, from));
         // adopt fresh cloud truth — с дозапросом дат, если менялись планы (#127)
         cache = await applyDiffWithPlans(cache, fresh, fetchPlansFrom(token), {
           rewindOnError: true,
         });
+        // Два одновременных запроса могут прочитать один и тот же оригинал.
+        // Даём правке приоритет на одну секунду (точность серверных меток).
+        // Перечитываем с перекрытием ДО сборки всего пакета: в нём могут
+        // быть и правки других операций. Пауза одна на всю пачку удалений.
+        if (removals.some(t => !useDeletedStore.getState().conflicts[t.id])) {
+          await new Promise(resolve => setTimeout(resolve, 1000));
+          const since = Math.max(0, cache.serverTimestamp - 1);
+          const latest = await retryTransient(() => fetchDiff(token, since));
+          cache = await applyDiffWithPlans(cache, latest, fetchPlansFrom(token), { rewindOnError: true });
+        }
         await saveZenCache(cache);
         set({ serverTimestamp: cache.serverTimestamp });
         await db.saveJSON(TIMESTAMP_KEY, cache.serverTimestamp);
-      } catch {
-        /* best-effort — push against the (possibly stale) cached state */
+        verified = true;
+      } catch (error) {
+        if (Object.keys(useEditsStore.getState().edits).length || localRemovals().length) throw error;
       }
 
       // Контрагенты нужны ДО сборки операций: заведённый локально контрагент
-      // едет в этом же запросе, и операция должна ссылаться на его id, а не
+      // отправляется первым, и операция должна ссылаться на его id, а не
       // падать обратно в свободный текст.
+      // Во время сверки пользователь мог снять правку с очереди.
+      const queue = useEditsStore.getState();
+      if (!verified && (Object.keys(queue.edits).length || localRemovals().length)) throw new Error("Не удалось сверить операции с Дзен-мани.");
+      const previousRemovals = useDeletedStore.getState().conflicts;
+      const snapshots = await loadDeletedPayloads();
+      if (verified) await useDeletedStore.getState().compareWithCloud(cache.transactions, snapshots);
+      const removalConflicts = useDeletedStore.getState().conflicts;
+      const changedRows = cache.transactions.filter(t => t.id in queue.edits);
+      const cloud = new Map(changedRows.length
+        ? mapZenmoneyDiff({ ...cacheToDiffResponse(cache), transaction: changedRows }).transactions.map(t => [t.id, t])
+        : []);
+      const { edits, bases } = await queue.compareWithServer(id => cloud.get(id), false, missingEdits(cache.transactions));
       const cpEdits = await loadCounterpartyEdits();
+      const satisfied = verified ? confirmedDirectoryChanges(cache, cpEdits) : undefined;
       const draftsSent = await loadDrafts();
       const previous = get().pendingIssues;
       const issues: Record<string, PendingIssue> = {};
@@ -1580,23 +1743,22 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         cache,
         Math.floor(Date.now() / 1000),
         undefined,
-        cpEdits.created
+        cpEdits.created,
+        cpEdits.renames,
+        { bases, deleted: cpEdits.deleted, merges: cpEdits.merges }
       );
-      const conflictSkips = built.toPush
-        .filter((i) => conflicts.has(i.id))
-        .map((i) => ({
-          id: i.id,
-          reason:
-            "Операция изменена в облаке после последней синхронизации — обновите и повторите",
-        }));
-      // A locally-deleted row must NOT also be pushed as an edit/upsert — the
-      // deletion wins (issue #19.4). Edits are cleared on delete, but guard here
-      // too so an edit can never race a deletion into the same request.
       const deletedIds = useDeletedStore.getState().deletedIds;
       const deletedSet = new Set(deletedIds);
-      const toPush = built.toPush.filter(
-        (i) => !conflicts.has(i.id) && !deletedSet.has(i.id) && available(i.id, i.zen)
+      const { confirmed: recoveredEdits, pending, conflicts } = reconcilePendingEdits(
+        built, bases, verified ? cache : undefined, deletedSet, draftsSent
       );
+      const conflictSkips: PushResult["skipped"] = [
+        ...[...conflicts].filter(id => !queue.bases[id]?.conflict),
+        ...Object.keys(removalConflicts).filter(id => !previousRemovals[id]),
+      ].map(id => ({
+        id, reason: CONFLICT_REASON, code: "transaction",
+      }));
+      const toPush = pending.filter(i => available(i.id, i.zen));
       // Time-of-day edits push as delete-old + create-new-id (Zenmoney ignores
       // a changed `created` on an existing row — verified live; same trick as
       // buildResurrections). Guard against cloud-conflicts and local deletions
@@ -1604,25 +1766,14 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       const recreates = built.recreates.filter(
         (r) => !conflicts.has(r.oldId) && !deletedSet.has(r.oldId) && available(r.oldId, r.tx)
       );
-      const recreateConflictSkips = built.recreates
-        .filter((r) => conflicts.has(r.oldId))
-        .map((r) => ({
-          id: r.oldId,
-          reason:
-            "Операция изменена в облаке после последней синхронизации — обновите и повторите",
-        }));
-      const skipped: PushResult["skipped"] = [
-        ...built.skipped,
-        ...conflictSkips,
-        ...recreateConflictSkips,
-      ];
+      const skipped: PushResult["skipped"] = [...built.skipped.filter(s => !conflicts.has(s.id)), ...conflictSkips];
       // Locally-deleted transactions → cloud `deletion` entries. Only
       // ids still present in cache produce a deletion (see buildDeletions).
       // Recreated rows ALSO delete their OLD id in the same request — but not
       // via useDeletedStore/snapshots, so buildResurrections never revives them
       // (they're superseded by a new id, not user-deleted).
       const deletions = [
-        ...buildDeletions(deletedIds, cache),
+        ...buildDeletions(deletedIds.filter(id => !removalConflicts[id]), cache),
         ...buildDeletions(
           recreates.map((r) => r.oldId),
           cache
@@ -1632,7 +1783,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       // them by re-creating under a NEW id (tombstones are sticky — see
       // buildResurrections).
       const resurrections = buildResurrections(
-        await loadDeletedPayloads(),
+        snapshots,
         useDeletedStore.getState().deletedIds,
         cache,
         Math.floor(Date.now() / 1000)
@@ -1650,9 +1801,13 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         cache.tags[0]?.user ??
         cache.accounts[0]?.user ??
         cache.user[0]?.id;
+      const existing = new Set(satisfied?.createdIds);
+      // Без сверки откладываем и переносы, и создание их новых получателей.
+      const mergeTargets = new Set(Object.values(cpEdits.merges));
       const cpNew =
         cpEdits.created.length > 0 && cpUser != null
-          ? buildNewMerchantsPush(cpEdits.created, cpUser, cpStamp)
+          ? buildNewMerchantsPush(cpEdits.created.filter(m =>
+              !existing.has(m.id) && (verified || !mergeTargets.has(m.id))), cpUser, cpStamp)
           : [];
       // Locally-created drafts (new operations not yet in the cloud). Each
       // is a complete ZenTransaction; validate references against the fresh
@@ -1670,12 +1825,15 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       // При потере ответа свежая синхронизация может уже принести операцию.
       // Помеченные на повтор черновики содержат более новую локальную версию.
       const liveTxIds = new Set(cache.transactions.filter((t) => !t.deleted).map((t) => String(t.id)));
-      alreadySent = draftPush.alreadySentIds.length;
-      await settleDrafts(draftPush.alreadySentIds, draftsSent);
+      alreadySent = draftPush.alreadySentIds.length + recoveredEdits.length;
+      if (verified && deletedSet.size) {
+        const live = new Set(cache.transactions.filter(t => !t.deleted).map(t => t.id));
+        alreadySent += localRemovals().filter(t => !live.has(t.id)).length;
+      }
       skipped.push(...draftPush.skipped);
       const gone = new Set(built.gone);
       for (const skip of skipped) {
-        if (gone.has(skip.id) || deletedSet.has(skip.id)) continue;
+        if (gone.has(skip.id) || deletedSet.has(skip.id) || conflicts.has(skip.id)) continue;
         skip.code ??= "transaction";
         issues[skip.id] = { reason: skip.reason, version: version(skip.id), rejected: false };
       }
@@ -1714,23 +1872,54 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       // generic deletions with object "merchant".
       const cpRename = buildMerchantRenamePush(cpEdits.renames, cache.merchants, cpStamp);
       const merchantUpserts = [...cpRename.merchants, ...cpNew];
+      const planActions = await loadPlanActions();
+      // Удаление при очистке допустимо лишь после успешной сверки. Пока
+      // правка ждала отправки, в том числе на другом устройстве, у записи
+      // могла появиться операция. Обычное удаление подтверждается отдельно.
+      const cleanupIds = Object.keys(cpEdits.cleanup);
+      let removalIds = verified ? cpEdits.deleted : [];
+      if (!verified) {
+        for (const id of [...cpEdits.deleted, ...Object.keys(cpEdits.merges)]) skipped.push({
+          id, reason: "Не удалось проверить операции. Изменение справочника отложено до следующей отправки.",
+        });
+      } else if (cleanupIds.length) {
+        const unused = unusedCounterparties(cache, edits, draftsSent, planActions, resurrections.map(r => r.tx));
+        const blocked = new Set(cleanupIds.filter(id => unused.get(id) !== cpEdits.cleanup[id]));
+        removalIds = removalIds.filter(id => !blocked.has(id));
+        if (blocked.size) {
+          await useCounterpartyEditsStore.getState().clearPushed({ deletedIds: [...blocked] }, cpEdits);
+        }
+        for (const id of blocked) skipped.push({
+          id,
+          reason: "Очистка отменена для контрагента. Запись изменилась или уже используется.",
+        });
+      }
       const merchantDeletions = buildMerchantDeletions(
-        cpEdits.deleted,
+        removalIds,
         cache.merchants,
         cpStamp
       );
       skipped.push(...cpRename.skipped);
-      // Duplicate counterparties folded into one: the operations move to the
-      // survivor first, then the duplicate is deleted — both in this request.
+      // Удаления при объединении отправляем только после подтверждения переносов.
       const cpMerge = buildMerchantMergePush(
-        Object.entries(cpEdits.merges).map(([id, survivorId]) => ({
+        Object.entries(verified ? cpEdits.merges : {}).map(([id, survivorId]) => ({
           id,
           survivorId,
         })),
-        cache,
+        // Новая цель допустима только при отдельном подтверждении её создания ниже.
+        cpNew.length ? { ...cache, merchants: [...cache.merchants, ...cpNew] } : cache,
         cpStamp
       );
       skipped.push(...cpMerge.skipped);
+      if (verified && Object.keys(cpEdits.merges).length) {
+        const known = new Set(cache.merchants.map(m => m.id));
+        const resolved = new Set(satisfied?.mergedIds);
+        for (const id of Object.keys(cpEdits.merges)) {
+          if (!known.has(id) && !resolved.has(id)) skipped.push({
+            id, reason: "Исходная запись отсутствует. Проверьте контрагентов и связанные операции.",
+          });
+        }
+      }
       // Deleted categories: re-tag (or untag) their operations, then drop the
       // tags. Built against the fresh cache so «замена» resolves to a live tag.
       const tagDel = buildTagDeletionPush(
@@ -1759,7 +1948,6 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       // факт, — иначе в облаке был бы миг, когда плана нет, а факта ещё нет.
       const planStamp = Math.floor(Date.now() / 1000);
       const accInstrument = new Map(cache.accounts.map((a) => [a.id, a.instrument]));
-      const planActions = await loadPlanActions();
       const planPush = buildPlanPush(
         Object.values(planActions),
         cache.reminderMarkers ?? [],
@@ -1823,7 +2011,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
           .getState()
           .bumpSkips([...skippedBudgetIds], MAX_BUDGET_EDIT_SKIPS);
         if (dropped.length > 0) {
-          void useSyncLogStore.getState().append({
+          await useSyncLogStore.getState().append({
             kind: "push",
             status: "partial",
             title: "Планы: отброшены зависшие правки",
@@ -1838,8 +2026,15 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       // операций, которых в Дзен-мани больше нет. Правку ещё не отправленного
       // черновика «исчезнувшей» не считаем — её операция просто ещё не доехала.
       const settleSatisfied = async () => {
-        const goneIds = built.gone.filter((id) => !(id in draftsSent));
-        if (goneIds.length > 0) await useEditsStore.getState().clearMany(goneIds);
+        // Даже при потерянном ответе держим черновик до сохранения ленты.
+        // Иначе перезагрузка при пустой очереди оставит на диске старый список.
+        if (draftPush.alreadySentIds.length) await settleDrafts(draftPush.alreadySentIds, draftsSent);
+        if (satisfied) await useCounterpartyEditsStore.getState().clearPushed({
+          ...satisfied, renamedIds: cpRename.satisfied,
+        }, cpEdits);
+        const goneIds = built.gone.filter((id) => !(id in draftsSent) && !bases[id]?.conflict);
+        const settled = [...goneIds, ...recoveredEdits];
+        if (settled.length) await useEditsStore.getState().clearMany(settled, edits);
         await useTagEditsStore.getState().clearMany(tagPush.satisfied, tagEdits);
         await useAccountEditsStore.getState().clearMany(accPush.satisfied, accEdits);
       };
@@ -1862,33 +2057,31 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         planPush.deletions.length === 0 &&
         linkTxs.length === 0 &&
         budgetPush.budgets.length === 0;
-      if (nothingToSend && alreadySent === 0) {
+      if (nothingToSend && alreadySent === 0 && !conflictSkips.length) {
         const result: PushResult = { pushed: 0, created: 0, alreadySent, skipped, snapshotId };
         set({
           pushStatus: "ok",
           pushError: null,
           lastPushResult: result,
         });
-        // Even no-op pushes go to the log — useful to confirm "I clicked
-        // sync, what happened?" when there's nothing to send.
-        void useSyncLogStore.getState().append({
-          kind: "push",
-          status: skipped.length > 0 ? "partial" : "ok",
-          title: "Отправка правок",
-          summary:
-            skipped.length > 0
-              ? `Нет изменений для отправки. Пропущено: ${skipped.length}`
-              : "Нет изменений для отправки",
-          details: {
-            counts: {
-              accepted: 0,
-              skipped: skipped.length,
-              total: cache.transactions.length,
+        // После отмены очередь может уже опустеть. В журнале нужны только причины пропусков.
+        if (skipped.length > 0) {
+          await useSyncLogStore.getState().append({
+            kind: "push",
+            status: "partial",
+            title: "Отправка правок",
+            summary: `Пропущено изменений: ${formatNum(skipped.length)}`,
+            details: {
+              counts: {
+                accepted: 0,
+                skipped: skipped.length,
+                total: cache.transactions.length,
+              },
+              skipped,
             },
-            skipped,
-          },
-          durationMs: Date.now() - pushStartedAt,
-        });
+            durationMs: Date.now() - pushStartedAt,
+          });
+        }
         // Drop no-op budget edits even though we sent nothing — their cloud
         // value already matches, so the «ждёт отправки» arrow should clear.
         const doneBudgetNow = unchangedSince(
@@ -1929,7 +2122,6 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         deletion: [
           ...deletions,
           ...merchantDeletions,
-          ...cpMerge.deletions,
           ...tagDel.deletions,
           ...plannedDel,
           ...planPush.deletions,
@@ -1939,12 +2131,42 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         [...(cache.reminderMarkers ?? []), ...planPush.markers].map((m) => [m.id, m.reminder])
       );
       // Если всё нашлось при сверке, обновляем ленту из кэша без отправки.
-      const batches = nothingToSend ? [] : splitZenPush(payload, {
+      const dependencies = {
         recreatedFrom: new Map(recreates.map((r) => [String(r.tx.id), r.oldId])),
         planByMarker,
         rescheduledMarkers: new Set(planPush.deletions.map((d) => d.id)),
         linkedTransactions: new Map(planPush.links.map((link) => [link.txId, link.markerId])),
-      });
+      };
+      // Отдельно проверяем новые записи перед отправкой зависящих от них
+      // операций. Иначе после частичного ответа останется ссылка в никуда.
+      const newIds = new Set(cpNew.map(m => m.id));
+      // Очередь может содержать и независимую правку со ссылкой на новую цель.
+      // Если создание отложено, такую ссылку тоже нельзя отправлять.
+      const deferred = new Set(cpEdits.created.filter(m =>
+        mergeTargets.has(m.id) && !newIds.has(m.id) && !existing.has(m.id)).map(m => m.id));
+      const usesDeferred = (t: {merchant?: string | null}) => !!t.merchant && deferred.has(t.merchant);
+      if (deferred.size && (payload.transaction?.some(usesDeferred) ||
+          payload.reminder?.some(usesDeferred) || payload.reminderMarker?.some(usesDeferred))) {
+        throw new Error("Сначала нужно подтвердить создание контрагента. Повторите отправку после синхронизации.");
+      }
+      const usesNew = (t: {merchant?: string | null}) => !!t.merchant && newIds.has(t.merchant);
+      const needsNew = newIds.size > 0 && (cpNew.some(m => mergeTargets.has(m.id)) ||
+        payload.transaction?.some(usesNew) ||
+        payload.reminder?.some(usesNew) || payload.reminderMarker?.some(usesNew));
+      let directoryBlocked = false;
+      const batches = needsNew ? splitZenPush({ merchant: cpNew }, dependencies) : [];
+      if (needsNew) payload.merchant = cpRename.merchants;
+      if (Object.values(payload).some(rows => rows.length)) batches.push(...splitZenPush(payload, dependencies));
+      const mergeBatches = new Set(cpMerge.deletions.length
+        ? splitZenPush({ deletion: cpMerge.deletions }, dependencies) : []);
+      batches.push(...mergeBatches);
+      const sourceByTx = new Map<string, string>();
+      if (cpMerge.survivors.size) {
+        for (const t of cache.transactions) {
+          if (!t.deleted && t.merchant && cpMerge.survivors.has(t.merchant)) sourceByTx.set(t.id, t.merchant);
+        }
+      }
+      const unconfirmed = new Set<string>();
 
       const sentTags = new Set<string>();
       const sentAccounts = new Set<string>();
@@ -1952,8 +2174,8 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       const sentDeletions = new Set<string>();
       const sentPlans = new Set<string>();
       const editedIds = new Set(toPush.map((row) => row.id));
+      const beforePush = new Map(changedRows.map(row => [row.id, row]));
       const recreatedIds = new Map(recreates.map((row) => [String(row.tx.id), row.oldId]));
-      let updatedCount = 0;
       let sentBudgetCount = 0;
       let nextCache = cache;
       let sendFailure: { error: unknown } | null = null;
@@ -1973,10 +2195,91 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         issues[id] = { reason, version: version(id), rejected };
       };
 
+      // Предыдущие пакеты снимаем с очереди сразу, даже если следующий
+      // запрос завершится ошибкой. Для последнего сначала сохраняем итог:
+      // когда счётчик обнулится, страницу уже можно перезагрузить.
+      let lastConfirmed: string[] = [];
+      const settleBatch = async (confirmed: string[]) => {
+        await settleDrafts(confirmed, draftsSent);
+        const editsNow = useEditsStore.getState().edits;
+        const sentEdits = confirmed.filter((id) => editedIds.has(id));
+        const sentRecreates = confirmed.flatMap((id) => {
+          const oldId = recreatedIds.get(id);
+          return oldId && sentDeletions.has(`transaction:${oldId}`) ? [{ id, oldId }] : [];
+        });
+        // Пересозданная операция теперь живёт под новым ID. Переносим на
+        // него только поля, которые изменили после начала отправки.
+        const carried = sentRecreates.flatMap(({ id, oldId }) => {
+          if (!editsNow[oldId]) return [];
+          const patch = changedFields(edits[oldId], editsNow[oldId]);
+          return Object.keys(patch).length > 0 ? [{ id, patch }] : [];
+        });
+        await useEditsStore.getState().acknowledge(sentEdits, edits);
+        await useEditsStore.getState().clearMany(sentRecreates.map((r) => r.oldId));
+        for (const { id, patch } of carried) await useEditsStore.getState().setEdit(id, patch);
+      };
+
+      const rebased = new Set<string>();
       let failedSingles = 0;
       const conflictReason = "После HTTP 500 не удалось подтвердить правку. Сверьте операцию с Дзен-мани.";
       for (let index = 0; index < batches.length; index++) {
         const { payload: batch, planChangeIds, retryBase } = batches[index];
+        if (mergeBatches.has(batches[index])) {
+          // Проверяем и операции, пришедшие с другого устройства уже в ответе
+          // на отправку. Независимые группы можно завершить по отдельности.
+          const names = new Set(nextCache.merchants.map(m => m.id));
+          const used = new Set(nextCache.transactions.filter(t => !t.deleted).map(t => t.merchant));
+          batch.deletion = batch.deletion?.filter(({ id }) => {
+            if (!unconfirmed.has(id) && !used.has(id) && names.has(cpMerge.survivors.get(id)!)) return names.has(id);
+            skipped.push({ id, reason: "Перенос операций не подтверждён полностью. Контрагент не удалён." });
+            return false;
+          });
+          if (!batch.deletion?.length) continue;
+        }
+        // Контрольное чтение прошлого пакета могло принести чужую
+        // правку для ещё не отправленной строки. Не затираем её старой копией.
+        if (index && !retryBase && batch.transaction?.some(row => checkable.has(row.id) && editedIds.has(row.id))) {
+          const live = new Map(nextCache.transactions.map(row => [row.id, row]));
+          const pendingNow = useEditsStore.getState().edits;
+          const deletedNow = new Set(useDeletedStore.getState().deletedIds);
+          batch.transaction = batch.transaction.filter(({ id }) => {
+            if (!checkable.has(id) || !editedIds.has(id)) return true;
+            if (deletedNow.has(id) || !sameEntry(edits[id], pendingNow[id])) return false;
+            const base = beforePush.get(id);
+            if (base && sameTransaction(base, live.get(id), true)) return true;
+            reject(id, "Операция изменилась во время отправки. Синхронизируйте данные и проверьте очередь.", false);
+            return false;
+          });
+          if (!Object.values(batch).some(rows => rows.length)) continue;
+        }
+        // Повторная сверка непосредственно перед удалением, в том числе
+        // если с начала отправки успели пройти другие пакеты.
+        const deleting = (batch.deletion ?? []).filter(d => d.object === "transaction" && deletedSet.has(d.id));
+        const guardedDeletes = new Map<string, ZenTransaction>();
+        if (deleting.length) {
+          if (index) await useDeletedStore.getState().compareWithCloud(nextCache.transactions, snapshots);
+          const current = useDeletedStore.getState();
+          const live = new Map(nextCache.transactions.filter(t => !t.deleted).map(t => [t.id, t]));
+          batch.deletion = batch.deletion?.filter(({ id, object }) => {
+            if (object !== "transaction" || !deletedSet.has(id)) return true;
+            if (!current.deletedSet.has(id)) return false;
+            const row = live.get(id);
+            if (!row) {
+              alreadySent++;
+              return false;
+            }
+            if (current.conflicts[id]) {
+              const skip = { id, reason: CONFLICT_REASON, code: "transaction" as const };
+              conflictSkips.push(skip);
+              skipped.push(skip);
+              return false;
+            }
+            guardedDeletes.set(id, row);
+            return true;
+          });
+          if (!Object.values(batch).some(rows => rows.length)) continue;
+        }
+        const beforeStamp = nextCache.serverTimestamp;
         const checkBatch = canCheckEdits(batches[index], editedIds, checkable);
         let sentRows = batch.transaction ?? [];
         if (retryBase) {
@@ -1994,7 +2297,16 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         let response: ZenDiffResponse;
         let fullRead = false;
         try {
-          response = await sendPush(token, nextCache.serverTimestamp, batch, checkBatch || !!retryBase);
+          const ids = sentRows.filter(row => editedIds.has(row.id)).map(row => row.id);
+          response = await sendPush(token, beforeStamp, batch, checkBatch || !!retryBase, ids.length || guardedDeletes.size ? {
+            originals: new Map([...guardedDeletes, ...ids.map(id => [id, beforePush.get(id)!] as const)]),
+            stillPending: () => {
+              const pending = useEditsStore.getState().edits;
+              const deleted = new Set(useDeletedStore.getState().deletedIds);
+              return [...guardedDeletes.keys()].every(id => deleted.has(id)) &&
+                ids.every(id => sameEntry(edits[id], pending[id]) && !deleted.has(id));
+            },
+          } : undefined);
           failedSingles = 0;
         } catch (error) {
           // Отказ валидации отличается от 500: отклонённое можно разделить сразу.
@@ -2056,57 +2368,112 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
           fetchPlansFrom(token),
           { rewindOnError: true }
         );
+        // Два клиента могут прочитать одну исходную версию и оба получить
+        // успешный ответ. Перед снятием правок читаем итог с перекрытием
+        // в одну секунду: метки сервера имеют секундную точность.
+        const checkIds = new Set(sentRows.filter(row => editedIds.has(row.id) &&
+          checkable.has(row.id) && beforePush.has(row.id)).map(row => row.id));
+        if (checkIds.size && !fullRead) {
+          const latest = await retryTransient(() => fetchDiff(token, Math.max(0, beforeStamp - 1)));
+          nextCache = await applyDiffWithPlans(nextCache, latest, fetchPlansFrom(token), {
+            rewindOnError: true,
+          });
+        }
         await saveZenCache(nextCache);
         set({ serverTimestamp: nextCache.serverTimestamp });
 
-        const returnedIds = new Set(
-          (response.transaction ?? []).filter((row) => !row.deleted).map((row) => String(row.id))
+        const returned = new Map(
+          (response.transaction ?? []).filter(row => !row.deleted).map(row => [row.id, row])
         );
+        const checkedRows = checkIds.size
+          ? nextCache.transactions.filter(row => checkIds.has(row.id) && !row.deleted) : [];
+        const latestRows = new Map(checkedRows.map(row => [row.id, row]));
+        const disputed = new Set<string>();
+        for (const row of sentRows) {
+          if (!checkIds.has(row.id)) continue;
+          const actual = latestRows.get(row.id);
+          if (!actual) {
+            returned.delete(row.id);
+            disputed.add(row.id);
+          }
+          else if (!appliedChanges(beforePush.get(row.id)!, row, actual)) disputed.add(row.id);
+        }
+        if (disputed.size) {
+          const rows = new Map(mapZenmoneyDiff({
+            ...cacheToDiffResponse(nextCache), transaction: checkedRows.filter(row => disputed.has(row.id)),
+          }).transactions.map(row => [row.id, row]));
+          const current = await queue.compareWithServer(id => rows.get(id), false, missingEdits(nextCache.transactions));
+          const retry: ZenTransaction[] = [];
+          for (const id of disputed) {
+            if (current.bases[id]?.conflict) {
+              const skip = { id, reason: CONFLICT_REASON, code: "transaction" as const };
+              conflictSkips.push(skip);
+              skipped.push(skip);
+              continue;
+            }
+            if (!sameEntry(edits[id], current.edits[id]) || useDeletedStore.getState().deletedIds.includes(id)) continue;
+            const latest = latestRows.get(id)!;
+            const merged = !retryBase && !rebased.has(id) && rows.has(id) &&
+              mergeConcurrentChanges(beforePush.get(id)!, sentRows.find(row => row.id === id)!, latest);
+            if (merged && !oversizedTransaction(merged)) {
+              rebased.add(id);
+              beforePush.set(id, latest);
+              retry.push(merged);
+            } else {
+              reject(id, "Дзен-мани не подтвердил все изменения. Сверьте операцию после синхронизации.", false);
+            }
+          }
+          if (retry.length) batches.splice(index + 1, 0, ...splitZenPush({ transaction: retry }, dependencies));
+        }
         const confirmed: string[] = [];
         for (const row of sentRows) {
           const id = String(row.id);
+          if (disputed.has(id)) continue;
           // После сбоя один ID недостаточен: сервер мог вернуть ту же
           // операцию со старым комментарием или правкой с другого устройства.
           if (retryBase && !sameTransaction(row, response.transaction?.find((t) => t.id === id), true)) {
             reject(id, conflictReason, false);
-          } else if (returnedIds.has(id)) {
+          } else if (returned.has(id) && (returned.get(id)?.merchant ?? null) === (row.merchant ?? null)) {
             confirmed.push(id);
             confirmedTxs.add(id);
           } else {
-            const reason = "Дзен-мани не подтвердил операцию. Сверьте её после синхронизации.";
+            const source = sourceByTx.get(recreatedIds.get(id) ?? id);
+            if (source) unconfirmed.add(source);
+            const reason = returned.has(id)
+              ? "Дзен-мани вернул операцию с другим контрагентом. Проверьте привязку."
+              : "Дзен-мани не подтвердил операцию. Сверьте её после синхронизации.";
             if (independent.has(id)) reject(recreatedIds.get(id) ?? id, reason, false);
             else skipped.push({ id, reason });
           }
         }
-        await settleDrafts(confirmed, draftsSent);
 
         for (const row of batch.tag ?? []) sentTags.add(String(row.id));
         for (const row of batch.account ?? []) sentAccounts.add(String(row.id));
-        for (const row of batch.merchant ?? []) sentMerchants.add(String(row.id));
+        const returnedNames = new Map((response.merchant ?? []).map(m => [m.id, m.title]));
+        for (const row of batch.merchant ?? []) {
+          if (returnedNames.get(row.id) === row.title) sentMerchants.add(row.id);
+          else {
+            const dependent = needsNew && newIds.has(row.id);
+            if (dependent) directoryBlocked = true;
+            skipped.push({ id: row.id, reason: dependent
+              ? "Создание контрагента не подтверждено. Остальные изменения остались в очереди."
+              : "Дзен-мани не подтвердил название контрагента." });
+          }
+        }
         for (const row of batch.deletion ?? []) sentDeletions.add(deletionKey(row));
         for (const id of planChangeIds) sentPlans.add(id);
         sentBudgetCount += batch.budget?.length ?? 0;
 
-        const editsNow = useEditsStore.getState().edits;
-        const sentEdits = confirmed.filter((id) => editedIds.has(id));
-        const sentRecreates = confirmed.flatMap((id) => {
-          const oldId = recreatedIds.get(id);
-          return oldId && sentDeletions.has(`transaction:${oldId}`) ? [{ id, oldId }] : [];
-        });
-        const removedEdits = unchangedSince(sentEdits, edits, editsNow);
-        // Пересозданная операция теперь живёт под новым ID. Переносим на
-        // него только поля, которые изменили после начала отправки.
-        const carried = sentRecreates.flatMap(({ id, oldId }) => {
-          if (!editsNow[oldId]) return [];
-          const patch = changedFields(edits[oldId], editsNow[oldId]);
-          return Object.keys(patch).length > 0 ? [{ id, patch }] : [];
-        });
-        await useEditsStore.getState().clearMany([...removedEdits, ...sentRecreates.map((r) => r.oldId)]);
-        for (const { id, patch } of carried) await useEditsStore.getState().setEdit(id, patch);
-        updatedCount += sentEdits.length + sentRecreates.length;
+        if (index === batches.length - 1 || directoryBlocked) lastConfirmed = confirmed;
+        else await settleBatch(confirmed);
+        if (directoryBlocked) break;
       }
 
       await saveIssues();
+      const updatedCount = [...confirmedTxs].filter(id => {
+        const oldId = recreatedIds.get(id);
+        return editedIds.has(id) || (oldId && sentDeletions.has(`transaction:${oldId}`));
+      }).length;
       const createdCount = draftTxs.filter((tx) => confirmedTxs.has(String(tx.id))).length;
 
       // Prune snapshots that are no longer needed:
@@ -2133,8 +2500,6 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       }
       const mapped = mapZenmoneyDiff(cacheToDiffResponse(nextCache));
 
-      await settleSatisfied();
-
       // 6) Refresh main data store. Same pattern as `sync`, minus
       //    calibration (push doesn't move account balances locally).
       const importMeta: ImportMeta = {
@@ -2158,85 +2523,150 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
           confirmedTagIds.push(id);
         }
       }
-      const sentTagDeletions = tagDel.deletions.filter(deletionSent).map((row) => String(row.id));
-      await useTagEditsStore.getState().clearMany([...confirmedTagIds, ...sentTagDeletions], tagEdits);
-      // Правки счетов, доехавшие до облака, больше не нужны в накладке.
-      await useAccountEditsStore.getState().clearMany([...sentAccounts], accEdits);
-      // Created categories now live in the cloud + our cache — drop the local
-      // drafts; they'll come back as normal tags on the next sync.
-      const sentNewCatIds = newCatTags.map((t) => String(t.id)).filter((id) => sentTags.has(id));
-      if (sentNewCatIds.length > 0) {
-        await useNewCategoriesStore.getState().removeMany(sentNewCatIds, newCats);
+      const removedMerchants = merchantDeletions.filter(deletionSent).map(d => d.id);
+      const mergedMerchants = cpMerge.deletions.filter(deletionSent).map(d => d.id);
+      const nowIso = new Date().toISOString();
+      let summary: string | undefined;
+      let operationNotice: string | undefined;
+      if (!sendFailure) {
+        const parts: string[] = [];
+        if (updatedCount > 0)
+          parts.push(`Отправлено: ${formatNum(updatedCount)}`);
+        if (createdCount > 0)
+          parts.push(`Создано: ${formatNum(createdCount)}`);
+        if (alreadySent > 0)
+          parts.push(`Уже отправлены: ${formatNum(alreadySent)}`);
+        // При смене времени старый ID удаляется технически. Пользователь
+        // изменил одну операцию, она уже учтена в updatedCount.
+        const replaced = new Set(recreates.filter(r => confirmedTxs.has(r.tx.id)).map(r => r.oldId));
+        const removedCount = deletions.filter(d => deletionSent(d) && !replaced.has(d.id)).length;
+        if (removedCount > 0) parts.push(`Удалено: ${formatNum(removedCount)}`);
+        if (resurrections.length > 0)
+          parts.push(`Восстановлено в облаке: ${formatNum(resurrections.length)}`);
+        if (confirmedTagIds.length > 0)
+          parts.push(`Категорий обновлено: ${formatNum(confirmedTagIds.length)}`);
+        if (newCatTags.length > 0)
+          parts.push(`Категорий создано: ${formatNum(newCatTags.length)}`);
+        if (accPush.accounts.length > 0)
+          parts.push(`Счетов обновлено: ${formatNum(accPush.accounts.length)}`);
+        if (sentMerchants.size > 0)
+          parts.push(`Контрагентов обновлено: ${formatNum(sentMerchants.size)}`);
+        if (removedMerchants.length > 0)
+          parts.push(`Контрагентов удалено: ${formatNum(removedMerchants.length)}`);
+        if (mergedMerchants.length > 0)
+          parts.push(`Контрагентов объединено: ${formatNum(mergedMerchants.length)}`);
+        if (tagDel.deletions.length > 0)
+          parts.push(`Категорий удалено: ${formatNum(tagDel.deletions.length)}`);
+        // A merge / category deletion silently rewrites operations — the widest
+        // blast radius in a push, so say how many were touched.
+        {
+          const rewritten = new Set([...cpMerge.transactions, ...tagDel.transactions]
+            .filter(t => confirmedTxs.has(t.id)).map(t => t.id)).size;
+          if (rewritten > 0)
+            parts.push(`Операций переназначено: ${formatNum(rewritten)}`);
+        }
+        if (sentBudgetCount > 0) parts.push(`Обновлено строк бюджета: ${formatNum(sentBudgetCount)}`);
+        if (sentPlans.size || plannedDel.length) parts.push("Планы обновлены");
+        if (skipped.length > 0)
+          parts.push(
+            `Пропущено: ${formatNum(skipped.length)}` +
+              (conflictSkips.length > 0
+                ? ` (конфликтов: ${formatNum(conflictSkips.length)})`
+                : "")
+          );
+        summary = parts.join(", ") || "Изменения отправлены в Дзен-мани";
+        if (parts.length === 1) {
+          if (updatedCount) operationNotice = sentOperationsText("edit", updatedCount);
+          else if (createdCount) operationNotice = sentOperationsText("create", createdCount);
+          else if (removedCount) operationNotice = sentOperationsText("delete", removedCount);
+          else if (resurrections.length) operationNotice = sentOperationsText("restore", resurrections.length);
+        }
+        await useSyncLogStore.getState().append({
+          kind: "push",
+          status: skipped.length > 0 ? "partial" : "ok",
+          title: "Отправка правок",
+          summary,
+          details: {
+            counts: {
+              // Ранее принятые операции уже указаны отдельно в «Уже отправлены».
+              accepted: confirmedTxs.size,
+              skipped: skipped.length,
+              total: mapped.transactions.length,
+            },
+            skipped,
+          },
+          durationMs: Date.now() - pushStartedAt,
+        }, pushLogId);
+        await db.saveJSON(LAST_PUSH_KEY, nowIso);
       }
-      // Counterparty renames/creates/deletions/merges that landed — drop the
-      // overlay.
-      if (
-        cpRename.merchants.length > 0 ||
-        // Исполненные «пустышки» тоже повод зайти сюда: если в очереди ТОЛЬКО
-        // они, отправлять нечего, но и висеть им незачем.
-        cpRename.satisfied.length > 0 ||
-        cpNew.length > 0 ||
-        merchantDeletions.length > 0 ||
-        cpMerge.deletions.length > 0
-      ) {
-        await useCounterpartyEditsStore.getState().clearPushed({
-          // Вместе с отправленными вычищаем и те, что отправлять было нечего:
-          // иначе такая запись остаётся в очереди навсегда (issue #60).
-          renamedIds: [
-            ...cpRename.merchants.map((m) => String(m.id)).filter((id) => sentMerchants.has(id)),
-            ...cpRename.satisfied,
-          ],
-          createdIds: cpNew.map((m) => String(m.id)).filter((id) => sentMerchants.has(id)),
-          deletedIds: merchantDeletions.filter(deletionSent).map((d) => String(d.id)),
-          mergedIds: cpMerge.deletions.filter(deletionSent).map((d) => String(d.id)),
-        }, cpEdits);
-      }
-      // Deleted categories that landed — drop them from the queue.
-      if (sentTagDeletions.length > 0) {
-        await useTagDeletionsStore.getState().clearPushed(sentTagDeletions);
-      }
-      // Удалённые просроченные планы — снимаем с очереди.
-      if (plannedDoneIds.length > 0 && plannedDel.every(deletionSent)) {
-        await usePlannedDeletionsStore.getState().clearPushed(plannedDoneIds);
-      }
-      const donePlanIds = sendFailure
-        ? planPush.doneIds.filter((id) => sentPlans.has(id) || sentPlans.has(planByMarker.get(id) ?? id))
-        : planPush.doneIds;
-      await usePlanActionsStore.getState().clearPushed(
-        unchangedSince(donePlanIds, planActions, usePlanActionsStore.getState().actions)
-      );
-      // Budget edits: clear everything that was sent OR a no-op (already in
-      // cloud); keep only the ones we skipped (tag not in cache) for retry.
-      // `doneBudgetIds` was computed up-front so the early-return path clears
-      // the same set.
-      const doneBudgetNow = unchangedSince(
-        sentBudgetCount === budgetPush.budgets.length ? doneBudgetIds : [],
-        budgetEdits,
-        useBudgetEditsStore.getState().edits
-      );
-      if (doneBudgetNow.length > 0) {
-        await useBudgetEditsStore.getState().clearMany(doneBudgetNow);
-      }
-      overlayTagEdits(
-        mapped.categoryMeta,
-        useTagEditsStore.getState().edits,
-        nextCache.tags
-      );
-      await useCategoryMetaStore.getState().setAll(mapped.categoryMeta);
       await db.saveRates(mapped.rates);
       useDataStore.setState({ rates: mapped.rates });
-      await useDataStore.getState().setTransactions(mapped.transactions, importMeta);
-
-      const nowIso = new Date().toISOString();
-      await db.saveJSON(TIMESTAMP_KEY, nextCache.serverTimestamp);
+      await useDataStore.getState().setTransactions(mapped.transactions, importMeta, async () => {
+        await db.saveJSON(TIMESTAMP_KEY, nextCache.serverTimestamp);
+        if (lastConfirmed.length) await settleBatch(lastConfirmed);
+        await settleSatisfied();
+        const sentTagDeletions = tagDel.deletions.filter(deletionSent).map((row) => String(row.id));
+        await useTagEditsStore.getState().clearMany([...confirmedTagIds, ...sentTagDeletions], tagEdits);
+        // Правки счетов, доехавшие до облака, больше не нужны в накладке.
+        await useAccountEditsStore.getState().clearMany([...sentAccounts], accEdits);
+        // Created categories now live in the cloud + our cache — drop the local
+        // drafts; they'll come back as normal tags on the next sync.
+        const sentNewCatIds = newCatTags.map((t) => String(t.id)).filter((id) => sentTags.has(id));
+        if (sentNewCatIds.length > 0) {
+          await useNewCategoriesStore.getState().removeMany(sentNewCatIds, newCats);
+        }
+        await useCounterpartyEditsStore.getState().clearPushed({
+          renamedIds: cpRename.merchants.map(m => m.id).filter(id => sentMerchants.has(id)),
+          createdIds: cpNew.map(m => m.id).filter(id => sentMerchants.has(id)),
+          deletedIds: removedMerchants,
+          mergedIds: mergedMerchants,
+        }, cpEdits);
+        // Deleted categories that landed — drop them from the queue.
+        if (sentTagDeletions.length > 0) {
+          await useTagDeletionsStore.getState().clearPushed(sentTagDeletions);
+        }
+        // Удалённые просроченные планы — снимаем с очереди.
+        if (plannedDoneIds.length > 0 && plannedDel.every(deletionSent)) {
+          await usePlannedDeletionsStore.getState().clearPushed(plannedDoneIds);
+        }
+        const donePlanIds = sendFailure || directoryBlocked
+          ? planPush.doneIds.filter((id) => sentPlans.has(id) || sentPlans.has(planByMarker.get(id) ?? id))
+          : planPush.doneIds;
+        await usePlanActionsStore.getState().clearPushed(
+          unchangedSince(donePlanIds, planActions, usePlanActionsStore.getState().actions)
+        );
+        // Budget edits: clear everything that was sent OR a no-op (already in
+        // cloud); keep only the ones we skipped (tag not in cache) for retry.
+        // `doneBudgetIds` was computed up-front so the early-return path clears
+        // the same set.
+        const doneBudgetNow = unchangedSince(
+          sentBudgetCount === budgetPush.budgets.length ? doneBudgetIds : [],
+          budgetEdits,
+          useBudgetEditsStore.getState().edits
+        );
+        if (doneBudgetNow.length > 0) {
+          await useBudgetEditsStore.getState().clearMany(doneBudgetNow);
+        }
+        overlayTagEdits(
+          mapped.categoryMeta,
+          useTagEditsStore.getState().edits,
+          nextCache.tags
+        );
+        await useCategoryMetaStore.getState().setAll(mapped.categoryMeta);
+      });
+      // В ответ на отправку тоже приходят новые операции с других устройств.
+      await linkNewCounterparties(baseline, nextCache, [
+        ...Object.keys(draftsSent), ...recreatedIds.keys(), ...resurrections.map(r => r.tx.id),
+      ]);
       if (sendFailure) {
         stage = "push-send";
         throw sendFailure.error;
       }
-      await db.saveJSON(LAST_PUSH_KEY, nowIso);
       const result: PushResult = {
         // Recreates are edits from the user's POV (they changed the time), so
         // count them as pushed operations, not as brand-new `created` rows.
+        summary,
+        operationNotice,
         pushed: updatedCount,
         created: createdCount,
         alreadySent,
@@ -2249,60 +2679,6 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         pushStatus: "ok",
         pushError: null,
         lastPushResult: result,
-      });
-      const parts: string[] = [];
-      if (result.pushed > 0)
-        parts.push(`Отправлено: ${formatNum(result.pushed)}`);
-      if (createdCount > 0)
-        parts.push(`Создано: ${formatNum(createdCount)}`);
-      if (alreadySent > 0)
-        parts.push(`Уже отправлены: ${formatNum(alreadySent)}`);
-      const removedCount = deletions.filter(deletionSent).length;
-      if (removedCount > 0) parts.push(`Удалено: ${formatNum(removedCount)}`);
-      if (resurrections.length > 0)
-        parts.push(`Восстановлено в облаке: ${formatNum(resurrections.length)}`);
-      if (confirmedTagIds.length > 0)
-        parts.push(`Категорий обновлено: ${formatNum(confirmedTagIds.length)}`);
-      if (newCatTags.length > 0)
-        parts.push(`Категорий создано: ${formatNum(newCatTags.length)}`);
-      if (accPush.accounts.length > 0)
-        parts.push(`Счетов обновлено: ${formatNum(accPush.accounts.length)}`);
-      if (merchantUpserts.length > 0)
-        parts.push(`Контрагентов обновлено: ${formatNum(merchantUpserts.length)}`);
-      if (merchantDeletions.length > 0)
-        parts.push(`Контрагентов удалено: ${formatNum(merchantDeletions.length)}`);
-      if (cpMerge.deletions.length > 0)
-        parts.push(`Контрагентов объединено: ${formatNum(cpMerge.deletions.length)}`);
-      if (tagDel.deletions.length > 0)
-        parts.push(`Категорий удалено: ${formatNum(tagDel.deletions.length)}`);
-      // A merge / category deletion silently rewrites operations — the widest
-      // blast radius in a push, so say how many were touched.
-      {
-        const rewritten = cpMerge.transactions.length + tagDel.transactions.length;
-        if (rewritten > 0)
-          parts.push(`Операций переназначено: ${formatNum(rewritten)}`);
-      }
-      if (skipped.length > 0)
-        parts.push(
-          `Пропущено: ${formatNum(skipped.length)}` +
-            (conflictSkips.length > 0
-              ? ` (конфликтов: ${formatNum(conflictSkips.length)})`
-              : "")
-        );
-      void useSyncLogStore.getState().append({
-        kind: "push",
-        status: skipped.length > 0 ? "partial" : "ok",
-        title: "Отправка правок",
-        summary: parts.join(", ") || "Отправка правок",
-        details: {
-          counts: {
-            accepted: confirmedTxs.size,
-            skipped: skipped.length,
-            total: mapped.transactions.length,
-          },
-          skipped,
-        },
-        durationMs: Date.now() - pushStartedAt,
       });
       // Отправка прошла — серия её ошибок закончилась (запись остаётся).
       await settlePushFailure();
@@ -2319,20 +2695,20 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       logFailure(failure);
       const parts: string[] = [];
       if (confirmedTxs.size > 0) parts.push(`Операций отправлено до сбоя: ${formatNum(confirmedTxs.size)}.`);
-      if (alreadySent > 0) parts.push(`Уже отправлены: ${formatNum(alreadySent)}.`);
+      if (alreadySent > 0) parts.push(`Уже в облаке: ${formatNum(alreadySent)}.`);
       const progress = parts.join(" ");
       const msg = [...parts, friendlyFailure(failure)].join(" ");
-      const summary = "Не удалось отправить правки";
-      set({ pushStatus: "error", pushError: `${summary}. ${msg}`, pushFailure: failure });
+      const summary = stage === "push-apply" ? "Не удалось подтвердить отправку правок" : "Не удалось отправить правки";
+      set({ pushStatus: "error", pushError: [...parts, failureNotice(failure)].join(" "), pushFailure: failure });
       void db.saveJSON(PUSH_FAILURE_KEY, failure).catch(() => {});
-      void useSyncLogStore.getState().append({
+      await useSyncLogStore.getState().append({
         kind: "push",
         status: "error",
         title: "Отправка правок",
         summary: progress || `${summary}${failure.status ? ` (HTTP ${failure.status})` : ""}`,
         error: `${msg}\n${failureImpact(failure)}\n${failureDetails(failure)}`,
         durationMs: Date.now() - pushStartedAt,
-      });
+      }, pushLogId);
       throw e;
     }
   }),
@@ -2364,7 +2740,14 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
     );
     if (!due) return false;
     try {
+      const { edits, bases } = useEditsStore.getState();
+      const before = new Set(pendingConflictIds(edits, bases, useDeletedStore.getState().conflicts));
       await get().sync();
+      if (get().pushEnabled) {
+        const queue = useEditsStore.getState();
+        const held = pendingConflictIds(queue.edits, queue.bases, useDeletedStore.getState().conflicts);
+        if (held.some(id => !before.has(id))) notifyConflicts(held.length);
+      }
       return true;
     } catch {
       const { pullFailure, error } = get();
@@ -2382,46 +2765,71 @@ function notifyBackgroundFailure(
   message: string | null
 ) {
   if (!current || current === previous) return;
-  const text = message || friendlyFailure(current);
+  const text = message || failureNotice(current);
   const { toast: visible, queued } = useToastStore.getState();
   if (visible?.text === text || queued?.text === text) return;
   toast(text, { tone: "err" });
 }
 
+export function notifyConflicts(count: number) {
+  toast(`Конфликт версий. Проверьте ${formatNum(count)} ${pluralRu(count, ["операцию", "операции", "операций"])} в очереди отправки.`, {
+    tone: "err",
+    action: { label: "К очереди", run: () => usePendingReviewStore.getState().open() },
+  });
+}
+
 /** Одинаковая подсказка для ручной и фоновой отправки. */
 export function notifyTransactionSkips(result: PushResult, aboveModal = false): boolean {
-  const invalid = result.skipped.filter((s) => s.code === "debt-pair" || s.code === "transaction");
+  const invalid = result.skipped.filter((s) => s.code === "debt-pair" || s.code === "transaction" || s.code === "held");
   const debtOnly = invalid.every((s) => s.code === "debt-pair");
-  if (!invalid.length) return false;
+  if (!invalid.length) {
+    if (!result.skipped.length) return false;
+    toast(`Пропущено правок: ${formatNum(result.skipped.length)}. Причины в журнале синхронизаций.`, { tone: "err", aboveModal });
+    return true;
+  }
   const count = invalid.length;
   const sent = result.pushed + result.created;
   const other = result.skipped.length - count;
-  const firstReason = invalid[0].reason;
+  const conflict = invalid.some(s => s.reason === CONFLICT_REASON);
+  const review = count > 1 || conflict;
+  const operations = pluralRu(count, ["операцию", "операции", "операций"]);
+  let instruction = `Проверьте ${formatNum(count)} ${operations} в очереди отправки.`;
+  if (debtOnly) {
+    instruction = count === 1
+      ? "Замените долговой счёт на обычный."
+      : `В очереди ${formatNum(count)} ${pluralRu(count, ["операция", "операции", "операций"])} с ошибкой. Замените долговой счёт на обычный.`;
+  } else if (conflict) {
+    instruction = count === 1 ? "На другом устройстве операцию изменили или удалили. Сравните версии." : "Конфликт версий. " + instruction;
+  } else if (count === 1) {
+    instruction = invalid[0].code === "held"
+      ? "Исправьте операцию перед повторной отправкой."
+      : "Дзен-мани не подтвердил операцию. Проверьте её данные.";
+  }
   const text = [
     sent && `Отправлено: ${formatNum(sent)}.`,
-    result.alreadySent && `Уже отправлены: ${formatNum(result.alreadySent)}.`,
+    result.alreadySent && `Уже в облаке: ${formatNum(result.alreadySent)}.`,
     other && `Пропущено других правок: ${formatNum(other)}.`,
-    !debtOnly
-      ? count === 1 ? `Операция осталась в очереди. ${firstReason.length <= 160 ? firstReason : "Подробности в очереди правок."}` : `Проверьте операции в очереди. С ошибками: ${formatNum(count)}.`
-      : count === 1
-      ? "Операция осталась в очереди. Замените долговой счёт на обычный."
-      : `В очереди ${formatNum(count)} ${pluralRu(count, ["операция", "операции", "операций"])} с неверным счётом. Замените долговой счёт на обычный.`,
+    instruction,
   ].filter(Boolean).join(" ");
   toast(text, {
     tone: "err", aboveModal,
     action: {
-      label: count === 1 ? "Исправить" : "К очереди",
-      run: () => usePendingReviewStore.getState().open(count === 1 ? invalid[0].id : undefined),
+      label: review ? "К очереди" : "Исправить",
+      run: () => usePendingReviewStore.getState().open(review ? undefined : invalid[0].id),
     },
   });
   return true;
 }
 
-export async function pushInBackground() {
+export async function pushInBackground(notifySuccess = false) {
   const zen = useZenmoneyStore.getState();
   try {
     const result = await zen.pushPendingEdits();
-    notifyTransactionSkips(result);
+    // Уже показали отказ. Пока операцию не исправили, фоновая отправка её не повторяет.
+    if (!notifySuccess && result.skipped.every(s => s.code === "held")) return;
+    if (!notifyTransactionSkips(result) && notifySuccess && result.summary && !useCloudSettingsStore.getState().error) {
+      toast(result.operationNotice ?? sentNotice(result.summary), { tone: "ok" });
+    }
   } catch {
     const { pushFailure, pushError } = useZenmoneyStore.getState();
     notifyBackgroundFailure(zen.pushFailure, pushFailure, pushError);

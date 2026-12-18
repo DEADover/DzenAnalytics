@@ -41,7 +41,7 @@ test("карточку можно скрыть значком, «Отменит�
   await card(page, "growth").getByRole("button", { name: "Скрыть «Рост расходов и доходов»" }).click();
   await expect(card(page, "growth")).toHaveCount(0);
   const toast = page.locator("[data-toast]");
-  await expect(toast).toContainText("«Рост расходов и доходов» скрыт");
+  await expect(toast).toContainText("Скрыт показатель «Рост расходов и доходов»");
   await toast.getByRole("button", { name: "Отменить" }).click();
   await expect(card(page, "growth")).toHaveCount(1);
 

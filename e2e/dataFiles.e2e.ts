@@ -10,7 +10,7 @@ test("CSV можно выбрать с клавиатуры, а сведения
   const input = page.getByRole("region", { name: "Источник CSV" }).locator('input[type="file"]');
   const initialBox = await choose.boundingBox();
   await input.setInputFiles({ name: "empty.csv", mimeType: "text/csv", buffer: Buffer.from("date;income") });
-  await expect(page.locator("[data-toast]")).toContainText("В файле не нашлось ни одной операции");
+  await expect(page.locator("[data-toast]")).toContainText("В файле нет операций");
   expect(await choose.boundingBox()).toEqual(initialBox);
   const picker = page.waitForEvent("filechooser");
   await choose.press("Enter");
@@ -23,7 +23,7 @@ test("CSV можно выбрать с клавиатуры, а сведения
     ].join("\n")),
   });
   await expect(page).toHaveURL(/\/$/);
-  await expect(page.locator("[data-toast]")).toContainText("Загружено 1 операция");
+  await expect(page.locator("[data-toast]")).toContainText("Загружена 1 операция");
   await page.goto("/settings?tab=source&source=csv");
   const files = page.getByRole("region", { name: "Файлы и хранение" });
   const local = files.getByText("Локальные данные", { exact: true });
@@ -174,7 +174,7 @@ test("импорт 6002 операций отправляется порциям
     expect(ids.length).toBeLessThanOrEqual(100);
     expect(bytes).toBeLessThanOrEqual(250_000);
   }
-  await expect(page.locator("[data-toast]")).toContainText(/создано 5\s802/);
+  await expect(page.locator("[data-toast]")).toContainText(/В Дзен-мани созданы 5\s802 операции\./);
   if (process.env.E2E_SHOTS) {
     await page.screenshot({ animations: "disabled", path: `${process.env.E2E_SHOTS}/import-excel-push-finished.png` });
   }
@@ -228,7 +228,7 @@ for (const remaining of [0, 1]) {
     };
     await send();
     await expect(page.locator("[data-toast]")).toContainText(
-      "Браузер не получил ответ Дзен-мани. Проверьте интернет. Перед повторной отправкой выполните полную синхронизацию и проверьте очередь правок.",
+      "Дзен-мани не подтвердил отправку. Перед повтором выполните полную синхронизацию и проверьте очередь.",
       { timeout: 20_000 },
     );
     expect(networkFailures).toBe(3);
@@ -237,10 +237,10 @@ for (const remaining of [0, 1]) {
 
     retrying = true;
     await send();
-    const notice = page.locator("[data-toast]").filter({ hasText: "Уже отправлены: 100" });
+    const notice = page.locator("[data-toast]").filter({ hasText: "Уже в облаке: 100" });
     await expect(notice).toBeVisible();
     await expect(notice).not.toContainText(/пропущено/i);
-    if (remaining) await expect(notice).toContainText("создано 1");
+    if (remaining) await expect(notice).toContainText("Создано: 1");
     if (process.env.E2E_SHOTS) {
       const variant = remaining ? "with-new" : "only";
       await notice.screenshot({

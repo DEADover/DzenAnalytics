@@ -45,6 +45,35 @@ export function sameTransaction(a: ZenTransaction, b: ZenTransaction | undefined
   return true;
 }
 
+/** Проверяем именно отправленные изменения. Сервер выставляет changed сам,
+ * а правка другого поля на втором устройстве не отменяет нашу. */
+export function appliedChanges(before: ZenTransaction, sent: ZenTransaction, remote: ZenTransaction) {
+  if (remote.deleted || remote.id !== sent.id) return false;
+  const keys = Object.keys(sent) as (keyof ZenTransaction)[];
+  return keys.every(key => {
+    if (key === "changed" || sameEntry(before[key], sent[key])) return true;
+    if (key === "tag") return sameEntry([...new Set(sent.tag)], [...new Set(remote.tag)]);
+    return sameEntry(sent[key], remote[key]);
+  });
+}
+
+/** После одновременных записей можно один раз дослать независимую
+ * правку. Сначала вызывающий проверяет смысловые группы (сумма и валюта
+ * и т. п.). Здесь дополнительно защищаем исходные поля API и банковские ID. */
+export function mergeConcurrentChanges(before: ZenTransaction, sent: ZenTransaction, remote: ZenTransaction) {
+  if (remote.deleted || remote.id !== sent.id || before.id !== sent.id) return;
+  const keys = (Object.keys(sent) as (keyof ZenTransaction)[]).filter(key => key !== "changed");
+  const local = keys.filter(key => !sameEntry(before[key], sent[key]));
+  if (!local.length || local.some(key => !sameEntry(before[key], remote[key]))) return;
+  // Не повторяем запрос, если сервер просто не принял новое значение.
+  if (!keys.some(key => !sameEntry(before[key], remote[key]))) return;
+  return {
+    ...remote,
+    ...Object.fromEntries(local.map(key => [key, sent[key]])),
+    changed: Math.floor(Date.now() / 1000),
+  };
+}
+
 export function reconcileEdits(rows: ZenTransaction[], before: ZenTransaction[], cloud: ZenTransaction[]) {
   const originals = new Map(before.map((tx) => [tx.id, tx]));
   const current = new Map(cloud.map((tx) => [tx.id, tx]));

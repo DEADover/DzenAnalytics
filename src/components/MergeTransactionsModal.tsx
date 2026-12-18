@@ -1,3 +1,4 @@
+import { usePayeeOptions } from "../hooks/usePayeeOptions";
 import { useMemo, useState } from "react";
 import { FooterNote } from "./FooterNote";
 import { ArrowRight, Merge, X } from "lucide-react";
@@ -50,14 +51,8 @@ export function MergeTransactionsModal({
   const nodes = useCategoryNodes(total.kind);
   const allTransactions = useDataStore((s) => s.transactions);
 
-  const payeeOptions = useMemo(() => {
-    const seen = new Set<string>();
-    for (const t of allTransactions) {
-      const name = t.brand || t.payee;
-      if (name) seen.add(name);
-    }
-    return [...seen].sort((a, b) => a.localeCompare(b, "ru")).slice(0, 500);
-  }, [allTransactions]);
+  const payees = usePayeeOptions(allTransactions);
+  const [payeeSelected, setPayeeSelected] = useState(false);
 
   const allTags = useMemo(() => {
     const set = new Set<string>();
@@ -100,6 +95,7 @@ export function MergeTransactionsModal({
       category,
       subcategory,
       payee,
+      payeeChanged: payeeSelected || payee.trim() !== defaults.payee.trim(),
       comment,
       extraCategories: defaults.extraCategories,
     });
@@ -186,8 +182,9 @@ export function MergeTransactionsModal({
           <span className="label block mb-1">Контрагент</span>
           <Combobox
             value={payee}
-            options={payeeOptions}
-            onChange={setPayee}
+            {...payees.props}
+            onChange={value => { setPayeeSelected(false); setPayee(value); }}
+            onSelectOption={() => setPayeeSelected(true)}
             placeholder="Кому платили"
             searchable
             portal

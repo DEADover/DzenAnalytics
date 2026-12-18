@@ -2427,6 +2427,20 @@ tr.row-mark-fill > td {
   min-height: 7rem;
 }
 
+/* Обе сводки занимают одну ячейку, её высоту задаёт более высокая. */
+.accounts-summary,
+.accounts-summary > .tray,
+.accounts-summary .tray-core {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.accounts-summary > .tray {
+  grid-area: 1 / 1;
+}
+.accounts-summary .tray-core {
+  align-items: center;
+}
+
 /* «График справа»: одна панель. Сводка остаётся над обеими колонками. */
 .accounts-side {
   --accounts-columns: minmax(0, 11fr) minmax(0, 9fr);
@@ -2435,24 +2449,42 @@ tr.row-mark-fill > td {
 .accounts-side-flow {
   --accounts-columns: minmax(0, 62fr) minmax(0, 38fr);
 }
-.accounts-flow-stats .tray-core { padding-block: 0.75rem; }
 .accounts-side-flow .acc-table-side :is(.table-th, .table-td) {
   padding-inline: 0.375rem;
 }
-.accounts-side-stats .tray-core { padding: 0.75rem 0; }
+.accounts-side .accounts-summary .tray-core { padding: 0.75rem 0; }
+.accounts-side .accounts-summary .tray-core > .grid { column-gap: 0; }
 .accounts-side-stats .tray-core > .grid {
   grid-template-columns: var(--accounts-columns);
-  column-gap: 0;
 }
-.accounts-side-stats .tray-core > .grid > div {
+.accounts-side .accounts-summary .tray-core > .grid > div {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, auto);
-  padding-inline: 1.25rem;
-  column-gap: 1rem;
+  padding-inline: var(--stat-padding, 1.25rem);
+  column-gap: var(--stat-gap, 1rem);
   align-items: center;
 }
-.accounts-side-stats .stat-num {
+.accounts-side .accounts-summary .stat-num {
   grid-area: 1 / 2 / 3 / 3;
+}
+.accounts-side .accounts-summary > .tray {
+  container-type: inline-size;
+}
+/* В четырёх колонках длинные подписи делят ширину с суммами. */
+.accounts-flow-stats .truncate:not(.stat-num) {
+  white-space: normal;
+}
+@container (width < 105rem) {
+  .accounts-flow-stats .tray-core {
+    --stat-padding: 0.75rem;
+    --stat-gap: 0.5rem;
+  }
+  .accounts-flow-stats .label { letter-spacing: normal; }
+  .accounts-side .accounts-summary .stat-num { font-size: clamp(1.25rem, 1.65cqw, 1.5rem); }
+}
+@container (width < 87rem) {
+  .accounts-flow-stats .tray-core { --stat-padding: 0.5rem; }
+  .accounts-flow-stats .truncate:not(.stat-num) { font-size: 0.6875rem; }
 }
 .accounts-panel {
   display: grid;
@@ -2483,12 +2515,13 @@ tr.row-mark-fill > td {
   border-inline-start: 1px solid rgb(var(--c-border));
   container-type: size;
 }
+/* «Капитал» и «Движение»: шапка и шесть двухстрочных счетов. */
+.accounts-panel:has(.acc-table-side) { --accounts-min-height: 32.5rem; }
 @media (max-height: 800px) {
   .accounts-panel > .card-pad { padding-block: 0.75rem; }
+  .accounts-panel:has(.acc-table-side) { --accounts-min-height: 31.5rem; }
   .accounts-side-flow { --accounts-min-height: 17rem; }
-  .accounts-flow-stats .tray-core { padding-block: 0.375rem; }
-  .accounts-flow-stats .stat-num { font-size: 1.5rem; }
-  .accounts-side-stats .tray-core { padding-block: 0.5rem; }
+  .accounts-side .accounts-summary .tray-core { padding-block: 0.5rem; }
 }
 @container (height < 26rem) {
   .accounts-side-chart .account-selection-hint,

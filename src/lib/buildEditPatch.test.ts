@@ -13,7 +13,7 @@ function formOf(t: Transaction, over: Partial<EditForm> = {}): EditForm {
     category: t.category,
     subcategory: t.subcategory ?? "",
     extras: t.extraCategories ?? [],
-    payee: t.brand ?? "",
+    payee: t.brand?.trim() || t.payee || "",
     comment: t.comment,
     amount: String(t.amount),
     currency: t.currency,
@@ -49,6 +49,13 @@ describe("buildEditPatch", () => {
   it("сменили получателя — только brand, без типа и счёта", () => {
     const t = expense();
     expect(buildEditPatch(t, formOf(t, { payee: "Кофейня" }), accountOf)).toEqual({ brand: "Кофейня" });
+  });
+
+  it("получатель из выписки не меняется вместе с комментарием, его можно выбрать или очистить", () => {
+    const t = { ...expense(), brand: null, payee: "Кофейня" };
+    expect(buildEditPatch(t, formOf(t, { comment: "Обед" }), accountOf)).toEqual({ comment: "Обед" });
+    expect(buildEditPatch(t, formOf(t, { payeeTouched: true }), accountOf)).toEqual({ brand: "Кофейня" });
+    expect(buildEditPatch(t, formOf(t, { payee: "" }), accountOf)).toEqual({ brand: null });
   });
 
   it("стёрли получателя — brand: null", () => {

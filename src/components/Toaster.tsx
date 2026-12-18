@@ -24,6 +24,7 @@ const TICK_MS = 100;
  */
 export function Toaster() {
   const current = useToastStore((s) => s.toast);
+  const undoing = useToastStore((s) => s.undoing);
   const dismiss = useToastStore((s) => s.dismiss);
   const runUndo = useToastStore((s) => s.runUndo);
 
@@ -42,17 +43,17 @@ export function Toaster() {
   const { mounted, closing } = usePresence(!!current);
 
   useEffect(() => {
-    if (!current || hover) return;
+    if (!current || hover || (current.undo && undoing)) return;
     const t = window.setInterval(() => setLeft((l) => l - TICK_MS), TICK_MS);
     return () => window.clearInterval(t);
-  }, [current, hover]);
+  }, [current, hover, undoing]);
   useEffect(() => {
     if (current && left <= 0) dismiss(current.id);
   }, [current, left, dismiss]);
 
   // ⌘Z / Ctrl+Z — отменить, пока плашка с отменой на экране. В поле ввода
   // клавиша остаётся полю: там она отменяет набранный текст.
-  const undoable = !!current?.undo;
+  const undoable = !!current?.undo && !undoing;
   useEffect(() => {
     if (!undoable) return;
     const onKey = (e: KeyboardEvent) => {
@@ -68,6 +69,7 @@ export function Toaster() {
   }, [undoable, runUndo]);
 
   if (!mounted || !shown) return null;
+  const undoLabel = shown.restoreMessage ? "Восстановить" : "Отменить";
   return (
     // Внешний слой только ставит плашку по центру: сдвиг на середину через
     // `transform` спорил бы с анимацией появления, которая тоже им двигает.
@@ -82,8 +84,12 @@ export function Toaster() {
         data-toast
         role="status"
         aria-live="polite"
-        onMouseEnter={() => setHover(true)}
-        onMouseLeave={() => setHover(false)}
+        // После закрытия формы плашка может появиться прямо под кнопкой
+        // сохранения. Неподвижный курсор не должен блокировать автоотправку.
+        onPointerMove={(event) => {
+          if (event.pointerType === "mouse" && !hover) setHover(true);
+        }}
+        onPointerLeave={() => setHover(false)}
         className="pointer-events-auto flex items-center gap-3 rounded-xl border border-border bg-panel shadow-xl pl-3 pr-1.5 py-1.5 text-sm text-text max-w-[min(30rem,100%)]"
       >
         {shown.undo && <Countdown left={Math.max(0, left)} total={shown.duration} paused={hover} />}
@@ -94,7 +100,10 @@ export function Toaster() {
         {!shown.undo && shown.tone === "err" && (
           <AlertTriangle className="w-4 h-4 shrink-0 text-expense" aria-hidden />
         )}
-        <span className={`min-w-0 py-1 ${shown.undo || shown.tone ? "" : "pl-0.5"}`}>{shown.text}</span>
+        <span className={`min-w-0 [overflow-wrap:anywhere] py-1 ${shown.undo || shown.tone ? "" : "pl-0.5"}`}>
+          {shown.text}
+          {shown.detail && <span className="block text-xs text-muted">{shown.detail}</span>}
+        </span>
         {shown.action && (
           <button type="button" className="btn-ghost text-sm text-accent shrink-0"
             onClick={() => {
@@ -109,20 +118,21 @@ export function Toaster() {
             type="button"
             className="btn-ghost text-sm shrink-0"
             onClick={() => void runUndo()}
-            title="Отменить (⌘Z)"
+            disabled={undoing}
+            title={`${undoLabel} (⌘Z или Ctrl+Z)`}
           >
             <Undo2 className="w-3.5 h-3.5" aria-hidden />
-            Отменить
+            {undoLabel}
           </button>
         )}
-        <button
+        {!shown.onDismiss && <button
           type="button"
           className="btn-icon btn-icon-sm shrink-0"
           onClick={() => dismiss(shown.id)}
           aria-label="Закрыть"
         >
           <X className="w-3.5 h-3.5" aria-hidden />
-        </button>
+        </button>}
       </div>
     </div>
   );
@@ -141,7 +151,7 @@ function Countdown({ left, total, paused }: { left: number; total: number; pause
     <span
       className="relative w-6 h-6 shrink-0 grid place-items-center"
       data-countdown={seconds}
-      aria-label={`Можно отменить ещё ${seconds} с`}
+      aria-label={`Осталось ${seconds} с`}
       role="timer"
     >
       <svg viewBox="0 0 24 24" className="absolute inset-0 -rotate-90" aria-hidden>

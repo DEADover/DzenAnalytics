@@ -12,6 +12,7 @@
 // rescales their text with no React re-render needed.
 
 import { create } from "zustand";
+import { DEFAULT_UNDO_SECONDS, isUndoSeconds } from "../lib/undoTimer";
 import * as db from "../lib/db";
 import { setMoneyFractionDigits } from "../lib/format";
 import { contentMaxCss, normalizeContentWidth } from "../lib/contentWidth";
@@ -180,11 +181,13 @@ interface DisplayState {
   quickSettings: boolean;
   /**
    * Всплывающие подсказки при наведении — на кнопках, значках и подписях.
-   * Выключено — их нет совсем (и серых системных тоже). Остаются значения на
-   * графиках и полный текст обрезанной подписи: это данные, а не пояснения.
+   * При отключении остаются заметки о контрагентах, значения на графиках
+   * и полный текст обрезанных подписей.
    * По умолчанию включено.
    */
   hints: boolean;
+  /** 0 отключает быструю отмену и задержку перед применением. */
+  undoSeconds: number;
   /**
    * Клик по строке операции выделяет её. Выключено — строка на одиночный
    * клик не откликается: выделять — галочкой, открывать — двойным кликом.
@@ -240,6 +243,7 @@ interface DisplayState {
   setCashflowSummary: (on: boolean) => Promise<void>;
   setHideThanks: (on: boolean) => Promise<void>;
   setQuickSettings: (on: boolean) => Promise<void>;
+  setUndoSeconds: (seconds: number) => Promise<void>;
   setHints: (on: boolean) => Promise<void>;
   setRowClickSelect: (on: boolean) => Promise<void>;
   setAmountInBase: (on: boolean) => Promise<void>;
@@ -274,6 +278,7 @@ type StoredDisplaySettings = {
   hideThanks?: boolean;
   quickSettings?: boolean;
   hints?: boolean;
+  undoSeconds?: number;
   rowClickSelect?: boolean;
   filtersMode?: string;
   showTagFilter?: boolean;
@@ -308,6 +313,7 @@ export const useDisplayStore = create<DisplayState>((set, get) => ({
   hideThanks: false,
   quickSettings: true,
   hints: true,
+  undoSeconds: DEFAULT_UNDO_SECONDS,
   rowClickSelect: true,
   filtersMode: "page",
   showTagFilter: false,
@@ -349,6 +355,7 @@ export const useDisplayStore = create<DisplayState>((set, get) => ({
       hideThanks: stored?.hideThanks === true,
       quickSettings: stored?.quickSettings !== false,
       hints: stored?.hints !== false,
+      undoSeconds: isUndoSeconds(stored?.undoSeconds) ? stored.undoSeconds : DEFAULT_UNDO_SECONDS,
       rowClickSelect: stored?.rowClickSelect !== false,
       // По умолчанию фильтры стоят на странице; панель по кнопке — выбор человека.
       filtersMode: stored?.filtersMode === "button" ? "button" : "page",
@@ -457,6 +464,12 @@ export const useDisplayStore = create<DisplayState>((set, get) => ({
   setQuickSettings: async (on) => {
     set({ quickSettings: on });
     await saveDisplayPatch({ quickSettings: on });
+  },
+
+  setUndoSeconds: async (seconds) => {
+    if (!isUndoSeconds(seconds) || seconds === get().undoSeconds) return;
+    set({ undoSeconds: seconds });
+    await saveDisplayPatch({ undoSeconds: seconds });
   },
 
   setHints: async (on) => {

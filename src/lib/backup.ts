@@ -102,6 +102,9 @@ export const BACKUP_META_KEYS = [
   "reportPeriod",
   "categoryRules",
   "duplicateExclusions",
+  "counterpartySeen", // даты первого появления в справочнике
+  "counterpartyHistory", // история групп и подтверждённые соответствия
+  "counterpartyExclusions", // пары разных контрагентов
   "budgetSettings", // периметр счетов, переводы, вид и прогноз бюджета
   "healthBenchmarks", // «Ориентиры» в «Финансовом здоровье»: категории, счета, пороги
   "ruleHints", // журнал ручных исправлений для подсказок правил и спрятанные подсказки
@@ -138,6 +141,7 @@ export const BACKUP_META_KEYS = [
   "zenmoneyPushEnabled",
   "zenmoneySnapshotPolicy",
   "zenmoneyAutoSyncEnabled",
+  "zenmoneyAutoLinkCounterparties",
   "zenmoneyAutoSyncValue",
   "zenmoneyAutoSyncUnit",
   // un-pushed local changes
@@ -161,6 +165,7 @@ export const BACKUP_META_KEYS = [
   // файла нечем было бы узнать.
   "importBatches",
   "deletedTransactions",
+  "deletionConflicts",
   "deletedTransactionsAt", // когда спрятаны — порядок в разделе «Удалённые»
   "deletedPayloads",
   "tagEdits",
@@ -335,10 +340,10 @@ export function parseAndValidateBackup(text: string): BackupPayload {
   try {
     parsed = JSON.parse(text);
   } catch (e) {
-    throw new Error("Это не файл копии: внутри не JSON. Выберите файл копии сервиса (.json)", { cause: e });
+    throw new Error("Выберите резервную копию DzenAnalytics в формате JSON.", { cause: e });
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("Это не копия данных сервиса. Выберите другой файл");
+    throw new Error("Выберите файл резервной копии DzenAnalytics.");
   }
   const obj = parsed as Record<string, unknown>;
   if (!obj.version) {
@@ -356,20 +361,18 @@ export function parseAndValidateBackup(text: string): BackupPayload {
       (obj.diff != null && typeof obj.diff === "object" && !Array.isArray(obj.diff));
     if (looksLikeSnapshot) {
       throw new Error(
-        "Это снимок аккаунта Дзен-мани, а не копия данных сервиса. " +
-          "Его загружают в «Снимках аккаунта Дзен-мани»: «Восстановить» → " +
-          "«Загрузить файл»."
+        "Это снимок аккаунта. В разделе «Снимки аккаунта Дзен-мани» выберите «Восстановить» → «Загрузить файл»."
       );
     }
-    throw new Error("Это не копия данных DzenAnalytics. Выберите другой файл");
+    throw new Error("Выберите файл резервной копии DzenAnalytics.");
   }
   // transactions, if present, must be an array of bounded length.
   if (obj.transactions !== undefined) {
     if (!Array.isArray(obj.transactions)) {
-      throw new Error("Копия повреждена: испорчен список операций. Выберите другую копию");
+      throw new Error("Повреждён список операций. Выберите другую копию.");
     }
     if (obj.transactions.length > MAX_TRANSACTIONS) {
-      throw new Error("Копия повреждена: в ней слишком много операций. Выберите другую копию");
+      throw new Error("В копии слишком много операций. Выберите другую копию.");
     }
   }
   // rates, if present, must be an object (base + rates map).
@@ -378,7 +381,7 @@ export function parseAndValidateBackup(text: string): BackupPayload {
     obj.rates !== null &&
     (typeof obj.rates !== "object" || Array.isArray(obj.rates))
   ) {
-    throw new Error("Копия повреждена: испорчены курсы валют. Выберите другую копию");
+    throw new Error("Повреждены данные о курсах валют. Выберите другую копию.");
   }
   return deepSanitize(obj) as BackupPayload;
 }

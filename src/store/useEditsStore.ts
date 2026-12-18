@@ -10,6 +10,7 @@
 import { create } from "zustand";
 import * as db from "../lib/db";
 import { serialQueue } from "../lib/serialQueue";
+import { changedFields, sameEntry, unchangedSince } from "../lib/pushQueue";
 import type { Transaction } from "../types";
 import {
   forgetOrigins,
@@ -18,7 +19,8 @@ import {
   seedOrigins,
   type EditOrigins,
 } from "../lib/editOrigins";
-import { confirmedFields, forgetBases, recordBases, staleFields, type EditBases } from "../lib/editBases";
+import { compareEdit, forgetBases, groupOf, recordBases, resolveEdit, type EditBases, type EditConflict } from "../lib/editBases";
+import type { ExactLink } from "../lib/exactCounterparties";
 
 // Whitelisted editable fields. Keeping it explicit avoids accidentally
 // stomping derived fields like `amountBase` (we recompute that ourselves).
@@ -81,6 +83,7 @@ interface EditsState {
   bases: EditBases;
   loaded: boolean;
   hydrate: () => Promise<void>;
+  linkExact: (links: ExactLink[]) => Promise<number>;
   setEdit: (id: string, patch: TransactionEdit, origin?: EditOrigin) => Promise<void>;
   /** Apply the same patch to many transactions at once — one IDB write
    *  + one store update (so the pipeline re-runs / auto-push fires once,
@@ -91,28 +94,27 @@ interface EditsState {
    *  own merged comment. Atomic, so no sequential-write race. */
   setEditEach: (
     patches: Record<string, TransactionEdit>,
-    origin?: EditOrigin
+    origin?: EditOrigin,
+    selectedMerchantId?: string
   ) => Promise<void>;
   clearEdit: (id: string) => Promise<void>;
   /** Drop many edits at once (one IDB write). Used to prune orphaned edits —
    *  overrides whose transaction no longer exists in the dataset (e.g. after
    *  switching CSV → API, where ids change), so they can neither apply nor push. */
-  clearMany: (ids: string[]) => Promise<void>;
+  clearMany: (ids: string[], snapshot?: Readonly<Record<string, TransactionEdit>>) => Promise<void>;
+  acknowledge: (ids: string[], sent: Readonly<Record<string, TransactionEdit>>) => Promise<void>;
   clearAll: () => Promise<void>;
   /** Снимок правок и их авторов — чтобы потом вернуть ровно как было. */
   snapshot: (ids: readonly string[]) => EditsSnapshot;
   /** Вернуть правки этих операций к снимку: была правка — она, не было — никакой. */
   restore: (snap: EditsSnapshot) => Promise<void>;
-  /**
-   * Синхронизация привезла операции `changed` (id → когда изменены в облаке,
-   * мс). Снимает совпавшие поля и поля, которые облако поменяло позже.
-   * `serverOf` — операция в том виде, в каком она пришла (без правок).
-   * Возвращает число снятых полей.
-   */
-  settleWithServer: (
-    changed: ReadonlyMap<string, number>,
-    serverOf: (id: string) => Transaction | undefined
-  ) => Promise<number>;
+  compareWithServer: (
+    serverOf: (id: string) => Transaction | undefined,
+    settle: boolean, missing?: ReadonlySet<string>
+  ) => Promise<Pick<EditsState, "edits" | "bases">>;
+  resolveConflict: (
+    id: string, choice: "local" | "cloud", shown: EditConflict, local: TransactionEdit
+  ) => Promise<boolean>;
 }
 
 export interface EditsSnapshot {
@@ -242,7 +244,35 @@ export const useEditsStore = create<EditsState>((set, get) => ({
     set({ edits: next, origins, bases });
   }),
 
-  setEditEach: (patches, origin = "user") => queue(async () => {
+  // Не обучаем подсказки правил на автоматических совпадениях. Все версии
+  // записываем одним проходом, в том числе при разборе всей истории.
+  linkExact: (links) => queue(async () => {
+    const edits = { ...get().edits };
+    const bases = { ...get().bases };
+    const serverOf = serverLookup();
+    const at = Date.now();
+    let count = 0;
+    for (const { id, title, merchant } of links) {
+      const server = serverOf(id);
+      if (!server || server.brand || server.payee?.trim() !== title) continue;
+      const prev = edits[id];
+      if (prev?.brand !== undefined || prev?.payee !== undefined || prev?.kind !== undefined || bases[id]?.conflict) continue;
+      edits[id] = { ...prev, brand: title };
+      bases[id] = {
+        ...bases[id],
+        payee: { base: server.payee, at },
+        brand: { base: server.brand, at, exactMerchantId: merchant },
+      };
+      count++;
+    }
+    if (count) {
+      await persist(edits, get().origins, bases);
+      set({ edits, bases });
+    }
+    return count;
+  }),
+
+  setEditEach: (patches, origin = "user", selectedMerchantId) => queue(async () => {
     const ids = Object.keys(patches);
     if (ids.length === 0) return;
     const prev = get().edits;
@@ -256,6 +286,8 @@ export const useEditsStore = create<EditsState>((set, get) => ({
       next[id] = { ...prev[id], ...patches[id] };
       origins = trace(origins, id, patches[id], origin);
       bases = recordBases(bases, id, patches[id], serverOf(id), now);
+      const brand = bases[id]?.brand;
+      if (selectedMerchantId && patches[id].brand && brand) brand.selectedMerchantId = selectedMerchantId;
     }
     await persist(next, origins, bases);
     set({ edits: next, origins, bases });
@@ -270,7 +302,46 @@ export const useEditsStore = create<EditsState>((set, get) => ({
     set({ edits: next, origins, bases });
   }),
 
-  clearMany: (ids) => queue(async () => {
+  // Пока ждали ответ, пользователь мог ещё раз изменить ту же операцию.
+  // Следующую правку сравниваем с подтверждённой версией. Поля, которых
+  // в запросе не было, по-прежнему проверяем относительно их исходной версии.
+  acknowledge: (ids, sent) => queue(async () => {
+    if (!ids.length) return;
+    const edits = { ...get().edits };
+    const bases = { ...get().bases };
+    const origins = { ...get().origins };
+    for (const id of ids) {
+      if (!edits[id] || !sent[id]) continue;
+      const changed = changedFields(sent[id], edits[id]);
+      const pending = new Set((Object.keys(changed) as EditableField[]).flatMap(groupOf));
+      if (!pending.size) {
+        delete edits[id];
+        delete bases[id];
+        delete origins[id];
+        continue;
+      }
+      const keep = { ...edits[id] };
+      const version = { ...bases[id] };
+      for (const f of Object.keys(sent[id]) as EditableField[]) {
+        if (pending.has(f)) version[f] = { base: sent[id][f], at: version[f]?.at ?? Date.now() };
+        else {
+          delete keep[f];
+          for (const key of groupOf(f)) delete version[key];
+        }
+      }
+      const rules = origins[id]?.filter(f => pending.has(f));
+      if (rules?.length) origins[id] = rules;
+      else delete origins[id];
+      edits[id] = keep;
+      bases[id] = version;
+    }
+    await persist(edits, origins, bases);
+    set({ edits, origins, bases });
+  }),
+
+  clearMany: (requested, snapshot) => queue(async () => {
+    // Проверяем версию внутри очереди, когда предыдущая запись уже завершилась.
+    const ids = snapshot ? unchangedSince(requested, snapshot, get().edits) : requested;
     if (ids.length === 0) return;
     const next = { ...get().edits };
     for (const id of ids) delete next[id];
@@ -315,41 +386,70 @@ export const useEditsStore = create<EditsState>((set, get) => ({
     set({ edits, origins, bases });
   }),
 
-  settleWithServer: (changed, serverOf) => queue(async () => {
+  compareWithServer: (serverOf, settle, missing) => queue(async () => {
     const { edits, origins, bases } = get();
-    let nextEdits: Record<string, TransactionEdit> | null = null;
-    let nextBases: EditBases | null = null;
-    let dropped = 0;
-    for (const [id, at] of changed) {
-      const edit = edits[id];
-      const server = edit ? serverOf(id) : undefined;
-      if (!edit || !server) continue;
-      const settled = new Set([...confirmedFields(edit, server), ...staleFields(edit, bases[id], server, at)]);
-      if (settled.size === 0) continue;
-      nextEdits ??= { ...edits };
-      nextBases ??= { ...bases };
-      const keep = { ...edit };
-      const keepBase = { ...bases[id] };
-      for (const f of settled) {
-        delete keep[f];
-        delete keepBase[f];
+    const next = { ...edits };
+    const versions = { ...bases };
+    let authors = origins;
+    let changed = false;
+    const original = serverLookup();
+    for (const [id, edit] of Object.entries(edits)) {
+      const server = serverOf(id);
+      if (!server) {
+        // Отсутствие в частичной выборке ещё не означает удаление.
+        if (missing?.has(id) && !bases[id]?.conflict?.deleted) {
+          const deleted = original(id);
+          if (deleted) {
+            versions[id] = { ...bases[id], conflict: {
+              deleted, fields: Object.keys(edit) as EditableField[], cloud: {},
+            } };
+            changed = true;
+          }
+        }
+        continue;
       }
-      dropped += settled.size;
-      if (Object.keys(keep).length === 0) {
-        delete nextEdits[id];
-        delete nextBases[id];
-      } else {
-        nextEdits[id] = keep;
-        nextBases[id] = keepBase;
+      // Для старых правок без меток берём исходную строку до обновления ленты.
+      const base = bases[id] ?? recordBases({}, id, edit, original(id), Date.now())[id] ?? {};
+      const { confirmed, conflict } = compareEdit(edit, base, server);
+      if (sameEntry(base.conflict, conflict) && !(settle && confirmed.size)) continue;
+      changed = true;
+      const version = { ...base, conflict };
+      versions[id] = version;
+      if (!settle || !confirmed.size) continue;
+      const keep = { ...edit };
+      for (const f of confirmed) {
+        delete keep[f];
+        for (const key of groupOf(f)) delete version[key];
+      }
+      authors = markUserFields(authors, id, [...confirmed]);
+      if (Object.keys(keep).length) next[id] = keep;
+      else {
+        delete next[id];
+        delete versions[id];
       }
     }
-    if (!nextEdits || !nextBases) return 0;
-    // Автор правки — только для оставшихся полей; карта и так терпит лишнее,
-    // но снятую целиком операцию из неё убираем.
-    const gone = Object.keys(edits).filter((id) => !nextEdits![id]);
-    const nextOrigins = forgetOrigins(origins, gone);
-    await persist(nextEdits, nextOrigins, nextBases);
-    set({ edits: nextEdits, origins: nextOrigins, bases: nextBases });
-    return dropped;
+    if (changed) {
+      await persist(next, authors, versions);
+      set({ edits: next, origins: authors, bases: versions });
+    }
+    return { edits: next, bases: versions };
+  }),
+
+  resolveConflict: (id, choice, shown, local) => queue(async () => {
+    const current = get();
+    const version = current.bases[id];
+    if (!sameEntry(version?.conflict, shown) || !sameEntry(current.edits[id], local)) return false;
+    if (shown.deleted && choice === "local") return false;
+    const result = resolveEdit(local, version, choice);
+    const edits = { ...current.edits, [id]: result.edit };
+    const bases = { ...current.bases, [id]: result.base };
+    if (!Object.keys(result.edit).length) {
+      delete edits[id];
+      delete bases[id];
+    }
+    const origins = markUserFields(current.origins, id, shown.fields);
+    await persist(edits, origins, bases);
+    set({ edits, origins, bases });
+    return true;
   }),
 }));

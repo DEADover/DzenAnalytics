@@ -17,8 +17,8 @@ import type { Transaction } from "../types";
 import { buildDraftTransaction, newDraftId } from "../lib/zenmoneyPush";
 import { loadZenCache } from "../lib/zenmoneyCache";
 import { mergeProblem, mergedTotal } from "../lib/mergeTransactions";
-import { useDraftsStore } from "../store/useDraftsStore";
-import { useCounterpartyEditsStore } from "../store/useCounterpartyEditsStore";
+import { addDerivedDrafts } from "../lib/derivedDrafts";
+import { zenExclusive } from "../lib/zenLock";
 import { useDataStore } from "../store/useDataStore";
 
 /** Поля итоговой операции, которые выбрал человек. */
@@ -27,19 +27,18 @@ export interface MergeChoice {
   category: string;
   subcategory: string | null;
   payee: string;
+  payeeChanged: boolean;
   comment: string;
   extraCategories: string[];
 }
 
 export function useMergeTransactions() {
-  const add = useDraftsStore((s) => s.add);
-  const newMerchants = useCounterpartyEditsStore((s) => s.created);
   const deleteTransactionMany = useDataStore((s) => s.deleteTransactionMany);
   const refresh = useDataStore((s) => s.refresh);
 
   /** Объединить операции. Текст ошибки или `null` при успехе. */
   const applyMerge = useCallback(
-    async (txs: Transaction[], choice: MergeChoice): Promise<string | null> => {
+    async (txs: Transaction[], choice: MergeChoice): Promise<string | null> => zenExclusive(async () => {
       const problem = mergeProblem(txs);
       if (problem) return problem;
       const cache = await loadZenCache();
@@ -77,24 +76,25 @@ export function useMergeTransactions() {
           createdSeconds: latest || undefined,
           category: total.kind === "transfer" ? undefined : choice.category,
           subcategory: total.kind === "transfer" ? undefined : choice.subcategory,
-          payee: choice.payee.trim() || undefined,
           comment: choice.comment.trim() || undefined,
           extraCategories: total.kind === "transfer" ? undefined : choice.extraCategories,
         },
         cache,
-        Math.floor(Date.now() / 1000),
-        newMerchants
+        Math.floor(Date.now() / 1000)
       );
       if (!result.zen) return result.skip;
 
       // Сначала новая, потом удаление: автоотправка ждёт две секунды тишины
       // и увозит то и другое одним запросом.
-      await add(result.zen);
+      const name = total.kind === "transfer" ? "" : choice.payee.trim();
+      const source = choice.payeeChanged ? undefined : txs.find(t => (t.brand || t.payee)?.trim() === name);
+      const error = await addDerivedDrafts([result.zen], cache, name, source);
+      if (error) return error;
       await deleteTransactionMany(txs.map((t) => t.id));
       await refresh();
       return null;
-    },
-    [add, deleteTransactionMany, newMerchants, refresh]
+    }),
+    [deleteTransactionMany, refresh]
   );
 
   return { applyMerge };

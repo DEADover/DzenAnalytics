@@ -109,7 +109,7 @@ export function ConfirmDialog() {
           {/* Каждый абзац через \n — своей строкой. */}
           <div
             id="confirm-dialog-message"
-            className="text-sm text-muted whitespace-pre-line break-words"
+            className="text-sm text-muted whitespace-pre-line break-words max-h-[45dvh] overflow-y-auto"
           >
             {options.message}
           </div>

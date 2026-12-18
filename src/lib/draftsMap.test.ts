@@ -134,3 +134,10 @@ describe("draftsToTransactions", () => {
     expect(t.amountBase).toBe(9000); // 100 USD × 90
   });
 });
+
+it("черновик показывает локальное название контрагента, сохраняя исходный текст выписки", () => {
+  const tx = draft({ merchant: "local", outcome: 80, payee: "BANK SHOP 445" });
+  const result = draftsToTransactions({d1: tx}, makeCache(), new Map([["local", "Кафе"]]));
+  expect(result[0]).toMatchObject({ brand: "Кафе", payee: "BANK SHOP 445" });
+  expect(tx.merchant).toBe("local");
+});

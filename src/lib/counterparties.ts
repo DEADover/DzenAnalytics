@@ -6,8 +6,9 @@
  * в основной бандл. Всё чистое, без ввода-вывода.
  */
 
+import { bulkCounterparty } from "./bulkCounterparty";
 import type { ZenTransaction } from "./zenmoney";
-import { merchantKey, type NewCounterpartyDraft } from "./zenmoneyPush";
+import { buildDraftTransaction, merchantKey, type DraftFields, type NewCounterpartyDraft } from "./zenmoneyPush";
 
 /** Убрать то, чего пользователь не видит: неразрывные пробелы, хвосты, апостроф. */
 function tidy(raw: string): string {
@@ -72,6 +73,24 @@ export function createCounterpartyMinter(
     },
     minted: () => [...fresh.values()],
   };
+}
+
+/** Проверяем всю форму до добавления контрагента в очередь автоотправки. */
+export function prepareNewDraft(
+  fields: DraftFields,
+  cache: Parameters<typeof buildDraftTransaction>[1] & { transactions?: ZenTransaction[] },
+  directory: Parameters<typeof bulkCounterparty>[2],
+  stamp: number
+) {
+  const name = fields.payee?.trim();
+  const match = name ? bulkCounterparty(name, cache, directory) : null;
+  if (name && !match) {
+    return { built: { skip: "Сначала завершите изменения контрагента в справочнике.", zen: undefined }, added: undefined };
+  }
+  const built = buildDraftTransaction(
+    match ? { ...fields, payee: match.title, merchantId: match.id } : fields, cache, stamp, directory.created
+  );
+  return { built, added: built.zen ? match?.added ?? undefined : undefined };
 }
 
 /** «ё» и «е» — одна буква, когда ищем ПОХОЖЕЕ имя (но не когда сверяем точно). */

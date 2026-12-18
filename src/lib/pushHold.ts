@@ -12,26 +12,19 @@
  * цепляется к любой синхронизации, в том числе по расписанию. Ручную человек
  * запускает сам.
  */
-let heldUntil = 0;
+// Длительность определяет сама плашка. Отдельный таймер отпустил бы
+// отправку при долгом наведении, пока ещё доступна кнопка «Отменить».
+let held = false;
 
-/**
- * Самое долгое ожидание. Плашка с отменой держит отправку, пока видна, а
- * видна она дольше обычного, пока на ней мышь, — но не бесконечно: если
- * плашку почему-то никто не снял, правки всё равно уйдут.
- */
-export const MAX_HOLD_MS = 60_000;
-
-/** Не отправлять ещё `ms` миллисекунд (продлевает, но не укорачивает). */
-export function holdPush(ms: number = MAX_HOLD_MS): void {
-  heldUntil = Math.max(heldUntil, Date.now() + ms);
+export function holdPush(): void {
+  held = true;
 }
 
-/** Отпустить сразу — плашку закрыли или отменили. */
 export function releasePush(): void {
-  heldUntil = 0;
+  held = false;
 }
 
-/** Сколько ещё ждать, мс; 0 — можно отправлять. */
+/** pushGate ограничивает время до следующей проверки. */
 export function pushHoldLeft(): number {
-  return Math.max(0, heldUntil - Date.now());
+  return held ? Infinity : 0;
 }

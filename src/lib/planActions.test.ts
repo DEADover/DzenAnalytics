@@ -153,6 +153,21 @@ describe("buildPlanPush", () => {
     ...over,
   });
 
+  it("правка правила без открытых дат не создаёт даты и не меняет исполненные", () => {
+    const r = reminder({ merchant: "old" });
+    const patch = { merchant: null, payee: null, comment: "Новый комментарий" };
+    const actions: PlanAction[] = [{ ...base, kind: "edit", scope: "rule", markerId: r.id, patch }];
+    const processed = marker({ state: "processed", merchant: "old" });
+    const overlay = applyPlanActions([processed], [r], actions, inst);
+    expect(overlay.markers).toEqual([processed]);
+    expect(overlay.reminders).toEqual([{ ...r, ...patch }]);
+    const sent = buildPlanPush(actions, [], [r], opts(), 555);
+    expect(sent.reminders).toEqual([{ ...r, ...patch, changed: 555 }]);
+    expect(sent.markers).toEqual([]);
+    expect(sent.doneIds).toEqual([r.id]);
+    expect(buildPlanPush(actions, [], [], opts(), 555).reminders).toEqual([]);
+  });
+
   it("факт: дата закрывается, только если операция уезжает тем же запросом", () => {
     const a: PlanAction[] = [{ ...base, kind: "fact", markerId: "m1", txId: "d1" }];
     const ready = buildPlanPush(a, [marker()], [reminder()], opts({ readyDraftIds: new Set(["d1"]) }), 555);

@@ -16,6 +16,7 @@
  */
 
 import type { StoreApi, UseBoundStore } from "zustand";
+import { isUndoSeconds } from "../lib/undoTimer";
 import { useTagModeStore } from "./useTagModeStore";
 import { useOffBalanceStore } from "./useOffBalanceStore";
 import { useFreeMoneyStore } from "./useFreeMoneyStore";
@@ -232,6 +233,9 @@ export const SYNCED_FIELDS: readonly SyncedField[] = [
   ),
   field(useDisplayStore, "display.hints", (s) => s.hints, (v, s) =>
     isBool(v) ? s.setHints(v) : undefined
+  ),
+  field(useDisplayStore, "display.undoSeconds", (s) => s.undoSeconds, (v, s) =>
+    isUndoSeconds(v) ? s.setUndoSeconds(v) : undefined
   ),
   field(useDisplayStore, "display.rowClickSelect", (s) => s.rowClickSelect, (v, s) =>
     isBool(v) ? s.setRowClickSelect(v) : undefined

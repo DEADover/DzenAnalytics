@@ -32,6 +32,7 @@ import {
   Eye,
   EyeOff,
   PiggyBank,
+  Plus,
   CirclePlus,
   Layers,
   SlidersHorizontal,
@@ -139,7 +140,6 @@ import { toBase as toBaseCurrency } from "../lib/csv";
 import { SectionCard, StatCell, StatRow } from "../components/SectionCard";
 import { Sparkline } from "../components/Sparkline";
 import { AccountLogo } from "../components/AccountLogo";
-import { Switch } from "../components/Switch";
 import { MultiSelect } from "../components/MultiSelect";
 import { AccountEditModal } from "../components/AccountEditModal";
 import { Popover } from "../components/Popover";
@@ -332,6 +332,38 @@ function AccountMarks({
         <Badge className="shrink-0">Архив</Badge>
       )}
     </span>
+  );
+}
+
+function AccountChartPosition({ right, onChange }: { right: boolean; onChange: (right: boolean) => void }) {
+  return (
+    <div role="radiogroup" aria-label="Расположение графика" className="seg-track seg-track-md relative">
+      <span aria-hidden="true" className={clsx(
+        "seg-on pointer-events-none absolute left-1 h-8 w-12 rounded-control motion-safe:transition-transform motion-safe:duration-200",
+        right && "translate-x-[calc(100%+0.125rem)]"
+      )} />
+      {([false, true] as const).map((side) => {
+        const label = side ? "График справа" : "График снизу";
+        return (
+          <label key={label} title={label} className="relative">
+            <input type="radio" name="account-chart-position" aria-label={label}
+              checked={right === side} onChange={() => onChange(side)}
+              className="peer absolute inset-0 h-full w-full cursor-pointer opacity-0" />
+            <span className={clsx(
+              "pointer-events-none flex h-8 w-12 items-center justify-center rounded-control peer-focus-visible:ring-2 peer-focus-visible:ring-accent/50 peer-active:scale-95 motion-safe:transition",
+              right === side ? "text-accent-fg" : "text-muted peer-hover:bg-panel/70 peer-hover:text-accent"
+            )}>
+              <svg aria-hidden="true" width="26" height="20" viewBox="0 0 26 20" fill="none"
+                stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="1" y="1" width="24" height="18" rx="3.5" />
+                <path opacity=".6" d={side ? "M10 1v18M4 6h3M4 10h3M4 14h2" : "M1 9h24M5 5h9M19 5h2"} />
+                <path d={side ? "M13 14l3-5 3 2 3-6" : "M5 16l5-3 5 2 6-3"} />
+              </svg>
+            </span>
+          </label>
+        );
+      })}
+    </div>
   );
 }
 
@@ -1409,16 +1441,8 @@ export function AccountsPage() {
    * счёт раскрыт по контрагентам: выбранный человек получает СВОЙ слой на
    * графике — историю того, сколько он должен вам (или вы ему).
    */
-  /**
-   * Все счета, включая те, что вне баланса, — для тумблера «Учитывать
-   * внебалансовые». Ключи — как у оценки остатков, по тем же живым счетам.
-   */
   const allChartKeys = useMemo(() => new Set(liveList.map(accountKeyOf)), [liveList]);
-  /**
-   * «Учитывать внебалансовые» действует, только когда такие счета есть и они
-   * ещё не в «Все» (в настройках можно включить счета вне баланса везде —
-   * тогда тумблер лишний и не показывается).
-   */
+  // Переключатель нужен, только если есть счета за пределами текущего баланса.
   const hasOffBalanceExtra = useMemo(() => {
     const universe = valuation?.universe;
     return !!universe && [...allChartKeys].some((k) => !universe.has(k));
@@ -1432,13 +1456,7 @@ export function AccountsPage() {
     return included.size === accounts.size ? chartBalanceScope : included;
   }, [accountsAll, chartBalanceScope, sliceExcludedAccounts]);
   const chartRestrictedBySlice = chartUniverse !== chartBalanceScope;
-  /**
-   * Выбор счетов графика без счетов вне баланса. Раньше меню их предлагало,
-   * и снятая галочка у одного счёта сохраняла «все пункты, кроме него» —
-   * вместе с внебалансовыми. Такой сохранённый выбор чистим здесь: график,
-   * меню и быстрый выбор накоплений видят только счета из «Все». С тумблером
-   * «Учитывать внебалансовые» — все счета.
-   */
+  // Сохранённый выбор ограничиваем доступными счетами, в том числе при смене режима.
   const chartPicked = useMemo(() => {
     if (chartAccounts.has(FILTER_NONE) || chartAccounts.size === 0) return chartAccounts;
     const picked = [...chartAccounts].filter(
@@ -1460,7 +1478,7 @@ export function AccountsPage() {
     // включены счета вне баланса). Иначе снятая галочка у одного счёта
     // добавляла в график все внебалансовые: ипотека или вклад вне баланса
     // сдвигали линию на миллионы при «исключении» счёта с оборотом в 1–2 тыс.
-    // Тумблер «Учитывать внебалансовые» открывает меню и для них.
+    // Режим «С внебалансовыми» открывает меню и для них.
     const universe = chartUniverse;
     const base = accountOptions(
       accountRows.filter((r) => !universe || universe.has(r.account)).map((r) => r.account),
@@ -1498,13 +1516,17 @@ export function AccountsPage() {
     // Если состав изменился, ограничиваем обе кривые счётами из графика.
     return (chartWithOff || chartRestrictedBySlice) && chartUniverse ? [...chartUniverse] : null;
   }, [capitalPick, pickedAccounts, sliceExcludedAccounts, chartPicked, chartWithOff, chartRestrictedBySlice, chartUniverse]);
-  const chartFiltered = chartOnly !== null && chartOnly.length > 0 && chartPicked.size > 0;
   const chartNothingPicked = chartOnly !== null && chartOnly.length === 0;
   const chartPickExcluded = capitalPick && chartNothingPicked;
   const chartScopeDescription = capitalPick
     ? chartOnly !== null && chartOnly.length < pickedAccounts.size
     : chartRestrictedBySlice;
-  const chartDescriptionId = chartNothingPicked || chartScopeDescription
+  const chartDescription = [
+    capitalPick && !selectedAccount && `Выбрано счетов: ${pickedAccounts.size}.`,
+    capitalPick && chartScopeDescription && `На графике: ${chartOnly?.length}.`,
+    chartScopeDescription && "Без счетов, исключённых из аналитики",
+  ].filter(Boolean).join(" ");
+  const chartDescriptionId = chartNothingPicked || chartDescription
     ? "accounts-capital-chart-description"
     : undefined;
   const chartSelectionExcluded = chartPicked.has(FILTER_NONE) && !chartAccounts.has(FILTER_NONE);
@@ -2040,13 +2062,7 @@ export function AccountsPage() {
         netChart.reduce((m, p) => Math.min(m, p.net), netChart[0].net),
         netChart.reduce((m, p) => Math.max(m, p.net), netChart[0].net)
       );
-  // Мелкие счета стопка сводит в один слой «Прочие». Подпись под графиком
-  // обязана это сказать: иначе кажется, что счетов у пользователя ровно
-  // столько, сколько слоёв. Раньше там стояло «топ-N счетов», и N включало
-  // сам слой «Прочие» — то есть было на единицу больше настоящих счетов.
-  const stackHasOther = stacked.accounts.includes("Прочие");
   const pickedTotal = chartView === "stacked" ? stacked.series.at(-1)?.total : netChart.at(-1)?.net;
-  const stackTopCount = stacked.accounts.length - (stackHasOther ? 1 : 0);
 
   // Отдельная таблица на всю ширину. При боковом графике она идёт
   // под обеими колонками, в обычном режиме — между счетами и графиком.
@@ -2212,8 +2228,11 @@ export function AccountsPage() {
     </SectionCard>
   );
 
+  // При переносе подсказки на новую строку кнопки обеих колонок остаются на одной высоте.
+  const filterRow = clsx("flex min-h-10 flex-wrap gap-3", sideChart && capitalView ? "items-start" : "items-center");
+
   return (
-    <div className={sideChart && shortScreen && !capitalView ? "space-y-4" : "space-y-6"}>
+    <div className="space-y-6">
       <PageHeader
         icon={Wallet}
         title="Счета"
@@ -2235,7 +2254,6 @@ export function AccountsPage() {
           (общий и свой у графика) и не понять, какой чем управляет. */}
       <GlobalFilters
         showDataFilters={tab !== "capital"}
-        compact={sideChart && shortScreen}
         dataFiltersHint={CAPITAL_FILTERS_HINT}
       />
 
@@ -2268,11 +2286,8 @@ export function AccountsPage() {
           ]}
         />
         {wide && (
-          <label className="flex items-center gap-2 text-sm cursor-pointer whitespace-nowrap">
-            <Switch label="График справа" checked={prefs.chartOnRight}
-              onChange={(chartOnRight) => void patchPrefs({ chartOnRight })} />
-            График справа
-          </label>
+          <AccountChartPosition right={prefs.chartOnRight}
+            onChange={(chartOnRight) => void patchPrefs({ chartOnRight })} />
         )}
         {tab === "capital" && zenLoaded && !zenToken && (
           <button
@@ -2386,64 +2401,66 @@ export function AccountsPage() {
       )}
 
       <div className={clsx(sideChart ? "accounts-side space-y-4" : "space-y-6", sideChart && !capitalView && "accounts-side-flow")}>
-      <StatRow className={clsx(!capitalView && "hidden", sideChart && "accounts-side-stats")}>
-        <StatCell
-          label="Совокупный баланс"
-          tone={noWindowData ? "accent" : lastNetWorth >= 0 ? "income" : "expense"}
-          value={noWindowData ? "—" : formatMoney(lastNetWorth, base, { signed: true })}
-          note={
-            noWindowData
-              ? "Период раньше начала истории"
-              : viewWindow
-                ? "На конец выбранного периода"
-                : "На последний день истории"
-          }
-        />
-        <StatCell
-          label="Наибольший баланс"
-          tone="accent"
-          value={noWindowData ? "—" : formatMoney(peakNetWorth, base)}
-          // То же окно, что и у «Совокупного баланса», — значит и подпись
-          // должна честно называть его, а не молчать про период.
-          note={
-            noWindowData
-              ? "Период раньше начала истории"
-              : viewWindow
-                ? "В выбранном периоде"
-                : "За всю историю"
-          }
-        />
-      </StatRow>
+      <div className="accounts-summary">
+        <StatRow className={clsx(!capitalView && "invisible", sideChart && "accounts-side-stats")}>
+          <StatCell
+            label="Совокупный баланс"
+            tone={noWindowData ? "accent" : lastNetWorth >= 0 ? "income" : "expense"}
+            value={noWindowData ? "—" : formatMoney(lastNetWorth, base, { signed: true })}
+            note={
+              noWindowData
+                ? "Период раньше начала истории"
+                : viewWindow
+                  ? "На конец выбранного периода"
+                  : "На последний день истории"
+            }
+          />
+          <StatCell
+            label="Наибольший баланс"
+            tone="accent"
+            value={noWindowData ? "—" : formatMoney(peakNetWorth, base)}
+            // То же окно, что и у «Совокупного баланса», — значит и подпись
+            // должна честно называть его, а не молчать про период.
+            note={
+              noWindowData
+                ? "Период раньше начала истории"
+                : viewWindow
+                  ? "В выбранном периоде"
+                  : "За всю историю"
+            }
+          />
+        </StatRow>
 
-      {/* ── «Движение»: всё, что подчиняется фильтру ─────────────────────── */}
-      <StatRow className={clsx(capitalView && "hidden", sideChart && "accounts-flow-stats")}>
-        <StatCell
-          label="Доходы"
-          tone="income"
-          value={formatMoney(totalIncome, base)}
-          note="Без переводов между счетами"
-        />
-        <StatCell
-          label="Расходы"
-          tone="expense"
-          value={formatMoney(totalExpense, base)}
-          note="Без переводов между счетами"
-        />
-        <StatCell
-          label="Изменение по фильтру"
-          tone={totalNet >= 0 ? "income" : "expense"}
-          value={formatMoney(totalNet, base, { signed: true })}
-          note="Доходы минус расходы"
-        />
-        <StatCell
-          label="Изменение за всю историю"
-          tone={totalAllAccounts >= 0 ? "income" : "expense"}
-          value={formatMoney(totalAllAccounts, base, { signed: true })}
-          // Стоит рядом с «по фильтру» намеренно: эти два числа сравнивают, и в
-          // этом весь их смысл. Раньше пара терялась в середине страницы.
-          note="Для сравнения — без фильтра"
-        />
-      </StatRow>
+        {/* ── «Движение»: всё, что подчиняется фильтру ─────────────────────── */}
+        <StatRow className={clsx(capitalView && "invisible", sideChart && "accounts-flow-stats")}>
+          <StatCell
+            label="Доходы"
+            tone="income"
+            value={formatMoney(totalIncome, base)}
+            note="Без переводов между счетами"
+          />
+          <StatCell
+            label="Расходы"
+            tone="expense"
+            value={formatMoney(totalExpense, base)}
+            note="Без переводов между счетами"
+          />
+          <StatCell
+            label="Изменение по фильтру"
+            tone={totalNet >= 0 ? "income" : "expense"}
+            value={formatMoney(totalNet, base, { signed: true })}
+            note="Доходы минус расходы"
+          />
+          <StatCell
+            label="Изменение за всю историю"
+            tone={totalAllAccounts >= 0 ? "income" : "expense"}
+            value={formatMoney(totalAllAccounts, base, { signed: true })}
+            // Стоит рядом с «по фильтру» намеренно: эти два числа сравнивают, и в
+            // этом весь их смысл. Раньше пара терялась в середине страницы.
+            note="Для сравнения — без фильтра"
+          />
+        </StatRow>
+      </div>
 
       {/* Список счетов виден на ОБЕИХ вкладках: это опора страницы, и прятать
           его за вкладкой — значит отвечать на вопрос «сколько у меня есть» без
@@ -2536,7 +2553,7 @@ export function AccountsPage() {
               <InfoPopover label="Как читать список счетов">{listHint}</InfoPopover>
             </div>
           </div>
-          <div role="group" aria-label="Фильтры и сортировка счетов" className="flex min-h-10 flex-wrap items-center gap-3">
+          <div role="group" aria-label="Фильтры и сортировка счетов" className={filterRow}>
             <MultiSelect
               label="Тип"
               options={typeOptions}
@@ -3406,9 +3423,9 @@ export function AccountsPage() {
         style={{ scrollMarginTop: "calc(var(--app-header-h, 64px) + 12px)" }}
       >
         {capitalView ? (<>
-        {/* Подпись говорит про период ровно то, что есть на деле. Раньше у
-            стопки стояло «без фильтров» всегда — а она строится из того же
-            набора операций, что и остальное. */}
+        {chartDescription && !chartNothingPicked && (
+          <span id={chartDescriptionId} className="sr-only">{chartDescription}</span>
+        )}
         <CardHeader
           className={sideChart ? "flex-wrap [&>div:first-child]:min-w-44" : undefined}
           icon={chartView === "stacked" ? Layers : LineChartIcon}
@@ -3421,40 +3438,6 @@ export function AccountsPage() {
                   : "Накоплено по счетам"
                 : "Совокупный баланс"
           }
-          subtitle={chartNothingPicked ? undefined : (
-            <>
-              {capitalPick
-                ? selectedAccount ? "Выбран в списке счетов" : (
-                  <span title={[...pickedAccounts].map(dir.label).join(", ")}>
-                    Выбрано счетов: {pickedAccounts.size}
-                    {chartScopeDescription && ` · На графике: ${chartOnly?.length}`}
-                  </span>
-                )
-                : chartView === "stacked"
-                  ? chartFiltered
-                    ? "Только выбранные счета · «Итого» — их сумма"
-                    : hasRealBalances
-                      ? "Каждый счёт своим слоем"
-                      : "Накопление с нуля, без начальных остатков"
-                : "Активы минус долги на каждый день"}
-              {viewWindow ? " · Выбранный период" : " · Вся история"}
-              {chartScopeDescription && (
-                <> · <span id={chartDescriptionId}>Без счетов, исключённых из аналитики</span></>
-              )}
-              {chartView === "stacked" &&
-                !capitalPick &&
-                (chartFiltered
-                  ? ` · ${chartOnly!.length} из ${chartAccountOptions.length}` +
-                    (stackHasOther ? `, крупнейшие ${stackTopCount} — слоями, остальные — в «Прочие»` : "")
-                  : stackHasOther
-                    ? ` · ${stackTopCount} ${pluralRu(stackTopCount, [
-                        "крупнейший счёт",
-                        "крупнейших счёта",
-                        "крупнейших счетов",
-                      ])}, остальные — в «Прочие»`
-                    : "")}
-            </>
-          )}
           right={
             <>
               {/* Выбор счетов — у обоих видов (#111): линия «Совокупно» с 1.9.9
@@ -3490,7 +3473,7 @@ export function AccountsPage() {
             как карточка сравнения выталкивала остальное: подпись под
             заголовком переносилась, кнопки съезжали. Здесь у ряда своя высота
             (как у карточки сравнения), и выделение ничего не двигает. */}
-        <div className="flex items-center gap-3 flex-wrap min-h-10 mb-3">
+        <div className={clsx(filterRow, "mb-3", sideChart && "mt-1")}>
           {!capitalPick && chartAccountOptions.length > 1 && hasRealBalances && (
             <Segmented<"all" | "noSavings" | "savings" | "custom">
               size="sm"
@@ -3547,30 +3530,37 @@ export function AccountsPage() {
               compactSummary
             />
           )}
-          {/* Счета вне баланса — на график и в меню «Счета». Тумблер, а не
-              вариант быстрого выбора: он не выбирает счета, а расширяет круг,
-              из которого выбирают «Все», «Накопления» и меню. */}
           {!capitalPick && hasOffBalanceExtra && (chartView === "stacked" || hasRealBalances) && (
-            <label
-              className={clsx(
-                "flex items-center gap-2 cursor-pointer text-[12.5px] whitespace-nowrap transition-colors",
-                chartWithOff ? "text-text" : "text-muted hover:text-text"
-              )}
-            >
-              <Switch
-                checked={chartWithOff}
-                onChange={(next) => void patchPrefs({ chartOffBalance: next })}
-                label="Учитывать внебалансовые счета на графике"
-              />
-              Учитывать внебалансовые
-            </label>
+            <div className="seg-track shrink-0" role="group" aria-label="Учёт внебалансовых счетов на графике">
+              <button
+                type="button"
+                className={clsx("seg-icon seg-icon-sm w-10", !chartWithOff && "seg-on")}
+                aria-label="В балансе"
+                title="Только счета в балансе"
+                aria-pressed={!chartWithOff}
+                onClick={() => void patchPrefs({ chartOffBalance: false })}
+              >
+                <Wallet size={16} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className={clsx("seg-icon seg-icon-sm w-10", chartWithOff && "seg-on")}
+                aria-label="С внебалансовыми"
+                title="Учитывать и счета вне баланса"
+                aria-pressed={chartWithOff}
+                onClick={() => void patchPrefs({ chartOffBalance: true })}
+              >
+                <Wallet size={16} aria-hidden="true" />
+                <Plus size={12} strokeWidth={2.5} aria-hidden="true" />
+              </button>
+            </div>
           )}
           {capitalPick && pickedTotal != null && !chartNothingPicked && (
-            <span className="text-sm font-semibold tabular-nums" title="Остаток на последнюю дату графика">
+            <span className="self-center text-sm font-semibold tabular-nums" title="Остаток на последнюю дату графика">
               Итого {formatMoney(pickedTotal, base)}
             </span>
           )}
-          <div className={clsx("ml-auto flex items-center", !netChange && !stackChange && "chart-compare-hint")}>
+          <div className={clsx("ml-auto flex items-center self-center", !netChange && !stackChange && "chart-compare-hint")}>
           {chartView !== "stacked" && netChart.length > 1 && (
             <RangeCompareCard
               change={netChange}
@@ -3583,7 +3573,7 @@ export function AccountsPage() {
             <RangeCompareCard
               change={stackChange}
               base={base}
-              hint={sideChart ? "Проведите по графику для сравнения дат" : "Проведите мышью по графику — сравним «Итого» на двух датах"}
+              hint="Проведите по графику для сравнения дат"
               onClear={stackRange.clear}
             />
           )}

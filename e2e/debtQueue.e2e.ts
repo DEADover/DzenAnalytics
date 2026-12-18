@@ -204,11 +204,15 @@ test("Авто: отказ сервера не блокирует соседей
   const editor = page.getByRole("dialog").filter({ has: page.getByPlaceholder("Выберите счёт") });
   await expect(editor.locator("textarea").first()).toHaveValue("некорректно");
   await editor.locator("textarea").first().fill("исправлено");
+  await editor.getByPlaceholder("Введите или выберите из списка").fill("Кофейня у причала");
   await editor.getByRole("button", { name: "Сохранить", exact: true }).click();
   await expect(fix).toHaveCount(0);
-  await expect.poll(() => zen.pushes.length, { timeout: 20_000 }).toBe(3);
-  expect(zen.pushes.flatMap((p) => p.transaction?.map((t) => t.id))).toEqual(["good", "next", "later", "suspect"]);
-  expect(zen.pushes[2].transaction?.[0].comment).toBe("исправлено");
+  // Исправленный черновик с новым получателем отправляется после создания контрагента.
+  await expect.poll(() => zen.pushes.length, { timeout: 20_000 }).toBe(4);
+  expect(zen.pushes[2].merchant).toMatchObject([{title: "Кофейня у причала"}]);
+  expect(zen.pushes[3].transaction?.[0].merchant).toBe(zen.pushes[2].merchant?.[0].id);
+  expect(zen.pushes.flatMap((p) => p.transaction ?? []).map(t => t.id)).toEqual(["good", "next", "later", "suspect"]);
+  expect(zen.pushes[3].transaction?.[0].comment).toBe("исправлено");
   await expect(review).toHaveCount(0);
 });
 
@@ -244,7 +248,9 @@ test("из журнала можно открыть отклонённую пр�
     await (await load("useEditsStore")).useEditsStore.getState().setEdit(id, { comment: "Проверка правки" });
   }, expense.id);
   await send(page);
-  await expect(page.locator("[data-toast]")).toContainText("Invalid object Transaction " + expense.id);
+  const toast = page.locator("[data-toast]");
+  await expect(toast).toContainText("Дзен-мани не подтвердил операцию");
+  await expect(toast).not.toContainText(expense.id);
   expect(zen.pushes.flatMap((p) => p.transaction?.map((t) => t.id))).toEqual(["good"]);
   await page.goto("/settings?tab=source&source=api");
   const debug = page.getByRole("region", { name: "Отладка" });

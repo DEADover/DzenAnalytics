@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import clsx from "clsx";
 import { ZEN_ICON_IDS } from "../lib/zenIconLucide";
+import { zenIconLabel } from "../lib/zenIconLabels";
 import { ZenIcon } from "./ZenIcon";
 import { SearchInput } from "./SearchInput";
 import { queryMatcher } from "../lib/keyboardLayout";
@@ -43,7 +44,7 @@ export function IconPicker({ value, color, onChange }: Props) {
     // Ids look like «5001_food» — strip the numeric prefix so a search for
     // "food"/"car" matches the human-readable slug part.
     const match = queryMatcher(q);
-    return ZEN_ICON_IDS.filter((id) => match(id.replace(/^\d+_/, "")));
+    return ZEN_ICON_IDS.filter((id) => match(zenIconLabel(id)) || match(id.replace(/^\d+_/, "")));
   }, [query]);
 
   return (
@@ -64,7 +65,7 @@ export function IconPicker({ value, color, onChange }: Props) {
               value ? "text-text" : "text-muted"
             )}
           >
-            {value ? value.replace(/^\d+_/, "").replace(/_/g, " ") : "Выбрать значок"}
+            {value ? zenIconLabel(value) : "Выбрать значок"}
           </span>
         </span>
         <ChevronDown
@@ -82,7 +83,7 @@ export function IconPicker({ value, color, onChange }: Props) {
             size="sm"
             value={query}
             onChange={setQuery}
-            placeholder="Имя значка по-английски: car, food"
+            placeholder="Поиск значка…"
             className="mb-2"
           />
           <div className="grid grid-cols-6 gap-1 max-h-56 overflow-y-auto">
@@ -92,8 +93,8 @@ export function IconPicker({ value, color, onChange }: Props) {
                 <button
                   key={id}
                   type="button"
-                  title={id.replace(/^\d+_/, "")}
-                  aria-label={id}
+                  title={zenIconLabel(id)}
+                  aria-label={zenIconLabel(id)}
                   aria-pressed={active}
                   onClick={() => {
                     onChange(id);

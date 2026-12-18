@@ -36,34 +36,8 @@ export function SelectionBar({
   children: ReactNode;
 }) {
   const sums = totals && (totals.inc > 0 || totals.exp > 0 || totals.xfer > 0) ? totals : null;
-  // Пока панель на экране, плашка «Отменить» встаёт над ней, а не на неё:
-  // обе живут внизу по центру (см. Toaster).
-  const ref = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const root = document.documentElement;
-    const apply = () => root.style.setProperty("--selection-stack", `${el.offsetHeight + 12}px`);
-    apply();
-    const ro = new ResizeObserver(apply);
-    ro.observe(el);
-    return () => {
-      ro.disconnect();
-      root.style.removeProperty("--selection-stack");
-    };
-  }, []);
   return (
-    <div
-      ref={ref}
-      role="region"
-      aria-label="Массовые действия"
-      className={clsx(
-        // `w-max`: сдвинутая на середину панель иначе сжималась до правой
-        // половины экрана (ширина от `left-1/2` до края) и переносила кнопки.
-        "fixed bottom-5 left-1/2 -translate-x-1/2 w-max rounded-xl border border-border bg-panel shadow-xl max-w-[calc(100vw-1.5rem)] overflow-hidden",
-        overDrawer ? "z-[55]" : "z-40"
-      )}
-    >
+    <SelectionSurface overDrawer={overDrawer}>
       <div className="flex items-center justify-center gap-x-4 gap-y-1 flex-wrap px-4 pt-2.5 pb-2 text-sm">
         <span>
           Выбрано: <strong className="tabular-nums">{formatNum(count)}</strong>
@@ -103,6 +77,42 @@ export function SelectionBar({
           <X className="w-4 h-4" />
         </button>
       </div>
+    </SelectionSurface>
+  );
+}
+
+/** Общая рамка панелей выделения. Уведомления располагаются над кнопками. */
+export function SelectionSurface({children, overDrawer = false}: {children: ReactNode; overDrawer?: boolean}) {
+  // Пока панель на экране, плашка «Отменить» встаёт над ней, а не на неё:
+  // обе живут внизу по центру (см. Toaster).
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const root = document.documentElement;
+    const previous = root.style.getPropertyValue("--selection-stack");
+    const apply = () => root.style.setProperty("--selection-stack", `${el.offsetHeight + 12}px`);
+    apply();
+    const ro = new ResizeObserver(apply);
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      root.style.setProperty("--selection-stack", previous);
+    };
+  }, []);
+  return (
+    <div
+      ref={ref}
+      role="region"
+      aria-label="Массовые действия"
+      className={clsx(
+        // `w-max`: сдвинутая на середину панель иначе сжималась до правой
+        // половины экрана (ширина от `left-1/2` до края) и переносила кнопки.
+        "fixed bottom-5 left-1/2 -translate-x-1/2 w-max rounded-xl border border-border bg-panel shadow-xl max-w-[calc(100vw-1.5rem)] overflow-hidden",
+        overDrawer ? "z-[55]" : "z-40"
+      )}
+    >
+      {children}
     </div>
   );
 }

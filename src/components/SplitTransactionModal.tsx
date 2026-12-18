@@ -1,3 +1,4 @@
+import { usePayeeOptions } from "../hooks/usePayeeOptions";
 import { useMemo, useState } from "react";
 import { FooterNote } from "./FooterNote";
 import { Calculator, CalendarDays, Check, Plus, Scissors, Trash2, X } from "lucide-react";
@@ -72,17 +73,8 @@ export function SplitTransactionModal({
   const categoryMeta = useCategoryMetaStore((s) => s.meta);
   const allTransactions = useDataStore((s) => s.transactions);
 
-  // Подсказки контрагентов — из тех, что уже встречались в операциях. Полный
-  // справочник Дзен-мани тянуть сюда незачем: разбивают обычно операцию с уже
-  // знакомым получателем.
-  const payeeOptions = useMemo(() => {
-    const seen = new Set<string>();
-    for (const t of allTransactions) {
-      const name = t.brand || t.payee;
-      if (name) seen.add(name);
-    }
-    return [...seen].sort((a, b) => a.localeCompare(b, "ru")).slice(0, 500);
-  }, [allTransactions]);
+  const payees = usePayeeOptions(allTransactions);
+  const [payeeSelected, setPayeeSelected] = useState(false);
 
   // Счета — только существующие: новая операция собирается по НАЗВАНИЮ счёта,
   // и выдуманное имя отправка не примет. Берём и справочник, и историю: свежий
@@ -125,6 +117,7 @@ export function SplitTransactionModal({
         key: "p1",
         category: tx.category,
         subcategory: tx.subcategory,
+        comment: tx.comment,
         amount: 0,
         pinned: false,
       },
@@ -215,7 +208,8 @@ export function SplitTransactionModal({
     if (isDebtAccountType(dir.byKey.get(account)?.type)) return setError(DEBT_ACCOUNT_ERROR);
     setSaving(true);
     setError(null);
-    const failed = await onSplit(parts, payee.trim(), account);
+    const changed = payeeSelected || payee.trim() !== (tx.brand || tx.payee || "").trim();
+    const failed = await onSplit(parts, changed ? payee.trim() : "", account);
     setSaving(false);
     if (failed) setError(failed);
     else onClose();
@@ -230,6 +224,7 @@ export function SplitTransactionModal({
             еда, и бытовая химия, и корм коту. Здесь такая операция
             расписывается по категориям — у каждой части своя категория,
             своя сумма и свой комментарий.
+            Комментарий из исходной операции переносится в первую часть. Его можно изменить или удалить.
           </p>
           <p>
             Части становятся{" "}
@@ -279,8 +274,9 @@ export function SplitTransactionModal({
                   выбивался из ряда. */}
               <Combobox
                 value={payee}
-                options={payeeOptions}
-                onChange={setPayee}
+                {...payees.props}
+                onChange={value => { setPayeeSelected(false); setPayee(value); }}
+                onSelectOption={() => setPayeeSelected(true)}
                 placeholder="Кому платили"
                 searchable
                 portal

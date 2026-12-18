@@ -1,15 +1,16 @@
+import { useEditsStore, type TransactionEdit } from "../store/useEditsStore";
+import { sameEntry } from "../lib/pushQueue";
 import { localToday } from "../lib/period";
 import { buildEditPatch, dateTimeToDate, isoToLocalTime } from "../lib/buildEditPatch";
 import { FormField } from "./FormField";
 import { useCategoryNodes } from "../hooks/useCategoryNodes";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Select } from "./Select";
-import { ChevronsRight, Pencil, Plus, Save, X, TrendingUp, TrendingDown, ArrowLeftRight, Undo2, Trash2, Copy, Scissors, Repeat, HandCoins, BadgeCheck, BadgePlus, BadgeX, Check, ListPlus, ArrowUpToLine, Wand2 } from "lucide-react";
+import { ChevronsRight, Pencil, Plus, Save, X, TrendingUp, TrendingDown, ArrowLeftRight, Undo2, Trash2, Copy, Scissors, Repeat, HandCoins, Check, ListPlus, ArrowUpToLine, Wand2 } from "lucide-react";
 import { extractHashtags } from "../lib/aggregations";
 import { useAccountDirectory } from "../hooks/useAccountDirectory";
 import { txAccountKey, txInKey, txOutKey } from "../lib/accountKey";
 import { useDataStore } from "../store/useDataStore";
-import { useEditsStore } from "../store/useEditsStore";
 import { useDraftsStore } from "../store/useDraftsStore";
 import { usePlanActionsStore } from "../store/usePlanActionsStore";
 import { buildNewPlan, buildOneOffPlan } from "../lib/planCreate";
@@ -18,18 +19,22 @@ import { PlanScheduleFields } from "./operations/PlanScheduleFields";
 import { Switch } from "./Switch";
 import { useCounterpartyEditsStore } from "../store/useCounterpartyEditsStore";
 import { useCategoryMetaStore } from "../store/useCategoryMetaStore";
-import { getBrandTitlesFromCache } from "../store/useZenmoneyStore";
+import { usePayeeOptions } from "../hooks/usePayeeOptions";
+import { CounterpartyStatus } from "./CounterpartyStatus";
+import { operationError, savedOperationsText } from "../lib/noticeText";
 import { toast } from "../store/useToastStore";
-import { deleteWithUndo, editUndo } from "../lib/undoable";
-import { loadZenCache, type ZenCache } from "../lib/zenmoneyCache";
+import { bulkEditWithUndo, deleteWithUndo, operationDetail } from "../lib/undoable";
+import { bulkCounterparty } from "../lib/bulkCounterparty";
+import { zenExclusive } from "../lib/zenLock";
+import { loadZenCache } from "../lib/zenmoneyCache";
 import { getZenCache } from "../lib/zenCacheMemo";
 import {
   buildDraftTransaction,
-  merchantKey,
   newDraftId,
   type DraftFields,
 } from "../lib/zenmoneyPush";
-import { createCounterpartyMinter } from "../lib/counterparties";
+import { plannedCounterparties } from "../lib/unusedCounterparties";
+import { prepareNewDraft } from "../lib/counterparties";
 import { Combobox, type ComboboxGroup } from "./Combobox";
 import { CategoryCascadePicker } from "./CategoryCascadePicker";
 import { Tooltip } from "./Tooltip";
@@ -43,7 +48,6 @@ import { useTagModeStore } from "../store/useTagModeStore";
 import { getHistoricalRubRate, type HistoricalRate } from "../lib/historicalRates";
 import { formatDate, formatMoney } from "../lib/format";
 import { ExprAmountInput } from "./ExprAmountInput";
-import { rankPayees } from "../lib/payeeSuggest";
 import { NO_CATEGORY, isServiceCategory } from "../lib/zenmoneyMap";
 import { tabProfileId } from "../lib/profiles";
 import { parseAmountInput } from "../lib/splitTransaction";
@@ -71,6 +75,8 @@ interface Props {
    * рождается новая, и образец после сохранения остаётся нетронутым.
    */
   template?: Transaction | null;
+  /** Копия правки, исходную операцию которой уже удалили в облаке. */
+  recovery?: { id: string; patch: TransactionEdit };
   /** Open a freshly created operation as a «Долг» (create mode only). */
   initialDebt?: boolean;
   /**
@@ -89,7 +95,7 @@ interface Props {
    */
   onCopy?: () => void;
   /** Открыть разделение этой операции. Нет — делить нечем или уже разделена. */
-  onSplit?: () => void;
+  onSplit?: (comment: string) => void;
   /** «Сделать регулярной» — завести план по образцу этой операции. */
   onMakeRecurring?: () => void;
   /** Перейти к более старой (−1) или более свежей (+1) операции. Возвращает, был ли переход. */
@@ -142,6 +148,7 @@ function saveLastAccount(title: string) {
 export function EditTransactionModal({
   tx: txProp,
   template,
+  recovery,
   initialKind,
   initialDebt,
   planMarker,
@@ -168,8 +175,8 @@ export function EditTransactionModal({
           {
             ...template,
             id: "",
-            date: localToday(),
-            createdAt: `${localToday()}T00:00:00Z`,
+            date: recovery ? template.date : localToday(),
+            createdAt: recovery ? template.createdAt : `${localToday()}T00:00:00Z`,
           }
         : {
         id: "",
@@ -195,11 +202,10 @@ export function EditTransactionModal({
         opCurrency: null,
         createdAt: `${localToday()}T00:00:00Z`,
       }),
-    [txProp, template, rates.base, initialKind]
+    [txProp, template, recovery, rates.base, initialKind]
   );
   const allTransactions = useDataStore((s) => s.transactions);
   const refresh = useDataStore((s) => s.refresh);
-  const setEdit = useEditsStore((s) => s.setEdit);
   const addDraft = useDraftsStore((s) => s.add);
   const updateDraft = useDraftsStore((s) => s.update);
   // A not-yet-pushed draft: deleting discards it permanently (no cloud row, no
@@ -272,29 +278,6 @@ export function EditTransactionModal({
   // Дерево категорий для поля — общий хук (то же в окне разделения).
   const categoryNodes = useCategoryNodes(kind);
 
-  // "Получатель" suggestions, served as two distinct groups so the
-  // user can tell at a glance which bucket a suggestion comes from:
-  //   1) "Получатели Дзен-мани" — everything that's been through
-  //      Zenmoney's merchant dictionary. Includes both global-catalog
-  //      brands (Ёлочка, Колосок) AND user-created entries
-  //      ("Сосед Сёма"). The API gives no flag to distinguish the two,
-  //      so we don't try. The label says "получатели", not "бренды",
-  //      to avoid implying the list is the global brand catalog only.
-  //   2) "Из выписок банка" — raw payee strings that *don't* have a
-  //      merchant assigned. The bank's printout as-is, never touched
-  //      by Zenmoney's normalization.
-  const [cachedBrands, setCachedBrands] = useState<string[] | null>(null);
-  const newCounterparties = useCounterpartyEditsStore((s) => s.created);
-  const addCounterparties = useCounterpartyEditsStore((s) => s.addManyNew);
-  useEffect(() => {
-    let cancelled = false;
-    getBrandTitlesFromCache().then((list) => {
-      if (!cancelled) setCachedBrands(list);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
   // Account → native currency, from the live Zenmoney cache. Lets us detect
   // a cross-currency transfer (legs in different currencies) and ask for the
   // second amount. Null in CSV mode → we never show the second field there.
@@ -378,7 +361,7 @@ export function EditTransactionModal({
   const futurePlan = isCreate && !planMarker && date > localToday();
   // «Повторять»: новая операция (и копия) сразу заводится регулярным планом —
   // первая дата из поля «Дата», дальше по расписанию. Как в Дзен-мани.
-  const canRepeat = isCreate && !planMarker;
+  const canRepeat = isCreate && !planMarker && !recovery;
   const [repeatOn, setRepeatOn] = useState(false);
   const [repeatRule, setRepeatRule] = useState<Omit<PlanSchedule, "startDate">>(() => ({
     unit: "month",
@@ -402,49 +385,12 @@ export function EditTransactionModal({
   // Operation time-of-day. New draft → seed with the current local time;
   // edit → the original `created` time. Persisted via the `createdAt` patch.
   const [time, setTime] = useState(() =>
-    isCreate ? isoToLocalTime(new Date().toISOString()) : isoToLocalTime(tx.createdAt)
+    isCreate && !recovery ? isoToLocalTime(new Date().toISOString()) : isoToLocalTime(tx.createdAt)
   );
   const [category, setCategory] = useState(tx.category);
   const [subcategory, setSubcategory] = useState(tx.subcategory ?? "");
-  const payeeGroups = useMemo(() => {
-    const brandSet = new Set<string>();
-    if (cachedBrands) for (const b of cachedBrands) brandSet.add(b);
-    for (const t of allTransactions) {
-      const b = t.brand?.trim();
-      if (b) brandSet.add(b);
-    }
-    const payeeSet = new Set<string>();
-    for (const t of allTransactions) {
-      const p = t.payee?.trim();
-      if (p && !brandSet.has(p)) payeeSet.add(p);
-    }
-    const cmp = (a: string, b: string) => a.localeCompare(b, "ru");
-    const groups = [];
-    // Сначала — вероятные: частые и свежие, с учётом выбранной категории.
-    // Как у счетов: отдельной группой, только когда список длинный, и без
-    // повторов ниже.
-    const top =
-      brandSet.size + payeeSet.size > 10
-        ? rankPayees(allTransactions, { category: category.trim(), today: localToday() })
-        : [];
-    const topSet = new Set(top);
-    if (top.length > 0) groups.push({ label: "Часто используемые", items: top });
-    const brands = Array.from(brandSet).filter((b) => !topSet.has(b));
-    const payees = Array.from(payeeSet).filter((p) => !topSet.has(p));
-    if (brands.length > 0) {
-      groups.push({ label: "Получатели Дзен-мани", items: brands.sort(cmp) });
-    }
-    if (payees.length > 0) {
-      groups.push({ label: "Из выписок банка", items: payees.sort(cmp) });
-    }
-    return groups;
-  }, [cachedBrands, allTransactions, category]);
-  // Flat fallback — used by Combobox only when `groups` is empty
-  // (rare: no cache and no transactions yet).
-  const payeeOptions = useMemo(
-    () => payeeGroups.flatMap((g) => g.items),
-    [payeeGroups]
-  );
+  const payees = usePayeeOptions(allTransactions, category);
+
 
   // Вторые категории (#69). Держим всегда, а не только в режиме тегов-категорий:
   // у копии операции они должны переехать вместе с остальным, даже если поля
@@ -470,13 +416,12 @@ export function EditTransactionModal({
     );
   };
   const tagMode = useTagModeStore((s) => s.mode);
-  // Single "Получатель" field — saves into `brand`, which is the
-  // displayed counterparty name. Falls back to `tx.payee` for
-  // transactions that don't have a brand attached yet (CSV imports,
-  // unbranded operations). The raw bank-statement text (`tx.payee`)
-  // is left untouched in the data — it stays as the source of truth
-  // for what the bank actually printed.
-  const [payee, setPayee] = useState(tx.brand?.trim() || tx.payee || "");
+  // В одном поле показываем название из справочника или, если связи нет,
+  // текст из payee. Исходная строка банка хранится отдельно в payeeRaw.
+  const initialPayee = tx.brand?.trim() || tx.payee || "";
+  const [payee, setPayee] = useState(initialPayee);
+  const [payeeSelected, setPayeeSelected] = useState(false);
+  const payeeTouched = payeeSelected || payee.trim() !== initialPayee.trim();
   const [comment, setComment] = useState(tx.comment);
   const navigate = useSmoothNavigate();
   /** Сумма для условия правила — в валюте отчётов, как её сравнивает движок.
@@ -513,21 +458,6 @@ export function EditTransactionModal({
   // Keying the field by the visible tab remounts it on switch, so each tab shows
   // the default height and a resize on one tab doesn't carry to the others.
   const commentKey = isDebt ? "debt" : kind;
-  // При создании операции и редактировании черновика ищем запись без
-  // учёта регистра. При правке отправленной операции сохраняем написание.
-  const mintsCounterparty = isCreate || isDraftEdit;
-
-  const payeeStatus = useMemo<"existing" | "new" | null>(() => {
-    const title = payee.trim();
-    if (!title || cachedBrands === null) return null;
-    // Заведённое локально и ещё не уехавшее для человека уже существует.
-    const known = [...cachedBrands, ...newCounterparties.map((c) => c.title)];
-    const key = merchantKey(title);
-    const hasMatch = mintsCounterparty
-      ? known.some((name) => merchantKey(name) === key)
-      : known.some((name) => name.trim() === title);
-    return hasMatch ? "existing" : "new";
-  }, [payee, cachedBrands, newCounterparties, mintsCounterparty]);
 
   // Перевод или долг стал расходом, доходом или возвратом: у исходной
   // операции не было ни настоящей категории, ни места платежа — эти поля
@@ -754,28 +684,19 @@ export function EditTransactionModal({
   }
 
   /**
-   * Завести контрагента, если такого ещё нет.
-   *
-   * Возвращает справочник для сборщика — вместе со свежей записью. Пишем ДО
-   * операции: лишняя запись без операций безобидна, операция со ссылкой в
-   * никуда — нет. Уезжают они одним запросом, порядок секций там не важен.
-   */
-  async function ensureCounterparty(cache: ZenCache) {
-    const created = useCounterpartyEditsStore.getState().created;
-    const minter = createCounterpartyMinter(cache.merchants, created);
-    const hit = minter.resolve(payee);
-    if (!hit?.isNew) return created;
-    await addCounterparties([{ id: hit.id, title: hit.title }]);
-    return [...created, { id: hit.id, title: hit.title }];
-  }
-
-  /**
    * `keepOpen` — «Создать и продолжить»: операция уходит в черновики, а окно
    * остаётся для следующей. Дата, тип, счёт и категория сохраняются —
    * операции обычно вносят пачкой из одного чека или одного дня; сумма,
    * получатель и комментарий очищаются, и курсор снова в сумме.
    */
   async function saveDraft(keepOpen = false) {
+    const queue = useEditsStore.getState();
+    const snapshot = recovery && queue.snapshot([recovery.id]);
+    if (recovery && (!snapshot?.bases[recovery.id]?.conflict?.deleted ||
+        !sameEntry(snapshot.edits[recovery.id], recovery.patch))) {
+      setError("Список правок изменился. Откройте очередь заново.");
+      return;
+    }
     if (repeat && date < localToday()) {
       setError("Регулярный план не начинается в прошлом — поставьте дату не раньше сегодняшней");
       return;
@@ -789,50 +710,53 @@ export function EditTransactionModal({
       setError("Операции создаются только при подключённом Дзен-мани. Подключите его в настройках или синхронизируйтесь.");
       return;
     }
-    const built = buildDraftTransaction(
+    const directory = useCounterpartyEditsStore.getState();
+    const { built, added } = prepareNewDraft(
       { ...currentDraftFields(newDraftId()), reminderMarker: planMarker?.id ?? null },
-      cache,
-      Math.floor(Date.now() / 1000),
-      // Контрагент, заведённый локально и ещё не уехавший в облако, для
-      // человека уже существует — операция обязана связаться с ним, а не
-      // уехать свободной строкой.
-      await ensureCounterparty(cache)
+      cache, directory, Math.floor(Date.now() / 1000)
     );
     if (!built.zen) {
       setError(built.skip ?? "Операция не создалась. Проверьте поля и попробуйте ещё раз");
       return;
     }
-    if (repeat) {
-      // «Повторять» — регулярный план: правило и даты на год вперёд.
-      const main = built.zen.outcome > 0 ? built.zen.outcome : built.zen.income;
-      const plan = buildNewPlan(
-        { tx: built.zen, amount: main, schedule: repeatSchedule, comment: built.zen.comment ?? null },
-        { uuid: () => crypto.randomUUID(), today: localToday(), stamp: Math.floor(Date.now() / 1000) }
-      );
-      await usePlanActionsStore.getState().put({
-        kind: "create",
-        markerId: plan.reminder.id,
-        date: repeatPreview[0] ?? built.zen.date,
-        title: payee.trim() || comment.trim() || category.trim() || "План",
-        reminder: plan.reminder,
-        markers: plan.markers,
-      });
-    } else if (futurePlan) {
-      // Будущая дата — разовый план, а не операция: так же, как в Дзен-мани.
-      const plan = buildOneOffPlan(built.zen, {
-        uuid: () => crypto.randomUUID(),
-        stamp: Math.floor(Date.now() / 1000),
-      });
-      await usePlanActionsStore.getState().put({
-        kind: "create",
-        markerId: plan.reminder.id,
-        date: built.zen.date,
-        title: payee.trim() || comment.trim() || category.trim() || "План",
-        reminder: plan.reminder,
-        markers: plan.markers,
-      });
-    } else {
-      await addDraft(built.zen);
+    if (added) await directory.addNew(added);
+    try {
+      if (repeat) {
+        // «Повторять» — регулярный план: правило и даты на год вперёд.
+        const main = built.zen.outcome > 0 ? built.zen.outcome : built.zen.income;
+        const plan = buildNewPlan(
+          { tx: built.zen, amount: main, schedule: repeatSchedule, comment: built.zen.comment ?? null },
+          { uuid: () => crypto.randomUUID(), today: localToday(), stamp: Math.floor(Date.now() / 1000) }
+        );
+        await usePlanActionsStore.getState().put({
+          kind: "create",
+          markerId: plan.reminder.id,
+          date: repeatPreview[0] ?? built.zen.date,
+          title: payee.trim() || comment.trim() || category.trim() || "План",
+          reminder: plan.reminder,
+          markers: plan.markers,
+        });
+      } else if (futurePlan) {
+        // Будущая дата — разовый план, а не операция: так же, как в Дзен-мани.
+        const plan = buildOneOffPlan(built.zen, {
+          uuid: () => crypto.randomUUID(),
+          stamp: Math.floor(Date.now() / 1000),
+        });
+        await usePlanActionsStore.getState().put({
+          kind: "create",
+          markerId: plan.reminder.id,
+          date: built.zen.date,
+          title: payee.trim() || comment.trim() || category.trim() || "План",
+          reminder: plan.reminder,
+          markers: plan.markers,
+        });
+      } else {
+        await addDraft(built.zen);
+        if (recovery) await queue.clearMany([recovery.id], { [recovery.id]: recovery.patch });
+      }
+    } catch (error) {
+      if (added && !useDraftsStore.getState().drafts[built.zen.id]) await directory.removeManyNew([added.id]);
+      throw error;
     }
     if (planMarker) {
       await usePlanActionsStore.getState().put({
@@ -855,20 +779,34 @@ export function EditTransactionModal({
       setInAmount("");
       setManualIn(false);
       setPayee("");
+      setPayeeSelected(false);
       setComment("");
       amountRef.current?.focus();
       return;
     }
     onClose();
-    if (asPlan) toast("Запланировано");
-    else if (planMarker) toast("Сохранено как факт");
+    if (asPlan) toast("План сохранён на этом устройстве");
+    else if (planMarker) toast("Операция по плану создана на этом устройстве");
     else {
       const id = built.zen.id;
       toast("Операция создана", {
-        undo: async () => {
-          await useDraftsStore.getState().remove(id);
+        detail: operationDetail(), undoMessage: "Создание операции отменено",
+        undo: () => zenExclusive(async () => {
+          const drafts = useDraftsStore.getState();
+          if (!sameEntry(drafts.drafts[id], built.zen)) return;
+          await drafts.remove(id);
+          if (snapshot) await queue.restore(snapshot);
+          if (added) {
+            // До отмены запись могли выбрать в другом черновике или плане.
+            const current = useCounterpartyEditsStore.getState();
+            const used = Object.values(useDraftsStore.getState().drafts).some(t => t.merchant === added.id) ||
+              Object.values(useEditsStore.getState().edits).some(e => e.brand === added.title || e.payee === added.title) ||
+              Object.values(current.merges).includes(added.id) ||
+              plannedCounterparties(cache, usePlanActionsStore.getState().actions).has(added.id);
+            if (!used && current.created.some(m => sameEntry(m, added))) await current.removeManyNew([added.id]);
+          }
           await refresh();
-        },
+        }),
       });
     }
   }
@@ -882,28 +820,51 @@ export function EditTransactionModal({
       setError("Операции создаются только при подключённом Дзен-мани. Подключите его в настройках или синхронизируйтесь.");
       return;
     }
+    const before = useDraftsStore.getState().drafts[tx.id];
+    if (!before) {
+      setError("Черновик уже отправлен. Откройте операцию заново.");
+      return;
+    }
+    const fields = currentDraftFields(tx.id);
     const built = buildDraftTransaction(
-      currentDraftFields(tx.id),
-      cache,
-      Math.floor(Date.now() / 1000),
-      await ensureCounterparty(cache)
+      { ...fields, originalPayee: before.originalPayee }, cache, Math.floor(Date.now() / 1000)
     );
     if (!built.zen) {
       setError(built.skip ?? "Операция не сохранилась. Проверьте поля и попробуйте ещё раз");
       return;
     }
-    const before = useDraftsStore.getState().drafts[tx.id];
-    await updateDraft(built.zen);
+    const directory = useCounterpartyEditsStore.getState();
+    const name = payeeTouched && fields.payee;
+    const match = name ? bulkCounterparty(name, cache, directory) : null;
+    if (name && !match) {
+      setError("Сначала завершите изменения этого контрагента в справочнике.");
+      return;
+    }
+    if (match) {
+      built.zen.merchant = match.id;
+      built.zen.payee = isDebt ? match.title : before.payee;
+    } else if (!payeeTouched && (isDebt || kind !== "transfer")) {
+      built.zen.merchant = before.merchant;
+      if (!isDebt) built.zen.payee = before.payee;
+    }
+    const added = match?.added;
+    if (added) await directory.addNew(added);
+    try {
+      await updateDraft(built.zen);
+    } catch (error) {
+      if (added) await directory.removeManyNew([added.id]);
+      throw error;
+    }
+    toast(savedOperationsText(), {
+      detail: operationDetail(), undoMessage: "Изменение отменено",
+      undo: () => zenExclusive(async () => {
+        await updateDraft(before);
+        if (added) await directory.removeManyNew([added.id]);
+        await refresh();
+      }),
+    });
     await refresh();
     onClose();
-    toast("Операция сохранена", {
-      undo: before
-        ? async () => {
-            await useDraftsStore.getState().update(before);
-            await refresh();
-          }
-        : undefined,
-    });
   }
 
   // Semantic validation BEFORE we persist — so the user gets an inline error
@@ -962,17 +923,17 @@ export function EditTransactionModal({
     setError(null);
     try {
       if (isCreate) {
-        await saveDraft(keepOpen);
+        await zenExclusive(() => saveDraft(recovery ? false : keepOpen));
         return;
       }
       if (isDraftEdit) {
-        await saveDraftEdit();
+        await zenExclusive(saveDraftEdit);
         return;
       }
       const patch = buildEditPatch(
         tx,
         {
-          date, time, category, subcategory, extras, payee, comment, amount, currency, kind,
+          date, time, category, subcategory, extras, payee, payeeTouched, comment, amount, currency, kind,
           isDebt, debtAccountTitle, realAcc, debtOutgoing, outAcc, inAcc, account,
           isCrossCurrencyTransfer, inAmountValue, inAccCurrency,
         },
@@ -986,20 +947,9 @@ export function EditTransactionModal({
         return;
       }
 
-      // Снимок — до записи: «Отменить» вернёт правку такой, какой она была.
-      const undo = editUndo([tx.id]);
-      await setEdit(tx.id, patch);
-      await refresh();
-      leave();
-      toast("Операция сохранена", { undo });
+      if (await bulkEditWithUndo([tx.id], patch)) leave();
     } catch (e) {
-      // Сборщик черновика умеет и бросить — например, на неполном кэше. Без
-      // этого разбора нажатие «Создать» просто ничего не делало: ошибка уходила
-      // в консоль, а человек оставался перед той же формой и не понимал,
-      // сохранилось у него что-нибудь или нет.
-      setError(
-        `Операция не сохранилась. Попробуйте ещё раз (${e instanceof Error ? e.message : String(e)})`
-      );
+      setError(operationError(e, "Не удалось сохранить операцию. Проверьте список операций перед повторной попыткой."));
     } finally {
       setSaving(false);
     }
@@ -1390,7 +1340,7 @@ export function EditTransactionModal({
             strings. Hidden for transfers (counterparty there is the
             income account, surfaced above in its own field). */}
         {(kind !== "transfer" || isDebt) && (
-          <div className={tx.payeeRaw ? "grid grid-cols-2 gap-3 items-start" : ""}>
+          <div className={tx.payeeRaw ? "grid min-[540px]:grid-cols-2 gap-3 items-start" : ""}>
             <FormField
               label={
                 isDebt
@@ -1400,44 +1350,15 @@ export function EditTransactionModal({
                     : "Место платежа"
               }
               attention={needPayee ? { text: "Можно указать", title: "У перевода места платежа не было" } : undefined}
-              after={
-                // Значок показывает, как сохранится введённое название.
-                payeeStatus === null ? undefined : (
-                  <span
-                    className="inline-flex"
-                    title={
-                      payeeStatus === "existing"
-                        ? "Есть в справочнике контрагентов — сохранится связью с записью"
-                        : mintsCounterparty
-                          ? "Нет в справочнике — заведём запись вместе с операцией"
-                          : "Написание сохранится свободным текстом для этой операции"
-                    }
-                  >
-                    {payeeStatus === "existing" ? (
-                      <BadgeCheck
-                        className="w-3.5 h-3.5 text-income"
-                        aria-label="Есть в справочнике контрагентов"
-                      />
-                    ) : mintsCounterparty ? (
-                      <BadgePlus
-                        className="w-3.5 h-3.5 text-accent"
-                        aria-label="Новый контрагент — заведём в справочнике"
-                      />
-                    ) : (
-                      <BadgeX
-                        className="w-3.5 h-3.5 text-muted"
-                        aria-label="Сохранится свободным текстом"
-                      />
-                    )}
-                  </span>
-                )
-              }
+              after={<CounterpartyStatus value={payee} directory={payees.directory}
+                linkedTitle={!isCreate && !payeeTouched && tx.brand ? tx.brand : undefined}
+                unlinked={!isCreate && !payeeTouched && !tx.brand} />}
             >
               <Combobox
                 value={payee}
-                options={payeeOptions}
-                groups={payeeGroups}
-                onChange={setPayee}
+                {...payees.props}
+                onChange={value => { setPayeeSelected(false); setPayee(value); }}
+                onSelectOption={() => setPayeeSelected(true)}
                 placeholder="Введите или выберите из списка"
                 maxHeight={DROPDOWN_MAX}
               />
@@ -1547,7 +1468,7 @@ export function EditTransactionModal({
       {/* На узком экране подвал переносится: «Отмена» и «Сохранить» уходят
           на вторую строку вправо, а не срезаются краем окна. */}
       <ModalFooter justify="between" className="flex-wrap gap-y-2">
-        {isCreate && planMarker ? (
+        {isCreate && (planMarker || recovery) ? (
           <span />
         ) : isCreate ? (
           // Вторая кнопка создания — слева, подальше от основной: «Создать»
@@ -1603,7 +1524,7 @@ export function EditTransactionModal({
             {onSplit && (
               <Tooltip content="Разделить — расписать операцию по нескольким статьям">
                 <button
-                  onClick={onSplit}
+                  onClick={() => onSplit(comment)}
                   disabled={saving}
                   aria-label="Разделить операцию"
                   className="btn-ghost text-sm px-3"

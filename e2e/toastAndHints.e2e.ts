@@ -39,7 +39,7 @@ test("пришли изменения — итог без общего числ�
   zen.cloudEdits.push({ id, patch: { comment: "Изменено в облаке" } });
   await syncBtn(page).click();
   const t = toastEl(page);
-  await expect(t).toContainText("+1 новая/изменённая.");
+  await expect(t).toContainText("Получена 1 операция.");
   await expect(t).not.toContainText("Всего");
 });
 

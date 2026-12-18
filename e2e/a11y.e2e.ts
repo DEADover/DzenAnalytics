@@ -46,6 +46,12 @@ test("подсказка `title` видна при фокусе с клавиа�
   await expect(page.locator('[role="tooltip"]').filter({ hasText: "Синхронизация с Дзен-мани" })).toHaveCSS("opacity", "1");
   // Имя у кнопки остаётся и пока `title` снят.
   await expect(page.locator('button[data-native-title^="Синхронизация с Дзен-мани"]')).toHaveAttribute("aria-label", /Синхронизация/);
+  const tip = page.getByRole("tooltip").filter({ hasText: "Синхронизация с Дзен-мани" });
+  await expect(tip).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(tip).toHaveCount(0);
+  await page.keyboard.press("Shift+Tab");
+  await expect(tip).toBeVisible();
 });
 
 test("у каждого поля ввода есть имя — в разделах и в окне операции", async ({ page }) => {

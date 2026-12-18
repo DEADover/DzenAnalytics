@@ -1,8 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { forgetBases, recordBases, staleFields } from "./editBases";
+import { forgetBases, recordBases, compareEdit, pendingConflictIds } from "./editBases";
 import { tx } from "../test/fixtures";
 
 const T0 = 1_000_000;
+
+describe("pendingConflictIds — очередь после синхронизации", () => {
+  const held = { conflict: { fields: [], cloud: {} } };
+  it("считает правки и удаления без повторов и устаревших оснований", () => {
+    const edits = { a: { comment: "Здесь" }, b: { comment: "Тут" }, c: { comment: "Готово" } };
+    const bases = { a: held, b: held, stale: held };
+    expect(pendingConflictIds(edits, bases, { b: {}, d: {} }).sort()).toEqual(["a", "b", "d"]);
+  });
+  it("после отката не предупреждает повторно", () => {
+    expect(pendingConflictIds({}, { a: held }, {})).toEqual([]);
+  });
+});
 
 describe("recordBases — от какой версии сделана правка", () => {
   it("запоминает облачное значение и время по каждому полю", () => {
@@ -31,42 +43,60 @@ describe("recordBases — от какой версии сделана правк
   });
 });
 
-describe("staleFields — что облако поменяло позже правки", () => {
+describe("compareEdit — конфликт версий", () => {
   const server0 = tx({ id: "a", comment: "Было", payee: "Магнит", category: "Еда", subcategory: "Хлеб", categoryFull: "Еда / Хлеб" });
 
-  it("поле изменено в облаке позже — снимается", () => {
+  it("поле изменено в облаке — нужен выбор", () => {
     const edit = { comment: "Здесь" };
     const bases = recordBases({}, "a", edit, server0, T0).a;
-    expect(staleFields(edit, bases, { ...server0, comment: "С телефона" }, T0 + 1)).toEqual(["comment"]);
+    expect(compareEdit(edit, bases, { ...server0, comment: "С телефона" }).conflict?.fields).toEqual(["comment"]);
   });
 
-  it("изменено раньше правки — правка новее, остаётся", () => {
+  it("одинаковые значения не конфликтуют", () => {
     const edit = { comment: "Здесь" };
     const bases = recordBases({}, "a", edit, server0, T0).a;
-    expect(staleFields(edit, bases, { ...server0, comment: "С телефона" }, T0 - 1)).toEqual([]);
+    expect(compareEdit(edit, bases, { ...server0, comment: "Здесь" }).conflict).toBeUndefined();
   });
 
   it("поменяли другое поле — правка остаётся", () => {
     const edit = { comment: "Здесь" };
     const bases = recordBases({}, "a", edit, server0, T0).a;
-    expect(staleFields(edit, bases, { ...server0, payee: "Пятёрочка" }, T0 + 1)).toEqual([]);
+    expect(compareEdit(edit, bases, { ...server0, payee: "Пятёрочка" }).conflict).toBeUndefined();
   });
 
-  it("категория снимается вместе с подкатегорией и полным путём", () => {
+  it("категория проверяется вместе с подкатегорией и полным путём", () => {
     const edit = { category: "Дом", subcategory: null, categoryFull: "Дом" };
     const bases = recordBases({}, "a", edit, server0, T0).a;
     const phone = { ...server0, category: "Кафе", subcategory: null, categoryFull: "Кафе" };
-    expect(staleFields(edit, bases, phone, T0 + 1).sort()).toEqual(["category", "categoryFull", "subcategory"]);
+    expect(compareEdit(edit, bases, phone).conflict?.fields.sort()).toEqual(["category", "categoryFull", "subcategory"]);
   });
 
   it("пусто и null — одно и то же: пустой комментарий не считается изменением", () => {
     const s = tx({ id: "a", comment: "" });
     const edit = { comment: "Здесь" };
     const bases = recordBases({}, "a", edit, s, T0).a;
-    expect(staleFields(edit, bases, { ...s, comment: null as unknown as string }, T0 + 1)).toEqual([]);
+    expect(compareEdit(edit, bases, { ...s, comment: null as unknown as string }).conflict).toBeUndefined();
   });
 
-  it("правка без версии (сделана до меток) — как раньше, остаётся", () => {
-    expect(staleFields({ comment: "Здесь" }, undefined, { ...server0, comment: "С телефона" }, T0 + 1)).toEqual([]);
+  it("без базы нет доказательства конфликта", () => {
+    expect(compareEdit({ comment: "Здесь" }, {}, { ...server0, comment: "С телефона" }).conflict).toBeUndefined();
+  });
+});
+
+describe("связанные поля", () => {
+  it("другая валюта требует проверки суммы", () => {
+    const original = tx({ amount: 5, currency: "RUB" });
+    const edit = { amount: 6 };
+    const base = recordBases({}, "a", edit, original, T0).a;
+    expect(compareEdit(edit, base, { ...original, currency: "USD" }).conflict?.fields).toContain("amount");
+  });
+
+  it("новая сумма не блокирует правку комментария", () => {
+    const original = tx({ amount: 5, comment: "Исходный" });
+    const edit = { comment: "Здесь" };
+    const base = recordBases({}, "a", edit, original, T0).a;
+    const result = compareEdit(edit, base, { ...original, amount: 9 });
+    expect(result.conflict).toBeUndefined();
+    expect(result.confirmed.size).toBe(0);
   });
 });

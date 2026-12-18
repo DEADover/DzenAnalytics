@@ -27,15 +27,13 @@ import { buildDraftTransaction, newDraftId } from "../lib/zenmoneyPush";
 import type { ZenTransaction } from "../lib/zenmoney";
 import { loadZenCache } from "../lib/zenmoneyCache";
 import { round2, type SplitDraftPart } from "../lib/splitTransaction";
-import { useDraftsStore } from "../store/useDraftsStore";
+import { addDerivedDrafts } from "../lib/derivedDrafts";
 import { useSplitGroupsStore, type SplitGroup } from "../store/useSplitGroupsStore";
-import { useCounterpartyEditsStore } from "../store/useCounterpartyEditsStore";
+import { zenExclusive } from "../lib/zenLock";
 import { useDataStore } from "../store/useDataStore";
 import { accountRef, getAccountDirectory } from "./useAccountDirectory";
 
 export function useSplitTransaction() {
-  const addMany = useDraftsStore((s) => s.addMany);
-  const newMerchants = useCounterpartyEditsStore((s) => s.created);
   const addGroup = useSplitGroupsStore((s) => s.add);
   const deleteTransaction = useDataStore((s) => s.deleteTransaction);
   // Пересборка ленты: новые части иначе не появятся на экране до следующей
@@ -52,7 +50,7 @@ export function useSplitTransaction() {
       /** Ключ счёта, общего для всех частей (`lib/accountKey`). Пусто —
        *  оставляем как был. */
       account?: string
-    ): Promise<string | null> => {
+    ): Promise<string | null> => zenExclusive(async () => {
       const cache = await loadZenCache();
       // Черновику нужны настоящие id счёта, статьи и контрагента — в режиме
       // CSV их взять негде, и разделить операцию нечем.
@@ -84,8 +82,7 @@ export function useSplitTransaction() {
             createdSeconds: Number.isFinite(created) ? created : undefined,
             category: part.category,
             subcategory: part.subcategory,
-            payee: payee || tx.brand || tx.payee || undefined,
-            comment: part.comment?.trim() || tx.comment || undefined,
+            comment: part.comment?.trim() || undefined,
             // Теги-категории исходной операции — каждой части (#69): чек из
             // отпуска, разложенный на еду и сувениры, остаётся отпуском целиком.
             extraCategories: tx.extraCategories,
@@ -93,8 +90,7 @@ export function useSplitTransaction() {
             originalPayee,
           },
           cache,
-          stamp,
-          newMerchants
+          stamp
         );
         // Проверяем именно `zen`, а не `skip`: пустая строка в `skip` тоже
         // строка, и по ней тип не сужается.
@@ -105,7 +101,8 @@ export function useSplitTransaction() {
       // Сначала части, потом удаление исходной: автоотправка ждёт две секунды
       // тишины и увозит то и другое ОДНИМ запросом — в облаке не бывает
       // момента, когда есть и исходная, и части.
-      await addMany(built);
+      const error = await addDerivedDrafts(built, cache, payee || tx.brand || tx.payee || "", payee ? undefined : tx);
+      if (error) return error;
       await deleteTransaction(tx.id);
 
       const group: SplitGroup = {
@@ -127,8 +124,8 @@ export function useSplitTransaction() {
       await addGroup(group);
       await refresh();
       return null;
-    },
-    [addMany, addGroup, deleteTransaction, newMerchants, refresh]
+    }),
+    [addGroup, deleteTransaction, refresh]
   );
 
   return { applySplit };

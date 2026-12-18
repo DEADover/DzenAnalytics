@@ -57,7 +57,7 @@ export async function readXlsxSheet(
   sheetName: string
 ): Promise<XlsxSheet> {
   if (!looksLikeZip(buf)) {
-    throw new Error("Это не файл .xlsx. Пересохраните таблицу в формате Excel (.xlsx).");
+    throw new Error("Сохраните таблицу в формате Excel (.xlsx) и загрузите её снова.");
   }
   let files: Record<string, string>;
   try {
@@ -67,15 +67,15 @@ export async function readXlsxSheet(
     });
     files = Object.fromEntries(Object.entries(raw).map(([name, bytes]) => [name, strFromU8(bytes)]));
   } catch {
-    throw new Error("Файл повреждён и не открывается. Сохраните таблицу заново в формате .xlsx и загрузите её.");
+    throw new Error("Не удалось открыть файл. Сохраните таблицу заново в формате .xlsx.");
   }
   if (!files["xl/workbook.xml"]) {
-    throw new Error("Это не книга Excel: внутри нет ни одного листа. Сохраните таблицу в формате .xlsx или возьмите шаблон.");
+    throw new Error("Не удалось прочитать книгу Excel. Используйте шаблон .xlsx.");
   }
 
   const path = sheetPathByName(files, sheetName);
   const sheetXml = files[path];
-  if (!sheetXml) throw new Error(`В книге нет листа «${sheetName}». Скачайте шаблон и перенесите операции в него.`);
+  if (!sheetXml) throw new Error(`Нет листа «${sheetName}». Перенесите операции в шаблон.`);
 
   return {
     cells: parseSheet(sheetXml, parseSharedStrings(files["xl/sharedStrings.xml"])),

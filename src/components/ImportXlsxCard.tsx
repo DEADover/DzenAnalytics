@@ -1,3 +1,4 @@
+import { noticeError } from "../lib/noticeText";
 import { localToday } from "../lib/period";
 import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -28,13 +29,14 @@ import type { CategoryNode } from "./CategoryCascadePicker";
 import type { ZenCache } from "../lib/zenmoneyCache";
 import { NO_CATEGORY } from "../lib/zenmoneyMap";
 import { ImportXlsxModal } from "./ImportXlsxModal";
+import { pluralOps } from "../lib/plural";
 import { formatDate, formatNum } from "../lib/format";
 import { toast } from "../store/useToastStore";
 import { snapshotStores } from "../lib/storeSnapshot";
 import { DataSettingsDisclosure } from "./DataSettingsDisclosure";
 import { Tooltip } from "./Tooltip";
 
-const NO_DICTS = "Справочники Дзен-мани ещё не загружены — синхронизируйтесь и попробуйте ещё раз.";
+const NO_DICTS = "Сначала загрузите справочники. Запустите синхронизацию.";
 
 /**
  * Импорт операций из Excel — карточка на странице настроек.
@@ -126,9 +128,7 @@ export function ImportXlsxCard() {
       toast(
         e instanceof Error && e.message === NO_DICTS
           ? NO_DICTS
-          : `Шаблон не собрался. Обновите страницу и попробуйте ещё раз${
-              e instanceof Error && e.message ? ` (${e.message})` : ""
-            }`,
+          : "Не удалось создать шаблон. Обновите страницу.",
         { tone: "err" }
       );
     } finally {
@@ -166,15 +166,7 @@ export function ImportXlsxCard() {
         nodes,
       });
     } catch (e) {
-      // Свои проверки бросают готовую фразу по-русски; чужое (сбой чтения
-      // файла, базы) — общей фразой с подробностью в скобках.
-      const raw = e instanceof Error ? e.message.trim() : "";
-      toast(
-        /[А-Яа-яЁё]/.test(raw)
-          ? raw
-          : `Файл не прочитался. Проверьте, что это заполненный шаблон .xlsx, и попробуйте ещё раз${raw ? ` (${raw})` : ""}`,
-        { tone: "err" }
-      );
+      toast(noticeError(e, "Не удалось прочитать файл. Выберите заполненный шаблон XLSX."), { tone: "err" });
     } finally {
       setBusy(null);
     }
@@ -221,9 +213,9 @@ export function ImportXlsxCard() {
     await refresh();
     setPending(null);
     toast(
-      `Создано ${formatNum(txs.length)} — операции ждут отправки в Дзен-мани` +
+      `В очереди на отправку в Дзен-мани: ${formatNum(txs.length)} ${pluralOps(txs.length)}` +
         (toCreate.length > 0
-          ? `. Заведено контрагентов: ${formatNum(toCreate.length)}`
+          ? `. Новых контрагентов: ${formatNum(toCreate.length)}`
           : ""),
       { tone: "ok" }
     );
@@ -245,8 +237,9 @@ export function ImportXlsxCard() {
     await removeBatch(lastBatch.id);
     await refresh();
     toast(cps.length > 0
-      ? "Импорт отменён — операции и заведённые контрагенты удалены"
-      : "Импорт отменён — созданные операции удалены", {
+      ? "Импорт отменён. Добавленные операции и контрагенты удалены."
+      : "Импорт отменён. Добавленные операции удалены.", {
+      restoreMessage: "Импорт восстановлен",
       undo: async () => {
         await undo();
         await refresh();

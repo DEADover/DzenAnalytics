@@ -19,10 +19,20 @@ import { mapZenmoneyDiff } from "./zenmoneyMap";
  */
 export function draftsToTransactions(
   drafts: Record<string, ZenTransaction>,
-  cache: ZenCache | null
+  cache: ZenCache | null,
+  localTitles?: ReadonlyMap<string, string>
 ): Transaction[] {
   const list = Object.values(drafts);
   if (list.length === 0 || !cache) return [];
   const diff = { ...cacheToDiffResponse(cache), transaction: list };
-  return mapZenmoneyDiff(diff, { drafts: true }).transactions;
+  const mapped = mapZenmoneyDiff(diff, { drafts: true }).transactions;
+  // У локального контрагента ещё нет строки в кэше. Название нужно
+  // и при повторном открытии черновика, иначе редактор покажет текст банка.
+  if (localTitles?.size) {
+    for (const tx of mapped) {
+      const id = drafts[tx.id]?.merchant;
+      if (id) tx.brand = localTitles.get(id) ?? tx.brand;
+    }
+  }
+  return mapped;
 }

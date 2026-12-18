@@ -1,5 +1,10 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+import * as zenApi from "./zenmoney";
+import { prepareNewDraft } from "./counterparties";
+import { tx as mappedTx } from "../test/fixtures";
+import { fullDiff } from "../../e2e/fixtures/zenAccount";
 import {
+  sendPush,
   buildDeletions,
   buildDraftTransaction,
   buildPushItems,
@@ -14,7 +19,7 @@ import {
   unifyPushTransactions,
   buildAccountPush,
   buildPlannedDeletions,
-  detectConflicts,
+  reconcilePendingEdits,
   makeCategoryChecker,
   makeKindChecks,
   resurrectionId,
@@ -974,29 +979,64 @@ describe("buildPushItems — правки, записанные правилам
   });
 });
 
-describe("detectConflicts", () => {
-  const c = cache([
-    { id: "a", changed: 100 } as ZenTransaction,
-    { id: "b", changed: 100 } as ZenTransaction,
-  ]);
+describe("reconcilePendingEdits — перезагрузка во время отправки", () => {
+  const old = (id: string) => fullTx({ id, outcome: 20, viewed: true, comment: "До" });
+  const changed = (id: string) => ({ ...old(id), comment: "После", changed: 200 });
+  const deleted = new Set<string>();
+  const disputed = { conflict: { fields: ["comment" as const], cloud: { comment: "С телефона" } } };
 
-  it("flags an edited id whose cloud copy got newer", () => {
-    const fresh = [{ id: "a", changed: 200 } as ZenTransaction];
-    expect([...detectConflicts(["a"], c, fresh)]).toEqual(["a"]);
+  it("сохраняет правку удалённой операции и отправляет независимое изменение", () => {
+    const current = cache([old("a")]);
+    const patch = { comment: "Новый" };
+    const built = buildPushItems({ a: patch, b: patch }, current, 300);
+    const conflict = { ...disputed.conflict, deleted: mappedTx({ id: "b" }) };
+    const result = reconcilePendingEdits(built, { b: { conflict } }, current, deleted, {});
+    expect([...result.conflicts]).toEqual(["b"]);
+    expect(result.confirmed).toEqual([]);
+    expect(result.pending.map(x => x.id)).toEqual(["a"]);
   });
 
-  it("ignores an equal changed timestamp", () => {
-    const fresh = [{ id: "a", changed: 100 } as ZenTransaction];
-    expect(detectConflicts(["a"], c, fresh).size).toBe(0);
+  it("различает принятую правку, конфликт и недоставленную правку внутри одной группы", () => {
+    const incoming = [changed("a"), { ...changed("b"), comment: "С телефона" }];
+    const current = cache([...incoming, old("c")]);
+    const patch = { comment: "После" };
+    const built = buildPushItems({ a: patch, b: patch, c: patch }, current, 300);
+    const result = reconcilePendingEdits(built, { b: disputed }, current, deleted, {});
+    expect(result.confirmed).toEqual(["a"]);
+    expect([...result.conflicts]).toEqual(["b"]);
+    expect(result.pending.map(x => x.id)).toEqual(["c"]);
   });
 
-  it("ignores ids absent from the fresh diff", () => {
-    expect(detectConflicts(["a"], c, []).size).toBe(0);
+  it("проверяет и привязку к контрагенту, и комментарий, сохраняя прочие изменения из облака", () => {
+    const incoming = [
+      { ...changed("a"), merchant: "new", outcome: 42 },
+      { ...changed("b"), merchant: null, payee: "Кофе" },
+      { ...changed("c"), merchant: "new", comment: "Другое" },
+    ];
+    const current = { ...flipCache(incoming[0]), transactions: incoming };
+    const patch = { brand: "Кофе", comment: "После" };
+    const built = buildPushItems({ a: patch, b: patch, c: patch }, current, 300, undefined,
+      [{ id: "new", title: "Кофе" }]);
+    const result = reconcilePendingEdits(built, { b: disputed, c: disputed }, current, deleted, {});
+    expect(result.confirmed).toEqual(["a"]);
+    expect([...result.conflicts]).toEqual(["b", "c"]);
   });
 
-  it("only considers edited ids, not every changed cloud row", () => {
-    const fresh = [{ id: "b", changed: 999 } as ZenTransaction];
-    expect(detectConflicts(["a"], c, fresh).size).toBe(0);
+  it("подтверждает совпадение при пустом ответе только после успешной сверки", () => {
+    const current = cache([changed("a")]);
+    const built = buildPushItems({ a: { comment: "После" } }, current);
+    expect(reconcilePendingEdits(built, {}, current, deleted, {}).confirmed).toEqual(["a"]);
+    expect(reconcilePendingEdits(built, {}, undefined, deleted, {}).confirmed).toEqual([]);
+  });
+
+  it("не засчитывает черновики, локальные удаления и удалённые в облаке операции", () => {
+    const current = cache([changed("a"), changed("b"), { ...changed("c"), deleted: true }]);
+    const patch = { comment: "После" };
+    const built = buildPushItems({ a: patch, b: patch, c: patch }, current);
+    const result = reconcilePendingEdits(built, {}, current, new Set(["b"]), { a: old("a") });
+    expect(result.confirmed).toEqual([]);
+    expect(result.pending.map(x => x.id)).toEqual(["a"]);
+    expect(built.gone).toEqual(["c"]);
   });
 });
 
@@ -1468,6 +1508,33 @@ describe("buildDraftTransaction", () => {
     account: "Карта",
     category: "Еда",
   };
+
+  it("не добавляет контрагента в очередь при ошибке создания операции", () => {
+    const directory = { created: [], renames: {} };
+    for (const invalid of [{ category: "" }, { account: "Нет счёта" }, { amount: 0 }]) {
+      const result = prepareNewDraft({ ...base, payee: "Кафе", ...invalid }, draftCache(), directory, 1);
+      expect(result.built.skip).toBeTruthy();
+      expect(result.added).toBeUndefined();
+    }
+  });
+
+  it("в новой операции находит запись по полному имени с другими разделителями", () => {
+    const cache = draftCache();
+    cache.merchants = [{ id: "mk", title: "Яндекс.Маркет", user: 1, changed: 1 }];
+    const result = prepareNewDraft({ ...base, payee: "Яндекс - маркет" }, cache, { created: [], renames: {} }, 2);
+    expect(result.added).toBeUndefined();
+    expect(result.built.zen?.merchant).toBe("mk");
+  });
+
+  it("предлагает создать только контрагента, на которого ссылается готовая операция", () => {
+    const directory = { created: [], renames: {} };
+    const first = prepareNewDraft({ ...base, payee: "Кафе" }, draftCache(), directory, 1);
+    expect(first.added?.title).toBe("Кафе");
+    expect(first.built.zen?.merchant).toBe(first.added!.id);
+    const second = prepareNewDraft({ ...base, payee: "КАФЕ" }, draftCache(), { ...directory, created: [first.added!] }, 2);
+    expect(second.added).toBeUndefined();
+    expect(second.built.zen?.merchant).toBe(first.added!.id);
+  });
 
   it("новая операция находит родителя и подкатегорию с пробелами по краям", () => {
     const c = draftCache();
@@ -2292,17 +2359,21 @@ describe("контрагенты при отправке", () => {
     expect(validateDrafts({ d1: draft() }, cpCache(), 2000).ready).toHaveLength(1);
   });
 
-  it("два черновика с одним именем дают ОДНУ запись справочника", () => {
+  it("при отправке исключает точные дубли, но сохраняет разные варианты регистра", () => {
     const out = buildNewMerchantsPush(
       [
         { id: "cp-1", title: "Ларёк у дома" },
         { id: "cp-2", title: " ларёк у дома " },
         { id: "cp-3", title: "   " },
+        { id: "cp-4", title: " Ларёк у дома " },
       ],
       99,
       1000
     );
-    expect(out).toEqual([{ id: "cp-1", user: 99, title: "Ларёк у дома", changed: 1000 }]);
+    expect(out).toEqual([
+      { id: "cp-1", user: 99, title: "Ларёк у дома", changed: 1000 },
+      { id: "cp-2", user: 99, title: "ларёк у дома", changed: 1000 },
+    ]);
   });
 });
 
@@ -2470,5 +2541,41 @@ describe("правки, которым отправляться некуда", (
     const out = buildAccountPush({ "acc-1": { title: "Карта" } }, [acc], 1);
     expect(out.accounts).toEqual([]);
     expect(out.satisfied).toEqual(["acc-1"]);
+  });
+});
+
+describe("повторная отправка после ограничения API", () => {
+  it.each(["без изменений", "чужая правка", "удалено", "отменено здесь"])("%s", async scenario => {
+    vi.useFakeTimers();
+    try {
+      const cloud = fullDiff(100);
+      const row = cloud.transaction[0];
+      const push = vi.spyOn(zenApi, "pushDiff")
+        .mockRejectedValueOnce(new zenApi.ZenApiError("tooManyRequests", 429, null, 3000))
+        .mockResolvedValue(cloud);
+      const read = vi.spyOn(zenApi, "fetchDiff").mockResolvedValue({
+        ...cloud,
+        transaction: scenario === "чужая правка" ? [{ ...row, comment: "Телефон" }] : [],
+        deletion: scenario === "удалено" ? [{ id: row.id, object: "transaction", stamp: 102, user: row.user }] : [],
+      });
+      const result = sendPush("test", 100, { transaction: [{ ...row, comment: "Компьютер" }] }, false, {
+        originals: new Map([[row.id, row]]),
+        stillPending: () => scenario !== "отменено здесь",
+      }).catch(e => e);
+      await vi.advanceTimersByTimeAsync(2999);
+      expect(read).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(read).toHaveBeenCalledWith("test", 99);
+      if (scenario === "без изменений") {
+        expect(await result).toBe(cloud);
+        expect(push).toHaveBeenCalledTimes(2);
+      } else {
+        expect(await result).toBeInstanceOf(Error);
+        expect(push).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
   });
 });

@@ -112,8 +112,9 @@ test("окно операции: счёт, категория с подкате�
 
   await page.locator('button[title="Отправить изменения в Дзен-мани"]').click();
   await page.getByRole("dialog").getByRole("button", { name: "Отправить" }).click();
-  await expect.poll(() => zen.pushes.length).toBe(1);
-  const push = zen.pushes[0];
+  await expect.poll(() => zen.pushes.length).toBe(2);
+  const [directory, push] = zen.pushes;
+  expect(directory.transaction ?? []).toHaveLength(0);
   const sent = (push.transaction ?? []) as unknown as {
     outcome: number;
     outcomeAccount: string;
@@ -123,8 +124,8 @@ test("окно операции: счёт, категория с подкате�
   expect(sent).toEqual([
     expect.objectContaining({ outcome: 123, outcomeAccount: "acc-sber", tag: ["tag-taxi"] }),
   ]);
-  // Место платежа уходит ссылкой на контрагента — тем же запросом.
-  const merchant = (push.merchant ?? []).find((m) => m.id === sent[0].merchant);
+  // Операция ссылается на запись, подтверждённую первым запросом.
+  const merchant = (directory.merchant ?? []).find((m) => m.id === sent[0].merchant);
   expect(merchant?.title).toBe("Пятёрочка");
 });
 

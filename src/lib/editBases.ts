@@ -1,32 +1,37 @@
-/**
- * От какой версии сделана правка операции.
- *
- * Правка лежит в очереди, пока не уйдёт в Дзен-мани, и всё это время
- * накладывается поверх данных облака. Без метки версии изменение того же поля
- * с телефона, пришедшее обычной синхронизацией, молча перекрывалось более
- * старой правкой отсюда — и потом уезжало обратно в облако, затирая телефон.
- *
- * Для каждого правленого поля помним, каким оно было в облаке, когда его
- * правили (`base`), и когда правили (`at`). Синхронизация привезла другое
- * значение, и операция изменена в облаке позже правки — значит, поле поменяли
- * там, и правка поля снимается: побеждает последнее изменение, как везде в
- * переносе между устройствами.
- *
- * Карта живёт отдельным ключом, как и карта авторов правок: формат самой
- * правки уходит в Дзен-мани.
- */
-
+/** Для каждой группы полей сравниваем исходную, локальную и облачную
+ * версии. Время на разных устройствах не определяет, чью правку сохранить.
+ * Конфликт хранится вместе с исходной версией и переживает перезагрузку. */
 import type { EditableField, TransactionEdit } from "../store/useEditsStore";
 import type { Transaction } from "../types";
 
 export interface FieldBase {
+  /** Для точной привязки повторно проверяем этот id перед отправкой. */
+  exactMerchantId?: string;
+  /** Ручной выбор не должен перейти к другому дублю за время до отправки. */
+  selectedMerchantId?: string;
   /** Значение поля в облаке, поверх которого сделана правка. */
   base: unknown;
   /** Когда поле правили здесь, мс. */
   at: number;
 }
 
-export type EditBases = Record<string, Partial<Record<EditableField, FieldBase>>>;
+export interface EditConflict {
+  fields: EditableField[];
+  cloud: TransactionEdit;
+  /** Последняя локальная версия до удаления в облаке. */
+  deleted?: Transaction;
+}
+
+export const CONFLICT_REASON = "На другом устройстве операцию изменили или удалили. Выберите действие в очереди отправки.";
+export type EditBase = Partial<Record<EditableField, FieldBase>> & { conflict?: EditConflict };
+export type EditBases = Record<string, EditBase>;
+
+/** Одна операция требует одного решения, даже если её правили перед удалением. */
+export function pendingConflictIds(edits: Record<string, TransactionEdit>, bases: EditBases, removals: Record<string, unknown>) {
+  const ids = new Set(Object.keys(removals));
+  for (const id of Object.keys(edits)) if (bases[id]?.conflict) ids.add(id);
+  return [...ids];
+}
 
 /**
  * Поля, которые снимаются только вместе: оставить подкатегорию от правки при
@@ -54,7 +59,7 @@ const GROUPS: readonly (readonly EditableField[])[] = [
   ["payee", "brand"],
 ];
 
-const groupOf = (f: EditableField): readonly EditableField[] => GROUPS.find((g) => g.includes(f)) ?? [f];
+export const groupOf = (f: EditableField): readonly EditableField[] => GROUPS.find((g) => g.includes(f)) ?? [f];
 
 const same = (a: unknown, b: unknown) =>
   a === b || ((a ?? "") === "" && (b ?? "") === "") || JSON.stringify(a) === JSON.stringify(b);
@@ -77,7 +82,12 @@ export function recordBases(
   if (fields.length === 0) return bases;
   const prev = bases[id] ?? {};
   const cur = { ...prev };
-  for (const f of fields) cur[f] = { base: prev[f] ? prev[f]!.base : server[f], at: now };
+  for (const f of fields) {
+    for (const key of groupOf(f)) {
+      if (!cur[key]) cur[key] = { base: server[key], at: now };
+      else if (key === f) cur[key] = { base: cur[key].base, at: now };
+    }
+  }
   return { ...bases, [id]: cur };
 }
 
@@ -98,24 +108,49 @@ export function confirmedFields(edit: TransactionEdit, server: Transaction): Edi
   return (Object.keys(edit) as EditableField[]).filter((field) => groupOf(field).every(matches));
 }
 
-/**
- * Какие поля правки устарели: облако их поменяло позже, чем правили здесь.
- * Возвращает поля к снятию — с соседями по группе.
- */
-export function staleFields(
-  edit: TransactionEdit,
-  fieldBases: Partial<Record<EditableField, FieldBase>> | undefined,
-  server: Transaction,
-  serverChangedMs: number
-): EditableField[] {
-  if (!fieldBases) return [];
-  const out = new Set<EditableField>();
+/** Проверяем и связанные поля. Например, изменение валюты делает опасной
+ * отправку суммы, введённой ещё в старой валюте. */
+export function compareEdit(edit: TransactionEdit, base: EditBase, server: Transaction) {
+  const confirmed = new Set(confirmedFields(edit, server));
+  const disputed = new Set<EditableField>();
   for (const f of Object.keys(edit) as EditableField[]) {
-    const fb = fieldBases[f];
-    if (!fb || out.has(f)) continue;
-    if (same(server[f], fb.base)) continue; // в облаке это поле не трогали
-    if (serverChangedMs <= fb.at) continue; // тронули раньше правки — правка новее
-    for (const g of groupOf(f)) if (g in edit) out.add(g);
+    const group = groupOf(f);
+    if (base.conflict?.fields.includes(f) || (!confirmed.has(f) && group.some(key => {
+      const field = base[key];
+      if (!field) return false;
+      const normalize = (v: unknown) => key === "extraCategories" ? v ?? [] : v;
+      return !same(normalize(field.base), normalize(server[key])) &&
+        (!(key in edit) || !same(normalize(edit[key]), normalize(server[key])));
+    }))) {
+      for (const key of group) {
+        disputed.add(key);
+        confirmed.delete(key);
+      }
+    }
   }
-  return [...out];
+  const fields = [...disputed];
+  const conflict = fields.length ? {
+    fields,
+    cloud: Object.fromEntries(fields.map(f => [f, server[f]])) as TransactionEdit,
+  } : undefined;
+  return { confirmed, conflict };
+}
+
+/** Сохраняем поля вне конфликта. При выборе своей версии следующая
+ * отправка обязана сравнить данные заново именно с показанной версией. */
+export function resolveEdit(edit: TransactionEdit, base: EditBase, choice: "local" | "cloud") {
+  const next = { ...edit };
+  const origin = { ...base };
+  const conflict = origin.conflict;
+  if (conflict) {
+    for (const f of conflict.fields) {
+      if (choice === "local") origin[f] = { base: conflict.cloud[f], at: Date.now() };
+      else {
+        delete origin[f];
+        delete next[f];
+      }
+    }
+    delete origin.conflict;
+  }
+  return { edit: next, base: origin };
 }

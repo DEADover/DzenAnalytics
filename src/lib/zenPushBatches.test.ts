@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ACCOUNTS, fullDiff, MARKERS, NOW, TAGS } from "../../e2e/fixtures/zenAccount";
 import type { PushPayload } from "./zenmoney";
-import { canCheckEdits, reconcileEdits, splitZenPush, isolateTransaction, oversizedTransaction } from "./zenPushBatches";
+import { appliedChanges, mergeConcurrentChanges, canCheckEdits, reconcileEdits, splitZenPush, isolateTransaction, oversizedTransaction } from "./zenPushBatches";
 
 const serverTimestamp = Math.floor(NOW.getTime() / 1000);
 const tx = fullDiff(serverTimestamp).transaction[0];
@@ -19,6 +19,33 @@ function bytes(payload: PushPayload) {
     ...payload,
   })).byteLength;
 }
+
+describe("контрольное чтение после одновременной отправки", () => {
+  const sent = { ...tx, comment: "Моя версия" };
+  it("досылает комментарий поверх суммы и наоборот, сохраняя поля банка", () => {
+    const phone = { ...tx, outcome: 12345, outcomeBankID: "abc" };
+    expect(mergeConcurrentChanges(tx, sent, phone)).toMatchObject({
+      outcome: 12345, outcomeBankID: "abc", comment: sent.comment,
+    });
+    expect(mergeConcurrentChanges(tx, { ...tx, outcome: 12345 }, sent)).toMatchObject({
+      outcome: 12345, comment: sent.comment,
+    });
+  });
+  it("не досылает спорную, удалённую или отклонённую правку", () => {
+    expect(mergeConcurrentChanges(tx, sent, { ...tx, comment: "Телефон" })).toBeUndefined();
+    expect(mergeConcurrentChanges(tx, sent, { ...tx, deleted: true })).toBeUndefined();
+    expect(mergeConcurrentChanges(tx, sent, { ...tx, changed: tx.changed + 1 })).toBeUndefined();
+  });
+  it("совпадение ID, контрагента и времени не подтверждает чужой комментарий", () => {
+    expect(appliedChanges(tx, sent, { ...sent, comment: "Телефон" })).toBe(false);
+    expect(appliedChanges(tx, sent, tx)).toBe(false);
+    expect(appliedChanges(tx, sent, { ...sent, deleted: true })).toBe(false);
+  });
+  it("принимает независимую правку и служебную метку сервера", () => {
+    expect(appliedChanges(tx, sent, { ...sent, changed: tx.changed + 1, outcome: 123 })).toBe(true);
+    expect(appliedChanges(tx, { ...sent, outcome: 124 }, { ...sent, outcome: 123 })).toBe(false);
+  });
+});
 
 describe("сверка массовой правки после HTTP 500", () => {
   const before = fullDiff(serverTimestamp).transaction.slice(0, 5);

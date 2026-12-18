@@ -23,6 +23,12 @@ import { create } from "zustand";
 import * as db from "../lib/db";
 import { serialQueue } from "../lib/serialQueue";
 
+import type { ZenTransaction } from "../lib/zenmoney";
+import { sameTransaction } from "../lib/zenPushBatches";
+import { useDeletedPayloadsStore } from "./useDeletedPayloadsStore";
+
+const CONFLICTS = "deletionConflicts";
+type Conflicts = Record<string, ZenTransaction>;
 const KEY = "deletedTransactions";
 /** Когда операцию спрятали — для раздела «Удалённые», где свежие удаления
  *  идут первыми. Отдельным ключом: старый список номеров читают и пушер, и
@@ -39,6 +45,9 @@ interface DeletedState {
    * снова удалили — время перезапишется, передумали возвращать — сохранится.
    */
   deletedAt: Record<string, number>;
+  conflicts: Conflicts;
+  compareWithCloud: (rows: ZenTransaction[], snapshots: Conflicts) => Promise<void>;
+  decide: (shown: ZenTransaction, remove: boolean) => Promise<boolean>;
   loaded: boolean;
   hydrate: () => Promise<void>;
   /** Hide a transaction. No-op if already hidden. */
@@ -67,15 +76,54 @@ export const useDeletedStore = create<DeletedState>((set, get) => ({
   deletedIds: [],
   deletedSet: new Set(),
   deletedAt: {},
+  conflicts: {},
   loaded: false,
 
   hydrate: () => queue(async () => {
-    const [stored, at] = await Promise.all([
+    const [stored, at, conflicts] = await Promise.all([
       db.loadJSON<string[]>(KEY),
       db.loadJSON<Record<string, number>>(AT_KEY),
+      db.loadJSON<Conflicts>(CONFLICTS),
     ]);
     const ids = Array.isArray(stored) ? stored : [];
-    set({ deletedIds: ids, deletedSet: new Set(ids), deletedAt: at ?? {}, loaded: true });
+    set({ deletedIds: ids, deletedSet: new Set(ids), deletedAt: at ?? {}, conflicts: conflicts ?? {}, loaded: true });
+  }),
+
+  compareWithCloud: (rows, snapshots) => queue(async () => {
+    const { deletedSet, conflicts } = get();
+    if (!deletedSet.size) return;
+    const next: Conflicts = {};
+    for (const row of rows) {
+      if (row.deleted || !deletedSet.has(row.id)) continue;
+      const base = snapshots[row.id];
+      if (!base || !sameTransaction(base, row, true)) next[row.id] = row;
+    }
+    const ids = Object.keys(next);
+    if (ids.length === Object.keys(conflicts).length &&
+        ids.every(id => sameTransaction(next[id], conflicts[id], true))) return;
+    await db.saveJSON(CONFLICTS, next);
+    set({ conflicts: next });
+  }),
+
+  decide: (shown, remove) => queue(async () => {
+    const { conflicts, deletedIds } = get();
+    const id = shown.id;
+    if (!sameTransaction(shown, conflicts[id], true)) return false;
+    const next = { ...conflicts };
+    delete next[id];
+    const payloads = useDeletedPayloadsStore.getState();
+    if (remove) {
+      // Следующая отправка сверит именно ту версию, которую видел пользователь.
+      await payloads.saveMany([shown]);
+      await db.saveJSON(CONFLICTS, next);
+      set({ conflicts: next });
+    } else {
+      const ids = deletedIds.filter(x => x !== id);
+      await payloads.removeMany([id]);
+      await Promise.all([db.saveJSON(KEY, ids), db.saveJSON(CONFLICTS, next)]);
+      set({ deletedIds: ids, deletedSet: new Set(ids), conflicts: next });
+    }
+    return true;
   }),
 
   remove: async (id) => {
@@ -97,25 +145,22 @@ export const useDeletedStore = create<DeletedState>((set, get) => ({
     await Promise.all([db.saveJSON(KEY, ids), db.saveJSON(AT_KEY, deletedAt)]);
   }),
 
-  restore: (id) => queue(async () => {
-    if (!get().deletedSet.has(id)) return;
-    const ids = get().deletedIds.filter((x) => x !== id);
-    set({ deletedIds: ids, deletedSet: new Set(ids) });
-    await db.saveJSON(KEY, ids);
-  }),
+  restore: (id) => get().restoreMany([id]),
 
   restoreMany: (toRestore) => queue(async () => {
     if (toRestore.length === 0) return;
     const drop = new Set(toRestore);
     const ids = get().deletedIds.filter((x) => !drop.has(x));
     if (ids.length === get().deletedIds.length) return;
-    set({ deletedIds: ids, deletedSet: new Set(ids) });
-    await db.saveJSON(KEY, ids);
+    const conflicts = { ...get().conflicts };
+    for (const id of drop) delete conflicts[id];
+    set({ deletedIds: ids, deletedSet: new Set(ids), conflicts });
+    await Promise.all([db.saveJSON(KEY, ids), db.saveJSON(CONFLICTS, conflicts)]);
   }),
 
   clearAll: () => queue(async () => {
-    set({ deletedIds: [], deletedSet: new Set(), deletedAt: {} });
-    await Promise.all([db.saveJSON(KEY, []), db.saveJSON(AT_KEY, {})]);
+    set({ deletedIds: [], deletedSet: new Set(), deletedAt: {}, conflicts: {} });
+    await Promise.all([db.saveJSON(KEY, []), db.saveJSON(AT_KEY, {}), db.saveJSON(CONFLICTS, {})]);
   }),
 
   isDeleted: (id) => get().deletedSet.has(id),

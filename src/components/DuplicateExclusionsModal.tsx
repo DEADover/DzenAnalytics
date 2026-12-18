@@ -42,7 +42,7 @@ export function DuplicateExclusionsModal({ onClose }: { onClose: () => void }) {
   async function handleClearAll() {
     const before = useDuplicateExclusionsStore.getState().rules;
     await clearAll();
-    toast(`Удалены все правила «Не дубликаты»: ${total}`, {
+    toast(`Удалено правил «Не дубликаты»: ${total}`, {
       undo: () => useDuplicateExclusionsStore.getState().replaceAll(before),
     });
     // Список пуст — окно закрываем: плашка с «Отменить» живёт под окнами.

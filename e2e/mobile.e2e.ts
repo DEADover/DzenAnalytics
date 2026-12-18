@@ -131,6 +131,7 @@ test.describe("сенсорный экран", () => {
     await connectZen(page, "/transactions");
     await setPushMode(page, "manual");
     await page.getByRole("button", { name: "Изменить операцию" }).nth(2).tap();
+    await page.getByRole("dialog").getByRole("textbox", { name: "Комментарий" }).fill("Тест мобильной очереди");
     await page.getByRole("dialog").getByRole("button", { name: "Сохранить" }).tap();
     await page.locator('button[title^="Просмотреть изменения"]').tap();
     const dialog = page.getByRole("dialog");

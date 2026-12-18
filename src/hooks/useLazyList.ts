@@ -9,14 +9,13 @@ import { useEffect, useState } from "react";
  * все разом дорого, а запирать список в собственную прокрутку — неудобно
  * (получается две полосы прокрутки, страницы и списка внутри).
  *
- * Счётчик сбрасывается, когда меняется САМ массив — то есть поиск, фильтр или
- * сортировка. Списки, которым нужен этот хук, собираются через `useMemo`, так
- * что сравнение по ссылке здесь честное: пересобрался массив — значит поменялся
- * его состав.
+ * По умолчанию счётчик сбрасывается при смене массива. Для списков с фоновыми
+ * обновлениями можно задать ключ сброса, например вкладку и поисковый запрос.
  */
 export function useLazyList<T>(
   items: T[],
-  pageSize = 100
+  pageSize = 100,
+  resetKey: string | T[] = items
 ): {
   /** Что рисовать сейчас. */
   visible: T[];
@@ -37,10 +36,10 @@ export function useLazyList<T>(
    */
   attachSentinel: (el: HTMLDivElement | null) => void;
 } {
-  const [prevItems, setPrevItems] = useState(items);
+  const [prevKey, setPrevKey] = useState(resetKey);
   const [count, setCount] = useState(pageSize);
-  if (items !== prevItems) {
-    setPrevItems(items);
+  if (resetKey !== prevKey) {
+    setPrevKey(resetKey);
     setCount(pageSize);
   }
 

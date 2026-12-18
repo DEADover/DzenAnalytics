@@ -26,11 +26,19 @@ interface Props {
   /** Trigger element to position against. Put it on the trigger's WRAPPER, not
    *  inside a <Tooltip> (Tooltip clones the child and overrides its ref). */
   anchorRef: RefObject<HTMLElement | null>;
+  /** Переместить меню вместе с полем, если соседние строки изменили высоту списка. */
+  layoutRef?: RefObject<HTMLElement | null>;
   onClose: () => void;
   /** Which horizontal edge aligns with the anchor. Default "left". */
   align?: "left" | "right";
   /** Force the popover width to equal the anchor's width (dropdowns/selects). */
   matchWidth?: boolean;
+  /** Для широкого поля выбора растягиваем меню, у узкого сохраняем место для поиска. */
+  minWidth?: number;
+  /** Если снизу помещается рабочая часть списка, оставляем его под полем. */
+  preferBelow?: boolean;
+  /** Переводим фокус после измерения, когда меню уже не скрыто. */
+  initialFocus?: string;
   /** Choose the roomier side once and let its contents scroll when needed. */
   fitResizableContent?: boolean;
   /** Точка внутри якоря. При прокрутке меню следует за строкой. */
@@ -53,9 +61,13 @@ interface Props {
 export function Popover({
   open,
   anchorRef,
+  layoutRef,
   onClose,
   align = "left",
   matchWidth,
+  minWidth = 0,
+  preferBelow = false,
+  initialFocus,
   fitResizableContent = false,
   anchorPoint,
   nonModal = false,
@@ -79,7 +91,7 @@ export function Popover({
     const anchor = anchorRef.current;
     const menu = menuRef.current;
     if (!anchor || !menu) return;
-    const header = underAppHeader ? document.querySelector(".app-header") : null;
+    const header = underAppHeader || preferBelow ? document.querySelector(".app-header") : null;
     const update = () => {
       const rect = anchor.getBoundingClientRect();
       if (header && rect.bottom <= header.getBoundingClientRect().bottom) {
@@ -89,11 +101,13 @@ export function Popover({
       const x = rect.left + (anchorPoint?.x ?? 0);
       const y = rect.top + (anchorPoint?.y ?? 0);
       const a = anchorPoint ? { left: x, right: x, top: y, bottom: y, width: 0 } : rect;
-      const width = matchWidth ? a.width : menu.offsetWidth;
+      const width = matchWidth ? (minWidth ? Math.min(window.innerWidth - 16, Math.max(minWidth, a.width)) : a.width) : menu.offsetWidth;
       const left = align === "right" ? a.right - width : a.left;
       const below = window.innerHeight - a.bottom - 12;
       const above = a.top - (header?.getBoundingClientRect().bottom ?? 0) - 12;
-      const up = fitResizableContent ? above > below : below < menu.offsetHeight;
+      const up = fitResizableContent
+        ? above > below && (!preferBelow || below < Math.min(244, menu.scrollHeight))
+        : below < menu.offsetHeight;
       setPos({
         left: Math.max(8, Math.min(left, window.innerWidth - width - 8)),
         top: up && !fitResizableContent ? Math.max(8, a.top - menu.offsetHeight - 4) : a.bottom + 4,
@@ -104,6 +118,11 @@ export function Popover({
       });
     };
     update();
+    if (layoutRef?.current && !anchorPoint) {
+      const observer = new ResizeObserver(update);
+      observer.observe(layoutRef.current);
+      return () => observer.disconnect();
+    }
     if (anchorPoint) {
       const visibility = new IntersectionObserver(([entry]) => {
         if (!entry.isIntersecting) onClose();
@@ -116,7 +135,14 @@ export function Popover({
       };
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, align, matchWidth, fitResizableContent, anchorPoint, underAppHeader]);
+  }, [open, align, matchWidth, minWidth, preferBelow, fitResizableContent, anchorPoint, underAppHeader, layoutRef]);
+
+  const positioned = !!pos;
+  useLayoutEffect(() => {
+    if (open && positioned && initialFocus) {
+      menuRef.current?.querySelector<HTMLElement>(initialFocus)?.focus({ preventScroll: true });
+    }
+  }, [open, positioned, initialFocus]);
 
   useEffect(() => {
     if (!open) return;

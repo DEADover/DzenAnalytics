@@ -99,14 +99,10 @@ export function SyncLog() {
   const [page, setPage] = useState<number>(1);
 
   const totalPages = Math.max(1, Math.ceil(entries.length / pageSize));
-  // Clamp page if entries shrink (e.g. after Clear) so we never end up
-  // on an empty page.
+  // При очистке сбрасываем страницу сразу. Отложенный сброс мог
+  // перезаписать выбор пользователя после восстановления журнала.
   const safePage = Math.min(page, totalPages);
-  if (safePage !== page) {
-    // setState during render is fine here because it's idempotent —
-    // React will short-circuit on the next pass.
-    setTimeout(() => setPage(safePage), 0);
-  }
+  if (page !== safePage) setPage(safePage);
 
   const visible = useMemo(
     () => entries.slice((safePage - 1) * pageSize, safePage * pageSize),
@@ -139,8 +135,8 @@ export function SyncLog() {
       <DataSettingsRow icon={History} title="Журнал синхронизаций" expanded={open} onClick={() => setOpen(!open)}
         status={entries.length ? formatN(entries.length) + " " + pluralRu(entries.length, ["запись", "записи", "записей"]) : undefined} />
       <Collapse open={open} keepMounted className="min-w-0 rounded-control bg-panel2/60 px-3 pb-3 pt-2">
-        <div className="mb-3 flex flex-wrap items-center justify-end gap-3">
-          <label className="text-xs text-muted flex items-center gap-2">
+        <div aria-hidden={!open} className="mb-3 flex flex-wrap items-center justify-end gap-3">
+          <div className="text-xs text-muted flex items-center gap-2">
             Записей на странице:
             <Select
               size="sm"
@@ -153,7 +149,7 @@ export function SyncLog() {
               options={PAGE_SIZE_OPTIONS.map((n) => ({ value: String(n), label: String(n) }))}
               ariaLabel="Записей на странице"
             />
-          </label>
+          </div>
           {entries.length > 0 && (
             <button
               onClick={async () => {
@@ -174,12 +170,11 @@ export function SyncLog() {
         </div>
       {entries.length === 0 ? (
         <p className="text-xs text-muted">
-          История пуста. После первой синхронизации, отправки правок или снимка
-          сюда упадут записи о результатах.
+          Журнал пуст. Здесь появятся результаты синхронизации, отправки правок и создания снимков.
         </p>
       ) : (
         <>
-          <div className="max-w-full overflow-x-auto">
+          <div aria-hidden={!open} className="max-w-full overflow-x-auto">
             <table className={resize.custom ? "w-full table-fixed" : "w-full"}>
               {resize.colgroup({ className: LOG_MD_ONLY })}
               <thead>
@@ -279,9 +274,10 @@ export function SyncLog() {
             // у левого края, а кнопки у правого: на широкой карточке между ними
             // была тысяча пикселей, и связать «Страница 2 из 7» с кнопками,
             // которые её меняют, было нечем.
-            <div className="flex items-center justify-center gap-2 mt-3 text-xs text-muted">
+            <div aria-hidden={!open} className="flex items-center justify-center gap-2 mt-3 text-xs text-muted">
               <div className="flex items-center gap-2">
                 <button
+                  type="button"
                   onClick={() => setPage((p) => Math.max(1, p - 1))}
                   disabled={safePage === 1}
                   className="btn-ghost btn-square disabled:opacity-30 disabled:cursor-not-allowed"
@@ -289,10 +285,11 @@ export function SyncLog() {
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
                 </button>
-                <span className="tabular-nums whitespace-nowrap">
+                <span aria-live="polite" className="tabular-nums whitespace-nowrap">
                   Страница {safePage} из {totalPages}
                 </span>
                 <button
+                  type="button"
                   onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
                   disabled={safePage === totalPages}
                   className="btn-ghost btn-square disabled:opacity-30 disabled:cursor-not-allowed"

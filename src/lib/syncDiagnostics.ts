@@ -126,6 +126,7 @@ export function explainFailure(f: SyncFailure) {
       return explain(reason, `Подождите не меньше ${Math.ceil(f.retryAfterMs / 1000)} с перед следующей попыткой.`);
     if (status === 429) return explain(reason, "Повторите попытку позже.");
     if (status === 408 || status >= 500) return explain(reason, retry);
+    if (stage === "cloud") return explain(reason, "Повторите синхронизацию позже.");
     return explain(reason, "Откройте запись в журнале синхронизаций, чтобы посмотреть ответ сервера.");
   }
 
@@ -179,6 +180,46 @@ export function rejectedTransactionReason(f: SyncFailure): string {
 export function friendlyFailure(f: SyncFailure): string {
   const { reason, action } = explainFailure(f);
   return `${reason} ${action}`;
+}
+
+/** В плашке оставляем ближайшее действие. Полное объяснение хранится в журнале. */
+export function failureNotice(f: SyncFailure): string {
+  const { status, stage, name } = f;
+  if (stage === "cloud") {
+    const { action } = explainFailure(f);
+    if (status !== null) return `Не удалось перенести настройки (${status}). ${action}`;
+    if (isNetworkError(f) || name === "NetworkError" || name === "ZenTimeoutError")
+      return "Не удалось перенести настройки. Проверьте подключение к интернету.";
+    if (!["QuotaExceededError", "SecurityError", "NotAllowedError", "VersionError"].includes(name))
+      return "Не удалось перенести настройки. Повторите синхронизацию позже.";
+  }
+  const sending = stage === "push-send" || stage === "push-apply";
+  const check = "Перед повтором выполните полную синхронизацию и проверьте очередь.";
+  if (status !== null) {
+    if (status === 401) return "Войдите снова в тот же аккаунт Дзен-мани. Не отключайте его, чтобы сохранить правки.";
+    if (status === 429) return f.retryAfterMs
+      ? `Слишком много запросов. Повторите через ${Math.ceil(f.retryAfterMs / 1000)} с.`
+      : "Слишком много запросов. Повторите позже.";
+    if ((status === 400 || status === 422) && DEBT_PAIR_REJECTION.test(f.message))
+      return "В операции два долговых счёта. Замените один из них на обычный.";
+    if (status === 408 || status >= 500)
+      return `Ошибка Дзен-мани (${status}). ${sending ? check : "Повторите через несколько минут."}`;
+    return `Ошибка Дзен-мани (${status}). Подробности в журнале синхронизаций.`;
+  }
+  if (name === "QuotaExceededError") return "Нет места для сохранения. Освободите место на диске. Не очищайте данные сайта.";
+  if (name === "SecurityError" || name === "NotAllowedError") return "Разрешите браузеру сохранять данные этого сайта.";
+  if (name === "VersionError") return "Закройте другие вкладки приложения и обновите страницу. Не очищайте данные сайта.";
+  if (stage === "push-prepare" && f.message.startsWith("Связанные изменения не помещаются"))
+    return "Разделите правки на группы до 100 операций и 250 КБ.";
+  if (stage === "push-prepare" && f.message.startsWith("Данных из Дзен-мани ещё нет"))
+    return "Перед отправкой загрузите данные из Дзен-мани.";
+  if (isNetworkError(f) || name === "NetworkError" || name === "ZenTimeoutError")
+    return sending ? `Дзен-мани не подтвердил отправку. ${check}` : "Нет ответа от Дзен-мани. Проверьте подключение к интернету.";
+  if (!sending && name === "AbortError") return "Синхронизация прервалась. Повторите попытку и оставьте вкладку открытой.";
+  if (!sending && name === "SyntaxError" && (stage === "request" || stage === "plans"))
+    return "Не удалось прочитать ответ Дзен-мани. Повторите попытку позже.";
+  if (sending) return `${stage === "push-apply" ? "Не удалось применить ответ Дзен-мани." : "Дзен-мани не подтвердил отправку."} ${check}`;
+  return `${explainFailure(f).reason} Повторите попытку.`;
 }
 
 /** Последствия сбоя зависят от того, успела ли панель отправить запрос. */

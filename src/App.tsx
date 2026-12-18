@@ -61,7 +61,7 @@ import {
   Budget503020Page,
   preloadAllPages,
 } from "./lazyPages";
-import { useDataStore } from "./store/useDataStore";
+import { restoreEmptyFeed, useDataStore } from "./store/useDataStore";
 import { useThemeStore } from "./store/useThemeStore";
 import { useBackupStore } from "./store/useBackupStore";
 import { useZenmoneyStore, hasPendingPush, pushInBackground } from "./store/useZenmoneyStore";
@@ -159,6 +159,30 @@ function App() {
   // Другая вкладка того же аккаунта что-то записала — подхватываем, чтобы не
   // затереть её правки своими (см. lib/crossTab).
   useEffect(() => startCrossTabSync(), []);
+  // «Назад» внутри панели даёт popstate, а возврат целого документа из
+  // кэша браузера — pageshow. Во втором случае могли пропустить подключение.
+  useEffect(() => {
+    let restoring = false;
+    const restore = (event: PageTransitionEvent | PopStateEvent) => {
+      const cached = "persisted" in event && event.persisted;
+      if (event.type === "pageshow" && !cached) return;
+      const data = useDataStore.getState();
+      if (restoring || !data.loaded || data.transactions.length) return;
+      const zen = useZenmoneyStore.getState();
+      if (!cached && !zen.token && !data.importMeta) return;
+      restoring = true;
+      void hydrateSafely("возврат к операциям", async () => {
+        if (cached) await zen.hydrate();
+        await restoreEmptyFeed();
+      }).finally(() => { restoring = false; });
+    };
+    window.addEventListener("popstate", restore);
+    window.addEventListener("pageshow", restore);
+    return () => {
+      window.removeEventListener("popstate", restore);
+      window.removeEventListener("pageshow", restore);
+    };
+  }, []);
   const hydrate = useDataStore((s) => s.hydrate);
   const loaded = useDataStore((s) => s.loaded);
   const [filtersReady, setFiltersReady] = useState(false);
@@ -415,7 +439,10 @@ function App() {
       schedule();
     });
     const unsubDeleted = useDeletedStore.subscribe((s, p) => {
-      if (s.deletedIds === p.deletedIds) return;
+      if (s.deletedIds === p.deletedIds) {
+        if (Object.keys(p.conflicts).some(id => !s.conflicts[id] && s.deletedSet.has(id))) schedule();
+        return;
+      }
       // Fire only when a NEW id was hidden (length grew) — not on
       // restore/clear, and not just because the set is non-empty.
       if (s.deletedIds.length <= p.deletedIds.length) return;

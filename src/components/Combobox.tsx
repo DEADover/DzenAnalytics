@@ -25,6 +25,9 @@ export interface ComboboxProps {
   /** Grouped variant — when present, supersedes `options`. */
   groups?: ComboboxGroup[];
   onChange: (v: string) => void;
+  /** Отличает выбор из списка от ввода того же текста. */
+  onSelectOption?: (value: string) => void;
+  matches?: (title: string, query: string) => boolean;
   placeholder?: string;
   /** Имя поля для экранного чтеца, если рядом нет связанного ярлыка. */
   ariaLabel?: string;
@@ -96,6 +99,8 @@ export function Combobox({
   options,
   groups,
   onChange,
+  onSelectOption,
+  matches = textMatches,
   placeholder,
   ariaLabel,
   maxHeight = "min(50vh, 320px)",
@@ -194,12 +199,12 @@ export function Combobox({
   }, [open, portal]);
 
   const filtered = useMemo(() => {
-    if (!filtering) return options;
+    if (groups || !filtering) return options;
     const q = query.trim().toLowerCase();
     if (!q) return options;
-    return options.filter((o) => textMatches(show(o), q));
+    return options.filter((o) => matches(show(o), q));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filtering, query, options, labelOf]);
+  }, [groups, filtering, query, options, labelOf, matches]);
 
   // Grouped variant: filter each group's items individually, then drop
   // empty groups so the header doesn't render for sections with no
@@ -210,11 +215,11 @@ export function Combobox({
     return groups
       .map((g) => ({
         label: g.label,
-        items: q ? g.items.filter((i) => textMatches(show(i), q)) : g.items,
+        items: q ? g.items.filter((i) => matches(show(i), q)) : g.items,
       }))
       .filter((g) => g.items.length > 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [groups, filtering, query, labelOf]);
+  }, [groups, filtering, query, labelOf, matches]);
 
   const popupHasItems = filteredGroups
     ? filteredGroups.length > 0
@@ -231,6 +236,7 @@ export function Combobox({
   function commit(next: string) {
     setQuery(show(next));
     onChange(next);
+    onSelectOption?.(next);
     setFiltering(false);
     setOpen(false);
   }

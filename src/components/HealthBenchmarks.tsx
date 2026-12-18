@@ -44,7 +44,7 @@ type BenchmarkId = keyof typeof HIDE_KEY;
 function hideBenchmark(id: BenchmarkId, title: string) {
   const { update } = useBenchmarksStore.getState();
   void update({ [HIDE_KEY[id]]: false });
-  toast(`«${title}» скрыт`, { undo: () => update({ [HIDE_KEY[id]]: true }) });
+  toast(`Скрыт показатель «${title}»`, { undo: () => update({ [HIDE_KEY[id]]: true }) });
 }
 const monthsOf = (n: number) => `${n} ${pluralRu(n, ["месяц", "месяца", "месяцев"])}`;
 

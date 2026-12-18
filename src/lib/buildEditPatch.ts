@@ -41,6 +41,7 @@ export interface EditForm {
   subcategory: string;
   extras: string[];
   payee: string;
+  payeeTouched?: boolean;
   comment: string;
   amount: string;
   currency: string;
@@ -142,12 +143,14 @@ export function buildEditPatch(tx: Transaction, form: EditForm, accountOf: Accou
     patch.extraCategories = extras;
   }
 
-  // Brand — single "Получатель" UI field maps to the brand field
-  // on the data model. Empty → null so display falls back to raw
-  // payee. The raw `payee` (bank-statement text) is preserved
-  // untouched as historical source-of-truth and never written here.
-  const nextBrand = payee.trim() || null;
-  if (norm(payee) !== norm(tx.brand ?? "")) patch.brand = nextBrand;
+  // В поле изначально показано название контрагента или текст из
+  // выписки. Изменение комментария не должно превращать этот текст
+  // в ссылку. Явный выбор одноимённого контрагента учитываем отдельно.
+  const before = norm(tx.brand) || norm(tx.payee);
+  const next = norm(payee);
+  if ((isDebt || kind !== "transfer") && (next !== before || (form.payeeTouched && next))) {
+    patch.brand = next || null;
+  }
 
   const nextComment = comment.trim();
   if (changed(nextComment, tx.comment)) patch.comment = nextComment;

@@ -30,8 +30,9 @@ test("перевод стал расходом: поля подсвечены, �
   await card.getByRole("button", { name: "Сохранить" }).click();
   await expect(card).toHaveCount(0);
 
-  await expect.poll(() => zen.pushes.length, { timeout: 10_000 }).toBeGreaterThan(0);
-  const sent = (zen.pushes.at(-1) as { transaction?: { comment: string | null; payee: string | null; merchant: string | null; tag: string[] | null }[] }).transaction ?? [];
-  const op = sent.find((t) => t.comment === "В накопления");
-  expect(op).toMatchObject({ payee: "Ларёк у дома", merchant: null, tag: ["tag-food"] });
+  const sent = () => zen.pushes.flatMap(p => p.transaction ?? []).find(t => t.comment === "В накопления");
+  await expect.poll(sent, { timeout: 10_000 }).toBeDefined();
+  const created = zen.pushes.flatMap(p => p.merchant ?? []);
+  expect(created).toMatchObject([{ title: "Ларёк у дома", id: expect.any(String) }]);
+  expect(sent()).toMatchObject({ payee: null, merchant: created[0].id, tag: ["tag-food"] });
 });

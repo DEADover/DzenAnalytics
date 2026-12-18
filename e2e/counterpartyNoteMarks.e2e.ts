@@ -42,6 +42,17 @@ test("значок заметки виден в ленте, «Топе» и др
   await withName.first().locator("[data-note-mark]").hover();
   await expect(page.getByText(NOTE)).toBeVisible();
 
+  // Выключатель скрывает пояснения к кнопкам, но не пользовательские заметки.
+  await page.mouse.move(5, 300);
+  await expect(page.getByText(NOTE)).toBeHidden();
+  await page.evaluate(async () => {
+    type Display = { useDisplayStore: { getState(): { setHints(on: boolean): Promise<void> } } };
+    const { useDisplayStore } = await (window as unknown as { __store(name: string): Promise<Display> }).__store("useDisplayStore");
+    await useDisplayStore.getState().setHints(false);
+  });
+  await withName.first().locator("[data-note-mark]").hover();
+  await expect(page.getByRole("tooltip").filter({ hasText: NOTE })).toBeVisible();
+
   // «Топ»: строка контрагента со значком.
   await go(page, "/top");
   await page.locator("main").getByRole("button", { name: "Контрагенты", exact: true }).click();

@@ -114,9 +114,10 @@ export function CounterpartyNoteButton({ name, className }: { name: string; clas
   return (
     <span ref={anchor} className={clsx("inline-flex", className)}>
       <Tooltip
+        data={!!note}
         content={
           open ? null : note ? (
-            <span className="block max-w-[18rem] whitespace-pre-line">{note.text}</span>
+            <span className="block max-w-[18rem] whitespace-pre-line [overflow-wrap:anywhere]">{note.text}</span>
           ) : (
             label
           )
@@ -170,7 +171,7 @@ export function CounterpartyNoteMark({ name }: { name: string }) {
   const note = useCounterpartyNote(name);
   if (!note) return null;
   return (
-    <Tooltip content={<span className="block max-w-[18rem] whitespace-pre-line">{note.text}</span>}>
+    <Tooltip data content={<span className="block max-w-[18rem] whitespace-pre-line [overflow-wrap:anywhere]">{note.text}</span>}>
       <span className="shrink-0 inline-flex text-accent" aria-label="Есть заметка" data-note-mark>
         <StickyNote className="w-3.5 h-3.5" />
       </span>

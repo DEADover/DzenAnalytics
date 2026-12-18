@@ -31,15 +31,9 @@
  * an ALREADY-FX row onto yet another different-currency account (a rare
  * triple-currency reshuffle that would need a fresh operational amount).
  *
- * Brand handling: Zenmoney has two counterparty fields on a transaction
- * — `merchant` (id-ref into the merchant dictionary, the curated brand
- * catalogue) and `payee` (free-text). When the user picks a name that
- * matches an existing merchant, we set `merchant`. When they type a
- * name that's NOT in the dictionary, we don't create a new merchant
- * entity (that has its own catalogue-side concerns); instead we store
- * the string into `payee` and clear `merchant`. Round-trip works:
- * after the next sync, the forward mapper sees `merchant: null` +
- * `payee: "MyCustomShop"` and surfaces it as the brand in the UI.
+ * Editors resolve names and queue new merchants before sending operations.
+ * Existing edits without a matching dictionary record still fall back to
+ * free-text payee. The push builder itself never creates merchants.
  *
  * Strategy: take the ORIGINAL `ZenTransaction` straight from cache and
  * apply only the fields the user actually touched. This preserves all
@@ -49,7 +43,8 @@
  */
 
 import { retryTransient } from "./zenRetry";
-import { pushDiff, ZenApiError, type PushPayload } from "./zenmoney";
+import { preferredMerchants } from "./payeeDirectory";
+import { fetchDiff, pushDiff, ZenApiError, type PushPayload } from "./zenmoney";
 import type {
   ZenAccount,
   ZenBudget,
@@ -62,12 +57,15 @@ import type {
 } from "./zenmoney";
 import type { ZenCache } from "./zenmoneyCache";
 import { NO_CATEGORY, SERVICE_CATEGORIES } from "./zenmoneyMap";
+import type { EditBases } from "./editBases";
+import { exactLink, exactMerchantIndex } from "./exactCounterparties";
 import type { TransactionEdit } from "../store/useEditsStore";
 import type { TxKind } from "../types";
 import { DEBT_TYPES } from "./accountType";
 import { bothAccountsAreDebt, DEBT_ACCOUNT_ERROR } from "./operationValidation";
 import { budgetTagPicker } from "./zenBudgets";
 import { sameEntry } from "./pushQueue";
+import { sameTransaction } from "./zenPushBatches";
 
 export interface PushItem {
   id: string;
@@ -217,17 +215,16 @@ function applyDateComment(zen: ZenTransaction, edit: TransactionEdit): void {
 }
 
 /**
- * Контрагент из правки — поле «Получатель» в карточке пишет его в `brand`.
- * Два пути:
- *   1) имя есть в справочнике контрагентов → ставим `merchant` его id, а
- *      `payee` не трогаем: там остаётся то, что напечатал банк;
- *   2) имени в справочнике нет → кладём его свободным текстом в `payee` и
- *      снимаем `merchant`. Сравнение учитывает регистр, чтобы сохранить
- *      введённое написание без создания записи в справочнике.
+ * Редактор передаёт в brand точное название из справочника, включая новые
+ * записи в очереди. Ставим merchant и сохраняем исходный текст payee.
+ * Для старых правок без записи в справочнике остаётся запасной вариант:
+ * сохранить название в payee и снять merchant.
  * Пустое поле — человек стёр контрагента: снимаем и `merchant`, и `payee`
  * (иначе снова всплыл бы текст из выписки — «стереть» имеется в виду не это).
  */
-function applyBrand(zen: ZenTransaction, edit: TransactionEdit, merchantsByTitle: Map<string, string>): void {
+export function applyBrand(
+  zen: Pick<ZenTransaction, "merchant" | "payee">, edit: TransactionEdit, merchantsByTitle: ReadonlyMap<string, string>
+): void {
   if (edit.payee !== undefined) zen.payee = edit.payee || null;
   if (edit.brand === undefined) return;
   const wanted = (edit.brand || "").trim();
@@ -556,7 +553,9 @@ export function buildPushItems(
    *  в ТОТ ЖЕ запрос, что и операции, поэтому ссылаться на их id можно уже
    *  сейчас — иначе «завести контрагента и поставить его в операцию» до первой
    *  отправки молча превращалось бы в свободный текст. */
-  newMerchants: { id: string; title: string }[] = []
+  newMerchants: { id: string; title: string }[] = [],
+  renames: Readonly<Record<string, string>> = {},
+  matches?: { bases: EditBases; deleted: string[]; merges: Record<string, string> }
 ): PushBuildResult {
   const transactionsById = new Map(cache.transactions.map((t) => [t.id, t]));
   const categories = indexTransactionTags(cache.tags);
@@ -567,7 +566,8 @@ export function buildPushItems(
   const accountsById = new Map(cache.accounts.map((a) => [a.id, a]));
   // Названия — только для правок без номера счёта (см. `pickAccount`).
   const accountsByTitle = accountsByTitleIndex(cache.accounts);
-  const merchantsByTitle = merchantIndex(cache.merchants, newMerchants, (title) => title.trim());
+  const merchantsByTitle = editedMerchantIndex(cache.merchants, newMerchants, renames, cache.transactions);
+  let exactIndex: ReturnType<typeof exactMerchantIndex> | undefined;
 
   const toPush: PushItem[] = [];
   const recreates: Resurrection[] = [];
@@ -606,14 +606,37 @@ export function buildPushItems(
   for (const [id, edit] of Object.entries(edits)) {
     const original = transactionsById.get(id);
     if (!original) {
-      skipped.push({ id, reason: "Операции больше нет в Дзен-мани — правка снята" });
+      skipped.push({ id, reason: "Операции больше нет в Дзен-мани — проверьте очередь" });
       gone.push(id);
       continue;
     }
     if (original.deleted) {
-      skipped.push({ id, reason: "Операция удалена в Дзен-мани — правка снята" });
+      skipped.push({ id, reason: "Операция удалена в Дзен-мани — проверьте очередь" });
       gone.push(id);
       continue;
+    }
+
+    const selected = matches?.bases[id]?.brand?.selectedMerchantId;
+    if (selected && edit.brand && merchantsByTitle.get(edit.brand.trim()) !== selected) {
+      skipped.push({ id, reason: "Справочник изменился. Выберите контрагента заново." });
+      continue;
+    }
+    const target = matches?.bases[id]?.brand?.exactMerchantId;
+    if (matches && target && edit.brand !== undefined) {
+      exactIndex ??= exactMerchantIndex(cache.merchants, {
+        created: newMerchants, renames, deleted: matches.deleted, merges: matches.merges,
+      });
+      // Повтор после потерянного ответа: облако уже могло принять этот id.
+      const link = exactLink(original.merchant === target ? { ...original, merchant: null } : original, exactIndex);
+      if (link?.merchant !== target || link.title !== edit.brand || edit.payee !== undefined || edit.kind === "transfer") {
+        skipped.push({ id, reason: "Точного совпадения больше нет. Проверьте контрагента в операции." });
+        continue;
+      }
+      // Автопривязка сама по себе не означает, что пользователь видел операцию.
+      if (Object.keys(edit).length === 1) {
+        toPush.push({ id, zen: { ...original, merchant: target, changed: stampSeconds } });
+        continue;
+      }
     }
 
     const origIsDebt =
@@ -1011,7 +1034,7 @@ export function buildPushItems(
     // Server uses `changed` for last-write-wins conflict resolution.
     // Setting it to "now" ensures our edit wins over anything older on
     // the server. (Conflicts where the cloud changed since our last sync
-    // are caught pre-push by detectConflicts; see useZenmoneyStore.)
+    // are checked before building the payload; see useZenmoneyStore.)
     // A time-of-day change routes to a recreate instead (see `emit`).
     emit(id, zen, original);
   }
@@ -1019,32 +1042,32 @@ export function buildPushItems(
   return { toPush, recreates, skipped, gone };
 }
 
-/**
- * Detect edits that would clobber a newer cloud version. Compares the
- * `changed` timestamp we last synced (in `cache`) against a FRESH cloud
- * diff fetched just before pushing. An edited id whose cloud `changed`
- * advanced since our sync is a conflict — pushing it would overwrite a
- * change made elsewhere (e.g. the phone app). Pure: callers fetch the
- * diff and apply it afterwards.
- *
- * @param editedIds ids of transactions with a pending local edit
- * @param cache     the PRE-merge cache (its `changed` = value at last sync)
- * @param fresh     transactions from a fresh `fetchDiff` since last sync
- * @returns set of ids that changed in the cloud since we synced
- */
-export function detectConflicts(
-  editedIds: string[],
-  cache: ZenCache,
-  fresh: ZenTransaction[]
-): Set<string> {
-  const cached = new Map(cache.transactions.map((t) => [t.id, t.changed ?? 0]));
-  const freshChanged = new Map(fresh.map((t) => [t.id, t.changed ?? 0]));
-  const out = new Set<string>();
-  for (const id of editedIds) {
-    const f = freshChanged.get(id);
-    if (f !== undefined && f > (cached.get(id) ?? 0)) out.add(id);
+/** После перезагрузки ответ на запись мог потеряться. Накладываемые на
+ * свежие данные правки, которые уже ничего не меняют, повторять не нужно.
+ * Проверяем только обновления на месте. У пересозданий меняется ID, а
+ * черновики и удаления сверяются отдельно. */
+export function reconcilePendingEdits(
+  built: PushBuildResult,
+  bases: EditBases,
+  verified: ZenCache | undefined,
+  deleted: ReadonlySet<string>,
+  drafts: Readonly<Record<string, ZenTransaction>>
+) {
+  const cloud = verified && built.toPush.length
+    ? new Map(verified.transactions.map(t => [t.id, t]))
+    : undefined;
+  const conflicts = new Set<string>();
+  for (const id of [...built.toPush.map(i => i.id), ...built.recreates.map(r => r.oldId), ...built.gone]) {
+    if (!deleted.has(id) && bases[id]?.conflict) conflicts.add(id);
   }
-  return out;
+  const confirmed: string[] = [];
+  const pending = built.toPush.filter(({ id, zen }) => {
+    if (deleted.has(id) || conflicts.has(id)) return false;
+    if (!cloud || id in drafts || !sameTransaction(zen, cloud.get(id), true)) return true;
+    confirmed.push(id);
+    return false;
+  });
+  return { confirmed, pending, conflicts };
 }
 
 /**
@@ -1257,6 +1280,8 @@ export interface DraftFields {
   /** Brand-or-free-text counterparty. Resolved to a merchant id when it
    *  matches the dictionary, else stored as a free-text payee. */
   payee?: string;
+  /** Уже выбранная запись, включая локальное переименование или дубль. */
+  merchantId?: string;
   comment?: string;
   /** Вторые категории новой операции — полными названиями (#69). */
   extraCategories?: string[];
@@ -1430,7 +1455,7 @@ export function buildDraftTransaction(
     return { skip: "У долга обязателен контрагент — укажите, с кем он" };
   }
   if (counterparty) {
-    const merchantId = merchantsByTitle.get(merchantKey(counterparty));
+    const merchantId = fields.merchantId ?? merchantsByTitle.get(merchantKey(counterparty));
     if (isDebtDraft) {
       zen.payee = counterparty;
       if (merchantId) zen.merchant = merchantId;
@@ -1486,6 +1511,24 @@ function merchantIndex(
     if (key && !map.has(key)) map.set(key, m.id);
   }
   return map;
+}
+
+/** Один и тот же выбор записи при отображении локальной правки и её отправке. */
+export function editedMerchantIndex(
+  cached: ZenMerchant[], created: NewCounterpartyDraft[], renames: Readonly<Record<string, string>> = {},
+  transactions: readonly ZenTransaction[] = []
+) {
+  // Новое имя доступно сразу. Старое нужно для правок, сделанных до
+  // переименования, если его ещё не заняла другая запись.
+  const exact = (title: string) => title.trim();
+  const current = cached.map(({ id, title }) => ({ id, title: exact(renames[id] ?? title) }));
+  const preferred = preferredMerchants(current, transactions, exact);
+  const index = merchantIndex([...preferred.values()], created, exact);
+  for (const { id, title } of cached) {
+    const key = exact(title);
+    if (renames[id] && key && !index.has(key)) index.set(key, id);
+  }
+  return index;
 }
 
 /**
@@ -1581,6 +1624,7 @@ export async function sendPush(
   serverTimestamp: number,
   payload: PushPayload,
   checkOn500 = false,
+  retryGuard?: { originals: ReadonlyMap<string, ZenTransaction>; stillPending: () => boolean },
 ): Promise<ZenDiffResponse> {
   // Debug aid: surface the full payload in DevTools so it's easy to
   // verify which fields actually landed in the request body. Disabled
@@ -1602,10 +1646,23 @@ export async function sendPush(
     }
     console.groupEnd();
   }
-  // Временный сбой (сеть, 5xx, 429) — ещё попытка. Безопасно: каждая
-  // запись уходит под своим id, и повтор обновляет принятое, а не заводит
-  // второе.
-  return retryTransient(() => pushDiff(token, serverTimestamp, payload), {
+  // Существующую операцию нельзя досылать вслепую после паузы:
+  // другое устройство могло изменить её уже после первой попытки.
+  let retrying = false;
+  return retryTransient(async () => {
+    if (retrying && retryGuard) {
+      const fresh = await fetchDiff(token, Math.max(0, serverTimestamp - 1));
+      const { originals, stillPending } = retryGuard;
+      const changed = fresh.transaction?.some(row =>
+        originals.has(row.id) && !sameTransaction(row, originals.get(row.id))) ||
+        fresh.deletion?.some(d => d.object === "transaction" && originals.has(d.id));
+      if (changed || !stillPending()) {
+        throw new Error("Во время ожидания данные изменились. Синхронизируйте данные и проверьте очередь.");
+      }
+    }
+    return pushDiff(token, serverTimestamp, payload);
+  }, {
+    onRetry: () => { retrying = true; },
     // У массовой правки ответ 500 мог прийти уже после записи части строк.
     shouldRetry: (e) => !(checkOn500 && e instanceof ZenApiError && e.status === 500),
   });
@@ -1759,13 +1816,8 @@ export interface NewCounterpartyDraft {
 }
 
 /**
- * Ключ, по которому контрагент считается «тем же самым».
- *
- * Пробелы по краям и регистр не различают записи — «пятёрочка» и «Пятёрочка»
- * это один магазин. А вот «ё» и «е» различают: иначе завести контрагента,
- * отличающегося одной буквой, стало бы нельзя. Один ключ на все места, где
- * имя ищут в справочнике, — иначе связывание при отправке и при сборке
- * черновика разъезжается, а разъехавшись, даёт вторую запись на то же имя.
+ * Простой ключ для импорта и черновиков без явного выбора.
+ * Ручной ввод в операциях сравниваем по payeeKey и передаём выбранный ID.
  */
 export function merchantKey(title: string | null | undefined): string {
   return (title || "").trim().toLowerCase();
@@ -1782,15 +1834,12 @@ export function buildNewMerchantsPush(
   stampSeconds: number
 ): ZenMerchant[] {
   const out: ZenMerchant[] = [];
-  // Два черновика с одним именем — это одна запись справочника: иначе в
-  // Дзен-мани приедут два одинаковых контрагента, и склеить их потом можно
-  // только вручную.
+  // Разные варианты регистра могут иметь свои ID и привязанные операции.
   const seen = new Set<string>();
   for (const m of items) {
     const title = m.title.trim();
-    const key = merchantKey(title);
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
+    if (!title || seen.has(title)) continue;
+    seen.add(title);
     out.push({ id: m.id, user, title, changed: stampSeconds });
   }
   return out;

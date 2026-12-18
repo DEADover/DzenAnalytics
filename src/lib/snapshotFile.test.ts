@@ -58,12 +58,12 @@ describe("readSnapshotFile", () => {
   it("битый gzip объясняет себя, а не падает как есть", async () => {
     // Первые два байта на месте, дальше мусор — так выглядит недокачанный файл.
     const broken = new Blob([new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 0x42, 0x42])]);
-    await expect(readSnapshotFile(broken)).rejects.toThrow(/скачался не полностью/);
+    await expect(readSnapshotFile(broken)).rejects.toThrow(/Не удалось распаковать архив/);
   });
 
   it("битый zip объясняет себя", async () => {
     const broken = new Blob([new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x42, 0x42])]);
-    await expect(readSnapshotFile(broken)).rejects.toThrow(/скачался не полностью/);
+    await expect(readSnapshotFile(broken)).rejects.toThrow(/Не удалось распаковать архив/);
   });
 
   it("пустой файл не считает сжатым", async () => {
@@ -100,12 +100,12 @@ describe("readSnapshotFile: что внутри архива", () => {
 
   it("два json — просит выбрать, а не берёт наугад", async () => {
     const b = zip({ "a.json": SNAP, "b.json": SNAP });
-    await expect(readSnapshotFile(b)).rejects.toThrow(/несколько json \(2\)/);
+    await expect(readSnapshotFile(b)).rejects.toThrow(/несколько файлов JSON \(2\)/);
   });
 
   it("нет json среди нескольких — говорит прямо", async () => {
     const b = zip({ "a.txt": "раз", "b.csv": "два" });
-    await expect(readSnapshotFile(b)).rejects.toThrow(/нет json/);
+    await expect(readSnapshotFile(b)).rejects.toThrow(/нет файла JSON/);
   });
 
   it("пустой архив не выдаёт за снимок", async () => {

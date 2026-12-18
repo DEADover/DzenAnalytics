@@ -52,7 +52,7 @@ import {
   CategoryDeleteModal,
   type ReplacementOption,
 } from "./CategoryDeleteModal";
-import { InfoPopover } from "./InfoPopover";
+import { InfoPopover, InfoTerm } from "./InfoPopover";
 import { CountSortHeader, type SortMode } from "./CountSortHeader";
 import { SectionEmpty } from "./SectionEmpty";
 import { SearchInput } from "./SearchInput";
@@ -401,10 +401,7 @@ export function CategoryManager() {
   if (tags === null) {
     return (
       <p className="text-sm text-muted">
-        Управление категориями (название, тип, иерархия, цвет, значок,
-        обязательность, создание) доступно, только когда подключён Дзен-мани, — нужен
-        живой список категорий и синхронизация. Подключите Дзен-мани в
-        настройках.
+        Чтобы добавлять и редактировать категории, подключите Дзен-мани в настройках.
       </p>
     );
   }
@@ -423,46 +420,34 @@ export function CategoryManager() {
           endAction={
             <InfoPopover label="Как это работает">
               <p>
-                Кнопка <strong className="text-text">карандаша</strong> (или
-                двойной клик по строке) открывает редактирование: <strong className="text-text">название</strong>,{" "}
-                <strong className="text-text">тип</strong> (расходная/доходная),{" "}
-                <strong className="text-text">родительская категория</strong>,{" "}
-                <strong className="text-text">цвет</strong>,{" "}
-                <strong className="text-text">значок</strong> и{" "}
-                <strong className="text-text">обязательность</strong>. Кнопка{" "}
-                <strong className="text-text">«Добавить»</strong> создаёт новую
-                категорию или подкатегорию. Всё копится локально и уходит в
-                Дзен-мани при отправке правок.
+                Нажмите <InfoTerm>«Добавить»</InfoTerm>, чтобы создать категорию.
+                Чтобы создать подкатегорию, укажите родительскую категорию. Например, для «Такси» выберите «Транспорт».
               </p>
               <p>
-                Кнопка архива меняет статус категории или подкатегории.
-                Операции остаются в истории, а статус отправляется в Дзен-мани вместе с правками.
+                Чтобы изменить категорию, нажмите на карандаш или дважды щёлкните по строке.
+                Можно изменить название, цвет и значок, а также выбрать тип категории — расходы, доходы или оба варианта.
               </p>
               <p>
-                <strong className="text-text">Корзина</strong> удаляет категорию.
-                Перед этим спросим, куда перенести её операции — в другую
-                категорию или оставить без категории. Удаление корневой
-                категории забирает с собой и подкатегории: в Дзен-мани
-                подкатегория не может остаться без родителя.
+                <InfoTerm>«Обязательность»</InfoTerm> помогает разделить расходы на необходимые и необязательные
+                в отчёте <Link to="/50-30-20" className="text-accent hover:underline">50/30/20</Link> и при оценке финансового здоровья.
+                По умолчанию расходы считаются обязательными.
               </p>
               <p>
-                <strong className="text-text">«Обязательность»</strong> — справочный
-                столбец: по умолчанию категории обязательные, необязательными вы
-                помечаете исключения (кафе, развлечения). Используется в правиле{" "}
-                <Link to="/50-30-20" className="text-accent hover:underline">
-                  50/30/20
-                </Link>{" "}
-                и в оценке финансового здоровья.
+                Нажмите на <InfoTerm>число операций</InfoTerm>, чтобы открыть их список. В него входят
+                и операции всех подкатегорий.
               </p>
               <p>
-                <strong className="text-text">«В аналитике»</strong> позволяет
-                <strong className="text-text"> исключить</strong> категорию из
-                сводных виджетов (Цели и FIRE, Здоровье, Что-если, Год в цифрах,
-                Дайджест) — удобно для оборотов, взаимозачётов и возмещений.
-                Исключение корневой категории охватывает и подкатегории. Первая
-                строка, <strong className="text-text">«Без категории»</strong>, —
-                операции, которым категорию ещё не назначили: их тоже можно
-                исключить. Настройка локальная, в облако не уходит.
+                В столбце <InfoTerm>«В аналитике»</InfoTerm> нажмите на значок глаза, чтобы исключить
+                категорию вместе с подкатегориями из сводных отчётов. Так же можно исключить операции
+                без категории. Настройка действует только для разреза «{slice.name}» и не отправляется в Дзен-мани.
+              </p>
+              <p>
+                <InfoTerm>Архив</InfoTerm> сохраняет историю операций. Категорию и каждую
+                подкатегорию можно по отдельности отправить в архив и вернуть из него.
+              </p>
+              <p>
+                <InfoTerm>При удалении</InfoTerm> категории удаляются и её подкатегории.
+                Сами операции сохранятся. Их можно перенести в другую категорию или оставить без категории.
               </p>
             </InfoPopover>
           }
@@ -477,7 +462,7 @@ export function CategoryManager() {
           <button
             onClick={resetEdits}
             className="text-xs flex items-center gap-1 text-muted hover:text-text shrink-0"
-            title="Сбросить несохранённые правки (облако не меняется)"
+            title="Отменить все изменения категорий, которые ещё не отправлены в Дзен-мани"
           >
             <RotateCcw className="w-3.5 h-3.5" /> Сбросить
           </button>
@@ -555,8 +540,8 @@ export function CategoryManager() {
                     onToggle={() => toggleExcluded(NO_CATEGORY)}
                     title={
                       noCategoryExcluded
-                        ? `Операции без категории не учитываются в аналитике (Разрез «${slice.name}»)`
-                        : `Операции без категории учитываются в аналитике (Разрез «${slice.name}»)`
+                        ? `Вернуть операции без категории в сводные отчёты для разреза «${slice.name}»`
+                        : `Исключить операции без категории из сводных отчётов для разреза «${slice.name}»`
                     }
                     label={
                       noCategoryExcluded
@@ -595,7 +580,7 @@ export function CategoryManager() {
                           : { label: "Удалить категорию", icon: Trash2, danger: true, run: () => void onDelete(root) },
                       ])}
                       onDoubleClick={(e) => onRowDoubleClick(e, root)}
-                      title={rDeleted ? undefined : "Двойной клик — редактирование"}
+                      title={rDeleted ? undefined : "Дважды щёлкните по строке, чтобы изменить категорию"}
                       className={clsx(
                         "flex items-center gap-3 px-3 py-1.5 hover:bg-panel2/40 select-none",
                         rDeleted && "opacity-50"
@@ -652,8 +637,8 @@ export function CategoryManager() {
                         onToggle={() => toggleExcluded(root.title)}
                         title={
                           rExcluded
-                            ? `Не учитывается в аналитике вместе с подкатегориями (Разрез «${slice.name}»)`
-                            : `Учитывается в аналитике (Разрез «${slice.name}»)`
+                            ? `Вернуть категорию в сводные отчёты для разреза «${slice.name}»`
+                            : `Исключить категорию${hasKids ? " и её подкатегории" : ""} из сводных отчётов для разреза «${slice.name}»`
                         }
                         label={rExcluded ? "Вернуть категорию в аналитику" : "Исключить категорию из аналитики"}
                       />
@@ -726,7 +711,7 @@ export function CategoryManager() {
                                   : { label: "Удалить подкатегорию", icon: Trash2, danger: true, disabled: rDeleted, run: () => void onDelete(c) },
                               ])}
                               onDoubleClick={(e) => onRowDoubleClick(e, c)}
-                              title={cDeleted ? undefined : "Двойной клик — редактирование"}
+                              title={cDeleted ? undefined : "Дважды щёлкните по строке, чтобы изменить подкатегорию"}
                               className={clsx(
                                 "flex items-center gap-3 pl-2 pr-3 py-1.5 hover:bg-panel2/40 select-none",
                                 cDeleted && "opacity-50"
@@ -790,10 +775,10 @@ export function CategoryManager() {
                                 onToggle={() => toggleExcluded(cKey)}
                                 title={
                                   rExcluded
-                                    ? "Исключена вместе с родительской категорией"
+                                    ? "Сначала верните родительскую категорию в аналитику"
                                     : cOwnExcluded
-                                      ? `Не учитывается в аналитике (Разрез «${slice.name}»)`
-                                      : `Учитывается в аналитике (Разрез «${slice.name}»)`
+                                      ? `Вернуть подкатегорию в сводные отчёты для разреза «${slice.name}»`
+                                      : `Исключить подкатегорию из сводных отчётов для разреза «${slice.name}»`
                                 }
                                 label={
                                   cExcluded
@@ -827,7 +812,7 @@ export function CategoryManager() {
                                     disabled={rDeleted}
                                     title={
                                       rDeleted
-                                        ? "Удалится вместе с родительской категорией"
+                                        ? "Подкатегория будет удалена вместе с родительской категорией"
                                         : "Удалить подкатегорию"
                                     }
                                     aria-label="Удалить подкатегорию"

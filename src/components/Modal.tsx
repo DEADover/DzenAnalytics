@@ -71,6 +71,7 @@ export function Modal({
   onClose,
   busy = false,
   width = "lg",
+  side = false,
   label,
   describedBy,
   tone = "default",
@@ -86,6 +87,7 @@ export function Modal({
   /** Идёт работа — Escape, клик мимо и крестик не закрывают окно. */
   busy?: boolean;
   width?: keyof typeof WIDTH;
+  side?: boolean;
   /** Подпись для скринридера, если в окне нет `ModalHeader`. */
   label?: string;
   /** id текста, поясняющего окно, — у подтверждений это вопрос целиком. */
@@ -223,7 +225,8 @@ export function Modal({
         // Подложка — ровное затемнение без размытия: `backdrop-blur` на весь
         // экран поверх графиков заставлял Chromium на кадр показывать белый
         // фон корня при открытии.
-        "fixed inset-0 flex items-center justify-center p-4 bg-black/50 animate-fade",
+        "fixed inset-0 flex items-center p-4 bg-black/50 animate-fade",
+        side ? "justify-end" : "justify-center",
         layer === "confirm" ? "z-[100]" : "z-[60]"
       )}
       onMouseDown={(e) => {
@@ -248,6 +251,7 @@ export function Modal({
         className={clsx(
           "w-full flex flex-col max-h-[calc(100dvh-2rem)] rounded-2xl border bg-panel shadow-2xl outline-none animate-modal-in",
           WIDTH[width],
+          side && "h-full",
           tone === "danger"
             ? "border-expense/40"
             : tone === "warning"

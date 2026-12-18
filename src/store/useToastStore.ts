@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { useDisplayStore } from "./useDisplayStore";
 import { holdPush, releasePush } from "../lib/pushHold";
 
 /**
@@ -16,6 +17,13 @@ export interface Toast {
   text: string;
   /** Вернуть всё как было. Есть — на плашке кнопка «Отменить». */
   undo?: () => Promise<void> | void;
+  /** Что именно вернулось после нажатия «Отменить». */
+  undoMessage?: string;
+  detail?: string;
+  /** Для возврата уже отменённых правок кнопка называется «Восстановить». */
+  restoreMessage?: string;
+  /** Отложенная запись разрешена только после закрытия плашки без отмены. */
+  onDismiss?: (apply: boolean) => void;
   action?: { label: string; run: () => void };
   /** Итог: «ok» — галочка, «err» — предупреждение. Нет — без значка. */
   tone?: "ok" | "err";
@@ -25,16 +33,10 @@ export interface Toast {
   duration: number;
 }
 
-export interface ToastOptions {
-  action?: Toast["action"];
-  undo?: Toast["undo"];
-  tone?: Toast["tone"];
+export interface ToastOptions extends Pick<Toast, "action" | "undo" | "undoMessage" | "detail" | "restoreMessage" | "onDismiss" | "tone" | "aboveModal"> {
   duration?: number;
-  aboveModal?: boolean;
 }
 
-/** С «Отменить» плашка висит дольше: её надо успеть прочитать и решить. */
-export const UNDO_MS = 5000;
 const PLAIN_MS = 2500;
 /** Итог синхронизации — как и прежде под кнопками шапки. */
 const RESULT_MS = 5000;
@@ -45,6 +47,7 @@ interface ToastState {
   toast: Toast | null;
   /** Простое сообщение, пришедшее, пока висела плашка с отменой. */
   queued: Toast | null;
+  undoing: boolean;
   show: (text: string, opts?: ToastOptions) => void;
   dismiss: (id?: number) => void;
   /** Нажали «Отменить» (кнопкой или ⌘Z). */
@@ -53,52 +56,67 @@ interface ToastState {
 
 let seq = 0;
 
-function durationOf(opts?: ToastOptions): number {
+function durationOf(text: string, opts?: ToastOptions): number {
   if (opts?.duration) return opts.duration;
-  if (opts?.undo) return UNDO_MS;
+
   if (opts?.tone === "err") return ERROR_MS;
-  if (opts?.tone === "ok") return RESULT_MS;
+  if (opts?.tone === "ok" || text.length > 55) return RESULT_MS;
   return PLAIN_MS;
 }
 
 export const useToastStore = create<ToastState>((set, get) => ({
   toast: null,
   queued: null,
+  undoing: false,
 
   show: (text, opts) => {
-    const next: Toast = { id: ++seq, text, ...opts, duration: durationOf(opts) };
-    // Простое сообщение не сбивает плашку с отменой — ждёт своей очереди.
-    if (!next.undo && get().toast?.undo) {
+    // Длительность фиксируем при показе. При нуле остаётся обычное уведомление
+    // без кнопки, перехвата Ctrl+Z и удержания автоотправки.
+    const undoMs = opts?.undo ? useDisplayStore.getState().undoSeconds * 1000 : 0;
+    const next: Toast = {
+      id: ++seq, text, ...opts, undo: undoMs ? opts?.undo : undefined,
+      duration: undoMs || durationOf(text, opts),
+    };
+    const { toast: current, queued, undoing } = get();
+    // Успех фоновой операции не должен вытеснить ожидающее предупреждение.
+    if (!next.undo && current?.undo) {
+      if (queued?.tone === "err" && next.tone !== "err") return;
       set({ queued: next });
       return;
     }
-    // Пока можно отменить, автоматическая отправка ждёт — столько, сколько
-    // плашка на экране, с паузой на наведении (см. lib/pushHold). Новая
-    // плашка без отмены сменила прежнюю — прежнее действие стало
-    // окончательным, ждать больше нечего.
+    current?.onDismiss?.(false);
+    // При долгом наведении и в фоновой вкладке отсчёт может занять больше
+    // минуты. Отпускаем отправку только вместе с возможностью отмены.
     if (next.undo) holdPush();
-    else releasePush();
-    set({ toast: next });
+    else if (!undoing) releasePush();
+    set({ toast: next, queued: queued?.tone === "err" || next.undo ? queued : null });
   },
 
   dismiss: (id) => {
     const cur = get().toast;
     if (!cur || (id !== undefined && cur.id !== id)) return;
-    if (cur.undo) releasePush();
+    cur.onDismiss?.(true);
+    if (cur.undo && !get().undoing) releasePush();
     const queued = get().queued;
     set({ toast: queued, queued: null });
   },
 
   runUndo: async () => {
     const cur = get().toast;
-    if (!cur?.undo) return;
+    if (!cur?.undo || get().undoing) return;
     // Плашку убираем сразу: второй клик не должен отменить дважды.
-    set({ toast: null });
+    set({ toast: null, undoing: true });
     try {
       await cur.undo();
-      get().show("Отменено");
+      // Пока шла запись, пользователь мог уже выполнить новое действие.
+      if (!get().toast) get().show(cur.restoreMessage ?? cur.undoMessage ?? "Отменено");
+    } catch {
+      get().show(cur.restoreMessage ? "Не удалось восстановить данные. Проверьте изменения." : "Не удалось отменить действие. Проверьте изменения.", {
+        tone: "err", aboveModal: true,
+      });
     } finally {
-      releasePush();
+      set({ undoing: false });
+      if (!get().toast?.undo) releasePush();
     }
   },
 }));
@@ -106,4 +124,13 @@ export const useToastStore = create<ToastState>((set, get) => ({
 /** Короткий вызов из обработчиков. */
 export function toast(text: string, opts?: ToastOptions): void {
   useToastStore.getState().show(text, opts);
+}
+
+/** Пока доступна отмена, правок нет даже в очереди других вкладок.
+ * Если другая плашка вытеснила эту до конца отсчёта, запись отменяется. */
+export function waitForUndoWindow(text: string): Promise<boolean> {
+  if (!useDisplayStore.getState().undoSeconds) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    toast(text, { undo: () => resolve(false), onDismiss: resolve });
+  });
 }

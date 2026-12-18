@@ -8,6 +8,7 @@
  */
 
 import type { PushMode, SyncStatus } from "../store/useZenmoneyStore";
+import type { ZenDeletion, ZenTransaction } from "./zenmoney";
 import { nextAutoRetryAt, type SyncFailure } from "./syncDiagnostics";
 
 /** Как часто перепроверять, пока отправку что-то держит, мс. */
@@ -86,11 +87,29 @@ export function canSkipEmptySync(a: {
   return a.hasCache && a.backfill === 0 && a.diffEmpty && a.haveTransactions && a.feedCurrent;
 }
 
-/** Строка журнала об удачной синхронизации. */
-export function syncSummary(isFull: boolean, changed: number, deleted: number, fmt: (n: number) => string): string {
+/** Удаление может прийти и в transaction, и в deletion. Не считаем его обновлением. */
+export function syncCounts(diff: {
+  deletion?: Pick<ZenDeletion, "object" | "id">[];
+  transaction: Pick<ZenTransaction, "id" | "deleted">[];
+}) {
+  const removed = new Set((diff.deletion ?? []).map(d => d.object + ":" + d.id));
+  for (const t of diff.transaction ?? []) if (t.deleted) removed.add("transaction:" + t.id);
+  let changed = 0;
+  for (const t of diff.transaction ?? []) if (!removed.has("transaction:" + t.id)) changed++;
+  let deletedTransactions = 0;
+  for (const key of removed) if (key.startsWith("transaction:")) deletedTransactions++;
+  return { changed, deleted: removed.size, deletedTransactions };
+}
+
+/** Удаляться могут также счета, категории и другие записи. */
+export function syncSummary(isFull: boolean, changed: number, deleted: number, fmt: (n: number) => string, conflicts = 0, other = false): string {
+  if (conflicts) return `Конфликтов: ${fmt(conflicts)} · Проверьте очередь отправки`;
   if (isFull) return "Загружено заново";
-  if (changed === 0 && deleted === 0) return "Без изменений";
-  return `+${fmt(changed)} новых/изменённых${deleted > 0 ? `, ${fmt(deleted)} удалено` : ""}`;
+  if (changed === 0 && deleted === 0) return other ? "Данные обновлены" : "Без изменений";
+  return [
+    changed && `Получено операций: ${fmt(changed)}`,
+    deleted && `Удалено записей: ${fmt(deleted)}`,
+  ].filter(Boolean).join(" · ");
 }
 
 /** Удачная синхронизация обнуляет серию ошибок, саму запись оставляет. */
