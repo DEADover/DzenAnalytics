@@ -16,6 +16,7 @@ export function FormField({
   hint,
   attention,
   className,
+  labelClassName,
   children,
 }: {
   label: string;
@@ -30,6 +31,7 @@ export function FormField({
   attention?: { text: string; title?: string; required?: boolean };
   /** Классы обёртки — например, `flex-1 flex flex-col`, чтобы поле тянулось. */
   className?: string;
+  labelClassName?: string;
   children: ReactNode;
 }) {
   const labelId = useId();
@@ -46,7 +48,7 @@ export function FormField({
   });
   return (
     <div ref={boxRef} className={clsx("min-w-0", className, attention?.required && "field-attention")}>
-      <div className="flex items-center gap-1.5 mb-1 min-w-0 whitespace-nowrap">
+      <div className={clsx("flex items-center gap-1.5 mb-1 min-w-0 whitespace-nowrap", labelClassName)}>
         {/* «ⓘ» — внутри ярлыка, его шрифтом: отдельным значком он был выше
             строки ярлыка, и поле съезжало ниже соседних. */}
         <span className="label flex items-center gap-1">

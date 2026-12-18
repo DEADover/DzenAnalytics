@@ -8,7 +8,11 @@ export function DirectoryHeader({column, sort, onChange}: {
 }) {
   const active = sort.key === column;
   const first = column === "title" || column === "category" ? "asc" : "desc";
-  return <SortButton label={labels[column]} sort={{
+  const label = column === "count" ? <>
+    <span className="max-sm:sr-only">{labels.count}</span>
+    <span aria-hidden className="sm:hidden">Опер.</span>
+  </> : labels[column];
+  return <SortButton label={label} sort={{
     active, dir: active ? sort.dir : first,
     onToggle: () => onChange(!active ? {key: column, dir: first}
       : sort.dir === first ? {key: column, dir: first === "asc" ? "desc" : "asc"}

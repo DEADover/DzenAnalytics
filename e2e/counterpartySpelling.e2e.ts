@@ -72,7 +72,7 @@ test("поиск с начала слова группирует вариант�
   await payee.fill("арке");
   await expect(dialog.getByRole("option")).toHaveCount(0);
   await payee.fill("Яндекс Маркет");
-  await expect(dialog.getByText("Без привязки", { exact: true })).toBeVisible();
+  await expect(dialog.getByRole("button", {name:"Привязать к контрагенту"})).toBeVisible();
   await dialog.getByRole("option", { name: "ЯНДЕКС-МАРКЕТ", exact: true }).click();
   await dialog.getByRole("button", { name: "Сохранить", exact: true }).click();
   await page.locator('button[title="Отправить изменения в Дзен-мани"]').click();

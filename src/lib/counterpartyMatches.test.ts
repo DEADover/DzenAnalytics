@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { applyCounterpartyExclusions, findCounterpartyMatches, parseCounterpartyPairs, suggestPayees, transferMatcher } from "./counterpartyMatches";
+import { applyCounterpartyExclusions, findCounterpartyMatches, parseCounterpartyPairs, pendingNames, suggestPayees, transferMatcher } from "./counterpartyMatches";
+
+it("повторный выбор нового контрагента сохраняет написание первого названия", () => {
+  const names = pendingNames([
+    {title:"Маяк", id:"existing"}, {title:"Кафе", ambiguous:true}, {title:" "},
+    {title:"Ёж и кот"}, {title:" ЕЖ  И КОТ "},
+  ]);
+  expect([...names]).toEqual([["еж и кот", "Ёж и кот"]]);
+});
 
 function rows(...titles: string[]) {
   return titles.map((title, i) => ({ id: String(i), title, count: i + 1, txIds: [] as string[] }));

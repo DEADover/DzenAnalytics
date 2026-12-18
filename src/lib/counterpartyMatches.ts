@@ -36,6 +36,17 @@ export function dupKey(title: string): string {
   return title.trim().toLowerCase().replace(/ё/g, "е").replace(/\s+/g, " ");
 }
 
+/** Названия для повторного выбора до создания записей в справочнике. */
+export function pendingNames(choices: Iterable<{ title: string; id?: string; ambiguous?: boolean }>) {
+  const names = new Map<string, string>();
+  for (const choice of choices) {
+    if (choice.id || choice.ambiguous) continue;
+    const key = dupKey(choice.title);
+    if (key && !names.has(key)) names.set(key, choice.title);
+  }
+  return names;
+}
+
 const exactKey = (s: string) => s.toLowerCase().trim().replace(/\s+/gu, " ");
 
 function transliterate(title: string) {

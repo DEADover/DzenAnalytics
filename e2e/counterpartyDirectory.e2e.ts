@@ -116,6 +116,15 @@ test("все записи группы можно выбрать и снять, 
   await expect(checked).toHaveCount(0);
   await expect(box.getByRole("radio", {checked: true})).toHaveCount(0);
   await expect(box.getByText("Объединить", {exact: true})).toBeDisabled();
+  await box.getByLabel("Объединить «ВкусВилл»").check();
+  await box.getByLabel("Объединить «VKUSVILL 106»").check();
+  await expect(box.getByLabel("Оставить «VKUSVILL 106»")).toBeChecked();
+  await box.getByLabel("Объединить «VKUSVILL 107»").check();
+  await expect(box.getByLabel("Оставить «VKUSVILL 106»")).toBeChecked();
+  await box.getByLabel("Объединить «VKUSVILL 106»").uncheck();
+  await expect(primary).toBeChecked();
+  await box.getByLabel("Объединить «ВкусВилл»").uncheck();
+  await box.getByLabel("Объединить «VKUSVILL 107»").uncheck();
   await page.setViewportSize({width: 390, height: 720});
   await all.click();
   await expect(checked).toHaveCount(8);
@@ -139,9 +148,10 @@ test("похожие без автовыбора, ручной выбор осн
   await page.getByRole("button", { name: /^Похожие/ }).click();
   await expect(page.getByText("Совпадает основная часть названия")).toBeVisible();
   await expect(page.getByText("Объединить все")).toHaveCount(0);
-  const hint = page.getByText(/^Отметьте записи и выберите, какую оставить\./);
-  await expect(hint).not.toContainText("На отмену");
-  if (shots) await hint.locator("..").screenshot({path: shots + "/suggestions.png", animations: "disabled"});
+  const header = page.locator("[data-directory-summary]");
+  await expect(header.getByRole("button", {pressed:true})).toHaveText(/^Похожие/);
+  await expect(header).not.toContainText("На отмену");
+  if (shots) await header.locator("..").screenshot({path: shots + "/suggestions.png", animations: "disabled"});
   const box = matchGroups(page);
   await expect(box.getByRole("checkbox", { checked: true })).toHaveCount(0);
   await box.getByLabel("Объединить «Пятёрочка»").check();
@@ -163,18 +173,76 @@ test("похожие без автовыбора, ручной выбор осн
   ]);
 });
 
+test("проверка объединения разделяет итог и перенос, отмена не меняет справочник", async ({page, zen}) => {
+  const titles = ["Яндекс Маркет", "Яндекс.Сплит"];
+  directory(zen, titles);
+  const base = zen.patchFull!;
+  zen.patchFull = diff => {
+    const data = base(diff);
+    const [keep, source] = data.transaction;
+    return {...data, transaction: [keep, source, {...source, id:"extra-1"}, {...source, id:"extra-2"}]};
+  };
+  await connectZen(page, path);
+  await setPushMode(page, "auto");
+  await page.evaluate(async () => {
+    type Display = { useDisplayStore: { getState(): { setUndoSeconds(seconds: number): Promise<void> } } };
+    const store = (window as unknown as {__store: (name:string) => Promise<Display>}).__store;
+    const {useDisplayStore} = await store("useDisplayStore");
+    await useDisplayStore.getState().setUndoSeconds(0);
+  });
+  for (const title of titles) await select(page, title).check();
+  await bulk(page).getByText("Объединить", {exact:true}).click();
+  await expect(dialog(page).getByLabel("Оставить «Яндекс.Сплит»")).toBeChecked();
+  await dialog(page).getByLabel("Оставить «Яндекс Маркет»").check();
+  await dialog(page).getByText("Объединить (2)").click();
+  const review = page.getByRole("dialog", {name:"Проверка объединения"});
+  await expect(review.getByText(titles[0], {exact:true})).toBeVisible();
+  await expect(review.getByText("4 операции")).toBeVisible();
+  await expect(review.getByRole("row", {name:/Яндекс.Сплит/})).toContainText("3 операции");
+  await expect(review).not.toContainText(/Быстрая отмена|На отмену|отправ|Дзен-мани/i);
+  for (const width of [1280, 320]) {
+    await page.setViewportSize({width, height: 720});
+    const body = review.locator("#confirm-dialog-message");
+    expect(await body.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    if (shots) await review.screenshot({path: shots + "/merge-review-" + width + ".png", animations:"disabled"});
+  }
+  await page.keyboard.press("Escape");
+  await expect(review).toHaveCount(0);
+  expect(await merges(page)).toEqual({});
+  expect(zen.pushStarts).toBe(0);
+});
+
+test("массовое объединение показывает отдельный итог для каждой группы", async ({page, zen}) => {
+  directory(zen, ["Кофейня", "Кофейня", "Аптека", "Аптека", "Аптека"]);
+  await connectZen(page, path);
+  await setPushMode(page, "off");
+  await showDirectoryView(page, "Дубли");
+  await page.getByRole("button", {name: "Объединить все"}).click();
+  const review = dialog(page);
+  await expect(review).toContainText("2 группы");
+  await expect(review).toContainText("Удалим 3 записи");
+  await expect(review).toContainText("Перенесём 3 операции");
+  await expect(review.getByRole("table")).toHaveCount(2);
+  await expect(review.getByText("2 операции", {exact:true})).toBeVisible();
+  await expect(review.getByText("3 операции", {exact:true})).toBeVisible();
+  await expect(review).not.toContainText(/Быстрая отмена|На отмену|отправ|на этом устройстве/i);
+  if (shots) await review.screenshot({path: shots + "/merge-bulk.png", animations:"disabled"});
+  await review.getByRole("button", {name:"Отмена"}).click();
+  expect(await merges(page)).toEqual({});
+});
+
 test("массовое объединение касается только одинаковых, каждую правку можно снять с очереди", async ({ page, zen }) => {
   directory(zen, shops);
   await connectZen(page, path);
   await setPushMode(page, "manual");
   await showDirectoryView(page, "Дубли");
   await page.getByRole("button", { name: "Объединить все" }).click();
-  await expect(dialog(page)).toContainText("Групп: 1");
+  await expect(dialog(page)).toContainText("1 группа");
   await dialog(page).getByRole("button", { name: "Объединить", exact: true }).click();
   await page.mouse.move(0, 0);
   await expect.poll(() => merges(page), { timeout: 12000 }).toEqual({ "m-4": "m-3" });
   await expect(page.getByRole("button", { name: "Объединить все" })).toBeDisabled();
-  await showDirectoryView(page, "Все записи");
+  await showDirectoryView(page, "Все контрагенты");
   await page.getByRole("button", { name: "Отменить объединение" }).click();
   await expect.poll(() => merges(page)).toEqual({});
   expect(zen.pushStarts).toBe(0);
@@ -199,7 +267,7 @@ test("выбор при разных запросах, объединение в
   await page.getByRole("button", {name: "Отменить", exact: true}).click();
   await expect(page.getByText("Отменено", {exact: true})).toBeVisible();
   expect(await merges(page)).toEqual({});
-  await bulk(page).getByText("Перенести операции").click();
+  await bulk(page).getByRole("button", {name: "Перенести операции"}).click();
   const list = box.getByRole("region", { name: "Контрагенты для переноса" });
   const apply = box.getByText("Перенести и объединить");
   await expect(apply).toBeDisabled();
@@ -269,7 +337,7 @@ test("поиск не скрывает дубли при создании, у ч
   await box.getByLabel("Название").fill("Доставка цветов");
   await box.getByText("Создать").click();
   await select(page, "Василёк").check();
-  await bulk(page).getByText("Перенести операции").click();
+  await bulk(page).getByRole("button", {name: "Перенести операции"}).click();
   const draft = box.getByRole("button", { name: /Доставка цветов/ });
   await expect(draft).toBeDisabled();
   await expect(draft).toContainText("Сначала отправьте в Дзен-мани");
@@ -277,7 +345,7 @@ test("поиск не скрывает дубли при создании, у ч
   await box.getByText("Отмена").click();
   await search(page).clear();
   await select(page, "Доставка цветов").check();
-  await expect(bulk(page).getByText("Перенести операции")).toBeDisabled();
+  await expect(bulk(page).getByRole("button", {name: "Перенести операции"})).toBeDisabled();
   await expect(bulk(page).getByText("Объединить")).toBeDisabled();
   await bulk(page).getByText("Удалить").click();
   await expect(box.getByRole("button", {name: "Удалить", exact: true})).toBeDisabled();
@@ -350,7 +418,7 @@ test("перенос не выполняется, если во время от�
   await connectZen(page, path);
   await setPushMode(page, "manual");
   await select(page, "Ягодка").check();
-  await bulk(page).getByText("Перенести операции").click();
+  await bulk(page).getByRole("button", {name: "Перенести операции"}).click();
   await dialog(page).getByRole("button", {name: /Фруктовый сад/}).click();
   await dialog(page).getByText("Перенести и объединить").click();
   await dialog(page).filter({hasText:"Проверка объединения"}).getByRole("button",{name:"Объединить",exact:true}).click();
@@ -384,7 +452,7 @@ test("массовый перенос к другому контрагенту �
   await setPushMode(page, "auto");
   await search(page).fill("магазин");
   await page.getByLabel("Выделить все", {exact: true}).check();
-  await bulk(page).getByText("Перенести операции").click();
+  await bulk(page).getByRole("button", {name: "Перенести операции"}).click();
   const box = dialog(page);
   await box.getByPlaceholder("Поиск по всему справочнику…").fill("Пятёрочка");
   await box.getByRole("button", {name: /PYATEROCHKA/}).click();
@@ -428,6 +496,9 @@ test("массовый перенос и объединение доступны
   await expect(bulk(page)).toContainText("вне поиска: 1");
   await expect(transfer).toBeEnabled();
   await expect(merge).toBeEnabled();
+  await merge.click();
+  await expect(dialog(page).getByLabel("Оставить «Пятёрочка»")).toBeChecked();
+  await dialog(page).getByText("Отмена").click();
   await search(page).clear();
   await select(page, "Пятёрочка").uncheck();
   await expect(transfer).toBeDisabled();
@@ -444,13 +515,16 @@ test("удаление без операций не предлагает пер�
   const remove = box.getByRole("button", {name: "Удалить", exact: true});
   async function checkSimpleDelete() {
     await expect(remove).toBeEnabled();
+    await expect(box.getByRole("columnheader")).toHaveCount(0);
+    await expect(box.getByRole("cell", {name: "0", exact: true})).toHaveCount(0);
     await expect(box.getByRole("checkbox")).toHaveCount(0);
     await expect(box.getByPlaceholder("Поиск по всему справочнику…")).toHaveCount(0);
     await expect(box).not.toContainText(/передать операции|потеряют связь|перейдут|перенос/i);
   }
   await row.getByRole("button", {name: "Удалить контрагента"}).click();
   await checkSimpleDelete();
-  await expect(box).toContainText("YANDEX*101");
+  await expect(box.getByRole("cell")).toHaveText(["YANDEX*101"]);
+  await expect(box).not.toContainText(/На отмену|быстрая отмена|таймер|отправ/i);
   if (shots) await box.screenshot({path: shots + "/delete-empty.png", animations: "disabled"});
   await box.getByText("Отмена").click();
 
@@ -458,14 +532,22 @@ test("удаление без операций не предлагает пер�
   await select(page, "YANDEX*202").check();
   await select(page, "Пятёрочка").check();
   await bulk(page).getByText("Удалить").click();
+  await expect(box.getByRole("columnheader")).toHaveText(["Удалим из справочника", "Операций"]);
+  await expect(box.getByRole("cell", {name: "0", exact: true})).toHaveCount(2);
+  await expect(box.getByRole("cell", {name: "1", exact: true})).toHaveCount(1);
   await expect(box.getByLabel("Удалить без переноса операций")).toBeVisible();
   await expect(box.getByPlaceholder("Поиск по всему справочнику…")).toBeVisible();
   await expect(box.getByRole("button", {name: "Перенести и объединить"})).toBeDisabled();
+  await page.setViewportSize({width:320,height:680});
+  await expect(box.getByText("Перенести и объединить")).toBeInViewport({ratio:1});
+  expect(await box.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  if (shots) await box.screenshot({path: shots + "/delete-mobile.png", animations:"disabled"});
   await box.getByText("Отмена").click();
 
   await select(page, "Пятёрочка").uncheck();
   await bulk(page).getByText("Удалить").click();
   await checkSimpleDelete();
+  await expect(box.getByRole("table", {name:"Контрагенты к удалению"}).getByRole("row")).toHaveCount(2);
   await expect(box).toContainText("YANDEX*202");
   await remove.click();
   await page.mouse.move(0, 0);
@@ -491,7 +573,22 @@ test("переименование двойным щелчком и отмена
   await select(page, "Лютик").check();
   await select(page, "Василёк").check();
   await bulk(page).getByText("Удалить").click();
-  await dialog(page).getByLabel("Удалить без переноса операций").check();
+  await expect(dialog(page).getByRole("row", {name:/Лютик/})).toContainText("1");
+  const choices = dialog(page).getByRole("region", {name:"Контрагенты для переноса"});
+  await expect(choices.getByRole("button")).toHaveCount(1);
+  await choices.getByRole("button", {name:/Ягодка/}).click();
+  await expect(dialog(page).getByText("Перенести и объединить")).toBeEnabled();
+  if (shots) await dialog(page).screenshot({path: shots + "/delete-transfer.png", animations:"disabled"});
+  const withoutTransfer = dialog(page).getByLabel("Удалить без переноса операций");
+  await withoutTransfer.check();
+  await expect(dialog(page).getByPlaceholder("Поиск по всему справочнику…")).toHaveCount(0);
+  await withoutTransfer.uncheck();
+  await expect(dialog(page).getByText("Перенести и объединить")).toBeDisabled();
+  await withoutTransfer.check();
+  await expect(dialog(page).getByPlaceholder("Поиск по всему справочнику…")).toHaveCount(0);
+  await expect(dialog(page)).toContainText("Операции останутся без привязки");
+  await expect(dialog(page)).not.toContainText(/На отмену|быстрая отмена|таймер|отправ/i);
+  if (shots) await dialog(page).screenshot({path: shots + "/delete-linked.png", animations:"disabled"});
   await dialog(page).getByRole("button", {name: "Удалить", exact: true}).click();
   await page.getByRole("button", {name: "Отменить", exact: true}).click();
   await expect(select(page, "Лютик")).toBeChecked();
@@ -536,6 +633,72 @@ test("инициалы важнее выписки, повторные упом�
     await expect(group.getByRole("checkbox", {checked: true})).toHaveCount(0);
   }
   expect(zen.pushStarts).toBe(0);
+});
+
+test("в дублях по умолчанию остаётся запись с 11 операциями, даже если первой выбрали запись с одной", async ({page, zen}) => {
+  directory(zen, ["НетМонет", "NETMONET"]);
+  const original = zen.patchFull!;
+  zen.patchFull = diff => {
+    const data = original(diff);
+    const [main, other] = data.transaction;
+    return {...data, transaction: [other, ...Array.from({length: 11}, (_, i) => ({...main, id: "tx-" + i}))]};
+  };
+  await connectZen(page, path);
+  await showDirectoryView(page, "Дубли");
+  const group = matchGroups(page);
+  const keepMain = group.getByLabel("Оставить «НетМонет»");
+  const keepOther = group.getByLabel("Оставить «NETMONET»");
+  const main = group.getByLabel("Объединить «НетМонет»");
+  await group.getByLabel("Объединить «NETMONET»").check();
+  await expect(keepOther).toBeChecked();
+  await main.check();
+  await expect(keepMain).toBeChecked();
+  const merge = group.getByRole("button", {name: "Объединить (2)"});
+  await expect(merge).toHaveAttribute("title", /Операций к переносу: 1\./);
+  if (shots) await group.screenshot({path: shots + "/keep-most-operations.png", animations: "disabled"});
+  await keepOther.check();
+  await main.uncheck();
+  await main.check();
+  await expect(keepOther).toBeChecked();
+  await expect(merge).toHaveAttribute("title", /Операций к переносу: 11\./);
+  await group.getByText("Снять выделение").click();
+  await group.getByText("Выбрать все").click();
+  await expect(keepMain).toBeChecked();
+  expect(zen.pushStarts).toBe(0);
+});
+
+test("при выборе пустого дубля первым по умолчанию остаётся контрагент с операциями", async ({page, zen}) => {
+  const active = "ВкусВилл";
+  const empty = "VKUSVILL 101";
+  directory(zen, [active, empty], 1);
+  const original = zen.patchFull!;
+  zen.patchFull = diff => {
+    const data = original(diff);
+    return {...data, transaction: Array.from({length: 76}, (_, i) => ({...data.transaction[0], id: "tx-" + i}))};
+  };
+  await connectZen(page, path);
+  await showDirectoryView(page, "Дубли");
+  await search(page).fill("101");
+  const group = matchGroups(page);
+  const keepActive = group.getByLabel(`Оставить «${active}»`);
+  const keepEmpty = group.getByLabel(`Оставить «${empty}»`);
+  await group.getByLabel(`Объединить «${empty}»`).check();
+  await group.getByLabel(`Объединить «${active}»`).check();
+  await expect(keepActive).toBeChecked();
+  const merge = group.getByRole("button", {name: "Объединить (2)"});
+  await expect(merge).toHaveAttribute("title", /Операций к переносу: 0\./);
+  if (shots) await group.screenshot({path: shots + "/keep-with-operations.png", animations: "disabled"});
+  await merge.click();
+  const review = page.getByRole("dialog", {name: "Проверка объединения"});
+  await expect(review.getByText("76 операций", {exact:true})).toBeVisible();
+  await expect(review.getByRole("table", {name: /ВкусВилл/}).getByRole("row", {name:/VKUSVILL 101/})).toContainText("0 операций");
+  await review.getByRole("button", {name:"Отмена"}).click();
+  await keepEmpty.check();
+  await expect(merge).toHaveAttribute("title", /Операций к переносу: 76\./);
+  await group.getByText("Снять выделение").click();
+  await group.getByLabel(`Объединить «${empty}»`).check();
+  await group.getByText("Выбрать все").click();
+  await expect(keepActive).toBeChecked();
 });
 
 test("в дублях перенос и объединение зависят от операций только отмеченных записей", async ({page, zen}) => {
@@ -645,7 +808,7 @@ const removal = (page: Page) => page.getByRole("region", {name: "Подтвер�
 const removePicked = (page: Page) => cleanup(page).getByRole("button", {name: "Удалить выбранные"});
 async function confirmRemoval(page: Page) {
   await removePicked(page).click();
-  await removal(page).getByRole("button", {name: "Подтвердить удаление"}).click();
+  await removal(page).getByRole("button", {name: "Удалить", exact: true}).click();
 }
 
 test("план контрагента без открытых дат — смена контрагента только в правиле", async ({page, zen}) => {
@@ -754,12 +917,21 @@ test("без операций — все нулевые строки, защит
   await select(page, "Рынок").uncheck();
   await expect(list).toContainText("Выбрано 3 из 4");
   if (shots) await list.screenshot({path: shots + "/cleanup.png", animations: "disabled"});
+  await removePicked(page).click();
+  await expect(removal(page).getByRole("row")).toHaveCount(3);
+  await expect(removal(page).getByRole("columnheader")).toHaveCount(0);
+  await expect(removal(page).getByRole("cell")).toHaveCount(3);
+  await expect(removal(page)).not.toContainText(/Рынок|Абонемент|таймер|на отмену|быстрая отмена|отправ/i);
+  if (shots) await removal(page).locator("..").screenshot({path: shots + "/delete-unused.png", animations:"disabled"});
+  await removal(page).getByText("Отмена", {exact:true}).click();
   await search(page).fill("Книж");
   await expect(removePicked(page)).toBeDisabled();
   await list.getByText("Выбрать найденные").click();
   await expect(list).toContainText("Выбрано 1 из 1");
   await removePicked(page).click();
   await expect(dialog(page)).toHaveCount(0);
+  await expect(removal(page).getByRole("row")).toHaveCount(1);
+  await expect(removal(page)).toContainText("Книжная лавка");
   await removal(page).getByText("Отмена", {exact: true}).click();
   expect(await readMeta(page, "counterpartyEdits") ?? null).toBeNull();
   await confirmRemoval(page);
@@ -791,7 +963,7 @@ test("очистка перепроверяет операции перед от
   await expect(viewButton(page)).toContainText("2");
   await expect(select(page, "Рынок")).toBeEnabled();
   await expect(select(page, "Кафе у парка")).toHaveCount(0);
-  await showDirectoryView(page, "Все записи");
+  await showDirectoryView(page, "Все контрагенты");
   await expect(select(page, "Кафе у парка")).toBeEnabled();
 });
 
@@ -847,7 +1019,15 @@ test("разные контрагенты остаются в исключени
   await showDirectoryView(page, "Дубли");
   const restore = page.getByRole("button", { name: "Снять отметку", exact: true });
   await expect(restore).toBeVisible();
-  if (shots) await restore.locator("../..").screenshot({ path: shots + "/cp-excluded.png", animations: "disabled" });
+  const tabs = page.getByRole("group", {name:"Совпадения контрагентов"});
+  await expect(tabs.getByRole("button",{pressed:true})).toHaveText(/^Исключения/);
+  for (const width of [320, 1040]) {
+    await page.setViewportSize({width,height:800});
+    await expect(restore).toBeInViewport();
+    expect(await horizontalOverflow(page)).toBeLessThanOrEqual(1);
+    if (shots) await page.locator(".card-tray").filter({has:restore})
+      .screenshot({path:shots+"/cp-excluded-"+width+".png",animations:"disabled"});
+  }
   await search(page).fill("Петров");
   await expect(restore).toHaveCount(0);
   await search(page).clear();
@@ -907,7 +1087,7 @@ test("одинаковые записи с исключением не попа�
   await dialog(page).getByText("Не предлагать объединение").click();
   await expect(mark).toHaveCount(1);
   await page.getByRole("button", {name: "Объединить все"}).click();
-  await expect(dialog(page)).toContainText("Групп: 1");
+  await expect(dialog(page)).toContainText("1 группа");
   await dialog(page).getByRole("button", {name: "Объединить", exact: true}).click();
   await page.mouse.move(0, 0);
   await expect.poll(() => merges(page), { timeout: 12000 }).toEqual({ "m-4": "m-3" });
@@ -955,17 +1135,17 @@ test("выбор списка с клавиатуры, возврат к спр�
   await page.keyboard.press("End");
   await expect(menu.getByRole("menuitemradio",{name:/История изменений/})).toHaveCount(0);
   await expect(menu.getByRole("menuitemradio",{name:/Без операций/})).toHaveCount(1);
-  await expect(menu.getByRole("menuitemradio",{name:/Ожидают отправки/})).toBeFocused();
+  await expect(menu.getByRole("menuitemradio",{name:/Без привязки/})).toBeFocused();
   await page.keyboard.press("Home");
-  for (let i=0;i<3;i++) await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
   await expect(viewButton(page)).toContainText("Без операций");
   await expect(viewButton(page)).toBeFocused();
   await select(page, "Пекарня").check();
-  await showDirectoryView(page, "Все записи");
+  await showDirectoryView(page, "Все контрагенты");
   await expect(select(page, "Пекарня")).not.toBeChecked();
   await page.setViewportSize({width: 390, height: 844});
-  for (const view of ["Дубли", "Без привязки", "Без операций", "Все записи"]) {
+  for (const view of ["Дубли", "Без привязки", "Без операций", "Все контрагенты"]) {
     await showDirectoryView(page, view);
     await expect(viewButton(page)).toContainText(view);
     expect(await horizontalOverflow(page)).toBeLessThanOrEqual(1);
@@ -973,7 +1153,7 @@ test("выбор списка с клавиатуры, возврат к спр�
       if (shots) await page.screenshot({path: shots + "/cp-mobile.png", animations: "disabled"});
       await cleanup(page).getByText("Выбрать все").click();
       await removePicked(page).click();
-      await expect(removal(page).getByText("Подтвердить удаление")).toBeVisible();
+      await expect(removal(page).getByRole("button", {name: "Удалить", exact: true})).toBeVisible();
       expect(await horizontalOverflow(page)).toBeLessThanOrEqual(1);
       await removal(page).getByText("Отмена", {exact: true}).click();
     }
@@ -987,6 +1167,13 @@ test("длинный список без операций — удаление �
   await showDirectoryView(page, "Без операций");
   await expect(cleanup(page)).toContainText("Можно удалить 1 495 из 1 495");
   await cleanup(page).getByText("Выбрать все").click();
+  await removePicked(page).click();
+  await expect(removal(page)).toContainText("Удалить 1 495 записей?");
+  const table = removal(page).getByRole("table", {name:"Контрагенты к удалению"});
+  await expect(table.getByRole("row")).toHaveCount(50);
+  await table.locator("..").evaluate(el => {el.scrollTop = el.scrollHeight;});
+  await expect(table.getByRole("row")).toHaveCount(100);
+  await removal(page).getByText("Отмена", {exact:true}).click();
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
   await expect(select(page, "Контрагент 1499")).toBeChecked();
   await search(page).fill("1499");
@@ -1065,34 +1252,45 @@ test("у контрагента без операций видны и план, 
   expect(zen.pushStarts).toBe(0);
 });
 
-test("подсказка справочника объясняет действия в выбранном списке", async ({ page, zen }) => {
-  directory(zen, shops);
-  await page.setViewportSize({ width: 1512, height: 768 });
-  await connectZen(page, path);
-  for (const [view, text, file] of [
-    ["Дубли", "Снять отметку", "duplicates"],
-    ["Без привязки", "Почему «Место платежа» заполнено, а привязки нет?", "orphans"],
-    ["Без операций", "Есть план", "unused"],
-    ["С одной операцией", "ровно одна операция", "once"],
-    ["Более года без операций", "больше года назад", "stale"],
-    ["Недавно добавленные", "30 дней", "recent"],
-    ["Ожидают отправки", "Отменить группу", "pending"],
-    ["Все записи", "При удалении без переноса", "all"],
-  ]) {
-    await showDirectoryView(page, view);
-    const toolbar = page.locator("[data-sticky-toolbar]");
-    const name = file === "orphans" ? "Как работает привязка контрагентов" : "Как это работает";
-    const panel = page.getByRole("dialog", { name });
-    await (file === "orphans" ? page : toolbar).getByRole("button", { name }).click();
-    await expect(panel).toBeVisible();
-    await expect(panel).toContainText(text);
-    expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-    if (shots) await panel.screenshot({path: shots + "/cp-help-" + file + ".png", animations: "disabled"});
-    await page.keyboard.press("Escape");
-    await expect(panel).toBeHidden();
-  }
-  expect(zen.pushStarts).toBe(0);
-});
+for (const width of [1512, 320]) {
+  test("подсказка справочника объясняет действия в выбранном списке, ширина " + width, async ({ page, zen }) => {
+    directory(zen, shops);
+    await page.setViewportSize({ width, height: 900 });
+    await connectZen(page, path);
+    for (const [view, text, file] of [
+      ["Дубли", "При объединении остальные отмеченные записи будут удалены", "duplicates"],
+      ["Без привязки", "В каждой строке собраны операции одного получателя.", "orphans"],
+      ["Без операций", "Есть план", "unused"],
+      ["С одной операцией", "ровно одна операция", "once"],
+      ["Более года без операций", "больше года назад", "stale"],
+      ["Недавно добавленные", "30 дней", "recent"],
+      ["Ожидают отправки", "Отменить группу", "pending"],
+      ["Все контрагенты", "сколько операций к нему привязано", "all"],
+    ]) {
+      await showDirectoryView(page, view);
+      const name = file === "orphans" ? "Как работает привязка контрагентов" : "Как это работает";
+      const panel = page.getByRole("dialog", { name });
+      await page.locator("[data-directory-summary]").getByRole("button", { name }).click();
+      await expect(panel).toBeVisible();
+      await expect(panel).toContainText(text);
+      await expect(panel.locator("p")).toHaveCount(2);
+      await expect(panel.getByRole("link",{name:"Подробнее в справке «Справочник контрагентов»"}))
+        .toHaveAttribute("href","/help?p=concept-counterparty-links");
+      await expect(panel).not.toContainText(/Место платежа|payee|merchant|brand|API/i);
+      await panel.evaluate(el => Promise.all(el.getAnimations().map(anim => anim.finished)));
+      expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)).toBe(true);
+      const before = await panel.boundingBox();
+      await panel.hover();
+      await page.mouse.wheel(0, 400);
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      expect(await panel.boundingBox()).toEqual(before);
+      if (shots) await panel.screenshot({path: shots + "/cp-help-" + file + "-" + width + ".png", animations: "disabled"});
+      await page.keyboard.press("Escape");
+      await expect(panel).toBeHidden();
+    }
+    expect(zen.pushStarts).toBe(0);
+  });
+}
 
 async function openDuplicateTransfer(page: Page, zen: FakeZen, mode: "manual" | "auto") {
   zen.patchFull = diff => {
@@ -1137,7 +1335,10 @@ test("перенос из дублей к существующему контр�
   if (shots) await box.screenshot({path: shots + "/transfer-existing.png", animations:"disabled"});
   await box.getByText("Перенести и объединить").click();
   const review = dialog(page).filter({hasText:"Проверка объединения"});
-  await expect(review).toContainText("Останется «Букеты» · 26 операций");
+  await expect(review.getByText("Останется")).toBeVisible();
+  await expect(review.getByText("Букеты", {exact:true})).toBeVisible();
+  await expect(review.getByText("26 операций", {exact:true})).toBeVisible();
+  await expect(review).toContainText("Перенесём 25 операций");
   await review.getByRole("button",{name:"Объединить",exact:true}).click();
   await page.mouse.move(0,0);
   await expect.poll(() => merges(page),{timeout:12000}).toEqual({"m-0":"m-2","m-1":"m-2"});
@@ -1156,8 +1357,14 @@ test("перенос из дублей к новому контрагенту �
     if (shots) await box.screenshot({path: shots + "/transfer-new.png", animations:"disabled"});
     await create.click();
     const review = dialog(page).filter({hasText:"Проверка объединения"});
-    await expect(review).toContainText("Будет создан контрагент «Сад цветов» · 25 операций");
-    await expect(review).toContainText("Записей к удалению: 2. Операций к переносу: 25.");
+    await expect(review.getByText("Создадим")).toBeVisible();
+    await expect(review.getByText("Сад цветов")).toBeVisible();
+    await expect(review.getByText("25 операций", {exact:true})).toBeVisible();
+    await expect(review).toContainText("Удалим 2 записи");
+    await expect(review).toContainText("Перенесём 25 операций");
+    await expect(review.getByRole("row", {name:/Цветочная лавка/})).toContainText("13 операций");
+    await expect(review.getByRole("row", {name:/TSVETOCHNAYA/})).toContainText("12 операций");
+    if (shots) await review.screenshot({path: shots + "/merge-new.png", animations:"disabled"});
     await review.getByRole("button",{name:"Объединить",exact:true}).click();
     await page.mouse.move(0,0);
   };
@@ -1189,8 +1396,10 @@ test("перенос из дублей к новому контрагенту о
   const input = box.getByPlaceholder("Поиск по всему справочнику…");
   await input.fill(" Сад цветов ");
   await input.press("Enter");
-  await expect(dialog(page).filter({hasText:"Проверка объединения"})).toContainText("Будет создан контрагент «Сад цветов»");
-  await dialog(page).filter({hasText:"Проверка объединения"}).getByRole("button",{name:"Объединить",exact:true}).click();
+  const review = dialog(page).filter({hasText:"Проверка объединения"});
+  await expect(review.getByText("Создадим")).toBeVisible();
+  await expect(review.getByText("Сад цветов")).toBeVisible();
+  await review.getByRole("button",{name:"Объединить",exact:true}).click();
   await page.mouse.move(0,0);
   await expect.poll(async () => Object.keys(await merges(page)).length,{timeout:12000}).toBe(2);
   await page.reload();
@@ -1236,7 +1445,9 @@ test("Sunny Bakery — регистр исходного названия не �
   await create.click();
   await box.getByRole("button",{name:"Создать и перенести"}).click();
   const review = dialog(page).filter({hasText:"Проверка объединения"});
-  await expect(review).toContainText("Будет создан контрагент «Sunny Bakery» · 6 операций");
+  await expect(review.getByText("Создадим")).toBeVisible();
+  await expect(review.getByText("Sunny Bakery", {exact:true})).toBeVisible();
+  await expect(review.getByText("6 операций", {exact:true})).toBeVisible();
   await review.getByRole("button",{name:"Объединить",exact:true}).click();
   await page.mouse.move(0,0);
   await expect.poll(()=>zen.pushes.flatMap(p=>p.deletion ?? []).length,{timeout:16000}).toBe(2);
@@ -1255,7 +1466,7 @@ test("Sunny Bakery — одноимённая запись вне выделен
   await connectZen(page,path);
   await select(page,"SUNNY_BAKERY_").check();
   await select(page,"SUNNY BAKERY").check();
-  await bulk(page).getByText("Перенести операции").click();
+  await bulk(page).getByRole("button", {name: "Перенести операции"}).click();
   const box = dialog(page);
   await box.getByPlaceholder("Поиск по всему справочнику…").fill("sunny bakery");
   await expect(box.getByRole("button",{name:/Создать/})).toHaveCount(0);

@@ -39,6 +39,8 @@ export function leaveGhost(node: HTMLElement | null, key = "") {
     el.removeAttribute("id");
     el.removeAttribute("data-tour");
     el.removeAttribute("data-testid");
+    // Радиокнопка копии с тем же name при вставке снимет выбор в живом окне.
+    if (el instanceof HTMLInputElement && el.type === "radio") el.removeAttribute("name");
   }
   document.body.appendChild(copy);
   // Прокрученное тело окна гаснет на том же месте, а не прыгает к началу.

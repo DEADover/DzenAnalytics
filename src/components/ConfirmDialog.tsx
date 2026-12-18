@@ -89,7 +89,8 @@ export function ConfirmDialog() {
     >
       {/* Вопрос заголовком, последствие строкой ниже — без черты между ними:
           это одна мысль, а не шапка и содержимое. */}
-      <div className="flex items-start gap-3 p-5 pb-3">
+      <div className={clsx("flex gap-3 p-5 pb-3", options.fullWidthMessage
+        ? "items-center shrink-0 max-sm:px-3 max-sm:gap-2" : "items-start")}>
         <div
           className={clsx(
             "shrink-0 w-8 h-8 rounded-full flex items-center justify-center",
@@ -100,32 +101,38 @@ export function ConfirmDialog() {
                 : "bg-accent/10 text-accent"
           )}
         >
-          <AlertTriangle className="w-4 h-4" />
+          {options.icon ?? <AlertTriangle className="w-4 h-4" />}
         </div>
         <div className="flex-1 min-w-0">
           {options.title && (
-            <div className="font-semibold text-text mb-1 break-words">{options.title}</div>
+            <div className={clsx("font-semibold text-text break-words", !options.fullWidthMessage && "mb-1")}>{options.title}</div>
           )}
           {/* Каждый абзац через \n — своей строкой. */}
-          <div
+          {!options.fullWidthMessage && <div
             id="confirm-dialog-message"
             className="text-sm text-muted whitespace-pre-line break-words max-h-[45dvh] overflow-y-auto"
           >
             {options.message}
-          </div>
+          </div>}
         </div>
         <button
           type="button"
           onClick={() => close(null)}
-          className="btn-icon shrink-0 -mr-1.5 -mt-1"
+          className={clsx("btn-icon shrink-0 -mr-1.5", !options.fullWidthMessage && "-mt-1")}
           aria-label="Закрыть"
         >
           <X className="w-4 h-4" />
         </button>
       </div>
+      {options.fullWidthMessage && (
+        <div id="confirm-dialog-message" className="min-h-0 overflow-y-auto px-5 max-sm:px-3 pb-4 text-sm text-text [overflow-wrap:anywhere]">
+          {options.message}
+        </div>
+      )}
 
       {/* Главное действие справа — как привыкли по macOS, iOS и вебу. */}
-      <ModalFooter className="bg-panel2/40">
+      <ModalFooter className={clsx("bg-panel2/40", options.fullWidthMessage &&
+        "max-sm:px-3 max-sm:flex-wrap max-[375px]:[&>button]:px-2 max-[375px]:[&>button]:text-xs")}>
         <button type="button" onClick={() => close(false)} className="btn-ghost text-sm">
           {options.cancelLabel || "Отмена"}
         </button>

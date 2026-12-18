@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import { test, expect, connectZen, setPushMode, readMeta, type FakeZen } from "./harness";
-import { fullDiff } from "./fixtures/zenAccount";
+import { fullDiff, TODAY } from "./fixtures/zenAccount";
 import { showDirectoryView, viewButton } from "./directoryViews";
 
 const path = "/settings?tab=operations&dictionary=counterparties";
@@ -184,6 +184,130 @@ for (const mode of ["auto", "on-sync"] as const) {
   });
 }
 
+test("столбец «Контрагент» показывает имя получателя или название из справочника", async ({ page, zen }) => {
+  const purchase = { ...tx, date: TODAY, outcome: 250, viewed: true };
+  zen.patchFull = diff => ({
+    ...diff,
+    merchant: [{ id: "m-42", title: "Кофейня", user: tx.user, changed: tx.changed }],
+    transaction: [
+      { ...purchase, merchant: null, payee: "Кофейня", comment: "Завтрак" },
+      { ...purchase, id: "linked", merchant: "m-42", payee: "Другое имя", comment: "Кофе с собой" },
+      { ...purchase, id: "empty", merchant: null, payee: null },
+      { ...purchase, id: "transfer", income: 250, incomeAccount: "acc-save", merchant: null, payee: null, tag: null },
+    ],
+  });
+  await connectZen(page, "/transactions");
+  const cells = page.locator('[data-cell="payee"]');
+  await expect(cells.filter({hasText: "Кофейня"})).toHaveCount(2);
+  await expect(cells.filter({hasText: "—"})).toHaveCount(1);
+  const breakfast = page.locator(".op-row").filter({hasText:"Завтрак"}).locator('[data-cell="payee"]');
+  const takeaway = page.locator(".op-row").filter({hasText:"Кофе с собой"}).locator('[data-cell="payee"]');
+  await expect(cells).toHaveCount(4);
+  await expect(breakfast).toContainText("Кофейня");
+  await expect(takeaway).toContainText("Кофейня");
+  await expect(page.locator('[data-col="payee"] [title*="привязк"]')).toHaveCount(0);
+  for (const width of [1280, 390, 320]) {
+    await page.setViewportSize({width, height: 1000});
+    await expect(cells.filter({hasText: "Кофейня"})).toHaveCount(2);
+    await expect(cells.locator("svg")).toHaveCount(0);
+    expect(await cells.evaluateAll(items => items.every(el => el.scrollWidth <= el.clientWidth + 1))).toBe(true);
+    if (process.env.E2E_SHOTS) {
+      await page.locator('[data-tour="feed"]').screenshot({
+        path: process.env.E2E_SHOTS + "/counterparty-text-" + width + ".png", animations: "disabled",
+      });
+    }
+  }
+  // При совпадающих именах состояние привязки видно в карточке операции.
+  await page.setViewportSize({width: 1280, height: 900});
+  await setPushMode(page, "manual");
+  await breakfast.dblclick();
+  const editor = page.getByRole("dialog");
+  await expect(editor.getByRole("button",{name:"Привязать к контрагенту"})).toBeVisible();
+  await editor.getByPlaceholder("Введите или выберите из списка").click();
+  await editor.getByRole("option", {name: "Кофейня", exact: true}).click();
+  await editor.getByRole("button", {name: "Сохранить", exact: true}).click();
+  await expect(cells.filter({hasText: "Кофейня"})).toHaveCount(2);
+  await expect.poll(() => edits(page)).toMatchObject({[tx.id]: {brand:"Кофейня"}});
+  await expect(cells.locator("svg")).toHaveCount(0);
+  await page.getByRole("button", {name: "Отменить", exact: true}).click();
+  await expect.poll(() => edits(page)).toEqual({});
+  expect(zen.pushStarts).toBe(0);
+});
+
+test("из подсказки справочника открывается схема привязки с переходом обратно", async ({ page, zen }) => {
+  setup(zen);
+  await connectZen(page, path);
+  const name = "Как это работает";
+  await page.locator("[data-directory-summary]").getByRole("button", { name }).click();
+  await page.getByRole("dialog", { name }).getByRole("link", { name: "Подробнее в справке «Справочник контрагентов»" }).click();
+  const article = page.locator("#help-concept-counterparty-links");
+  await expect(article.getByRole("heading", { name: "Справочник контрагентов" })).toBeVisible();
+  const diagram = article.getByRole("figure");
+  const unlinked = diagram.getByRole("img", { name: /До привязки/ });
+  const linked = diagram.getByRole("img", { name: /После привязки/ });
+  for (const state of [unlinked, linked]) {
+    await expect(state.locator("text")).toContainText(["originalPayee", "payee", "merchant", "CAFE 01", "Кофейня",
+      "DzenAnalytics", "brand", "Столбец «Контрагент»", "Кофейня"]);
+  }
+  await expect(unlinked.locator("text")).toContainText(["пусто", "0 операций", "пусто", "из payee"]);
+  await expect(linked.locator("text")).toContainText(["m-42", "1 операция", "brand", "Кофейня", "из brand"]);
+  const topics = article.locator("summary");
+  await expect(topics).toHaveCount(6);
+  const bulkHelp = topics.filter({hasText:"Несколько получателей"}).locator("..");
+  await expect(bulkHelp.locator("li strong")).toHaveText(["«К одному»", "«Из таблицы»"]);
+  await expect(bulkHelp).toContainText("Снять выбор");
+  if (process.env.E2E_SHOTS) {
+    await page.setViewportSize({ width: 1280, height: 1640 });
+    await article.screenshot({path: process.env.E2E_SHOTS + "/counterparty-directory.png", animations: "disabled"});
+  }
+  for (const summary of await topics.all()) {
+    await summary.click();
+    await expect(summary.locator("..")).toHaveJSProperty("open", true);
+    await summary.click();
+  }
+  await article.getByText("Поля API Дзен-мани и внутреннее поле DzenAnalytics", {exact: true}).click();
+  const table = article.getByRole("table");
+  const api = table.getByRole("rowgroup").filter({ hasText: "Поля операции в API Дзен-мани" });
+  const internal = table.getByRole("rowgroup").filter({ hasText: "Внутреннее поле DzenAnalytics" });
+  await expect(api.locator("code")).toHaveText(["originalPayee", "payee", "merchant"]);
+  await expect(internal.locator("code")).toHaveText(["brand"]);
+  await expect(article.getByText("Merchant.title", { exact: true })).toBeVisible();
+  await page.getByPlaceholder("Поиск по справке…").fill("originalPayee merchant brand");
+  await expect(page.getByRole("button", { name: "Справочник контрагентов", exact: true })).toBeVisible();
+  for (const width of [1280, 390, 320]) {
+    await page.setViewportSize({ width, height: 2100 });
+    expect(await table.evaluate(el => el.scrollWidth - el.parentElement!.clientWidth)).toBeLessThanOrEqual(1);
+    expect(await article.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    const [before, after] = await diagram.getByRole("img").evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect()));
+    expect(before.width).toBeGreaterThan(240);
+    if (width < 400) expect(after.top).toBeGreaterThan(before.bottom);
+    else expect(after.left).toBeGreaterThan(before.right);
+    if (process.env.E2E_SHOTS) {
+      await page.mouse.move(0, 0);
+      await page.evaluate(() => window.scrollTo({top: 0, behavior: "instant"}));
+      await article.locator("section").screenshot({path: process.env.E2E_SHOTS + "/counterparty-guide-" + width + ".png", animations: "disabled"});
+    }
+  }
+  await page.setViewportSize({ width: 1280, height: 1100 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const diagramColor = () => diagram.evaluate(el => getComputedStyle(el).backgroundColor);
+  const light = await diagramColor();
+  const theme = page.locator("button[data-theme-mode]");
+  await theme.click();
+  await expect(theme).toHaveAttribute("data-theme-mode", "dark");
+  await expect.poll(diagramColor).not.toBe(light);
+  await article.getByText("Дубли и перенос операций", { exact: true }).click();
+  await expect(article.getByText(/с наибольшим числом операций среди отмеченных/)).toBeVisible();
+  if (process.env.E2E_SHOTS) {
+    await page.mouse.move(0, 0);
+    await diagram.evaluate(el => el.scrollIntoView({block: "center", behavior: "instant"}));
+    await diagram.screenshot({path: process.env.E2E_SHOTS + "/counterparty-dark.png", animations: "disabled"});
+  }
+  await article.getByRole("link", { name: "Настройки → Справочники → Контрагенты" }).click();
+  await expect(viewButton(page)).toContainText("Все контрагенты");
+  expect(zen.pushStarts).toBe(0);
+});
+
 test("автопривязка доступна только в разделе без привязки, даже если список пуст", async ({page, zen}) => {
   zen.patchFull = diff => ({ ...diff, transaction: [{ ...tx, merchant: "coffee" }],
     merchant: [{ id: "coffee", title: tx.payee, user: tx.user, changed: tx.changed }] });
@@ -237,9 +361,11 @@ for (const width of [1512, 390, 320]) {
     expect(icon.x - button.x - button.width).toBeLessThan(12);
     await help.click();
     const panel = page.getByRole("dialog", {name});
-    for (const field of ["payee", "originalPayee", "merchant", "Проверить историю"]) {
-      await expect(panel).toContainText(field);
-    }
+    await expect(panel).toContainText("В каждой строке собраны операции одного получателя.");
+    await expect(panel).toContainText("«Контрагент»");
+    await expect(panel).toContainText("«Привязать» или «Создать»");
+    await expect(panel).not.toContainText(/Место платежа|payee|merchant|brand|API/i);
+    await expect(panel.getByRole("link",{name:/Подробнее в справке/})).toHaveAttribute("href","/help?p=concept-counterparty-links");
     expect(await position()).toEqual(before);
     expect(await panel.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
     if (process.env.E2E_SHOTS) {
@@ -277,9 +403,63 @@ for (const width of [1512, 390, 320]) {
     await expect(toggle(page)).toBeHidden();
     expect(await position()).toEqual(before);
     await link.click();
-    await expect(page.getByRole("dialog")).toContainText("Привяжем 1 операцию к контрагенту");
+    await expect(page.getByRole("dialog").getByRole("button", {name:"Привязать 1 операцию"})).toBeVisible();
     await page.getByRole("dialog").getByRole("button", { name: "Отмена" }).click();
     expect(await edits(page)).toEqual({});
+    expect(zen.pushStarts).toBe(0);
+  });
+}
+
+for (const [width, height] of [[1280, 800], [320, 400]]) {
+  test("подсказка «Без привязки» остаётся на месте при прокрутке, ширина " + width, async ({page, zen}) => {
+    await page.setViewportSize({width, height});
+    zen.patchFull = diff => ({...diff,
+      transaction: Array.from({length: 60}, (_,i) => ({...tx, id:"row-"+i, merchant:null, payee:"Магазин "+i})),
+    });
+    await connectZen(page,path);
+    await showDirectoryView(page,"Без привязки");
+    const name = "Как работает привязка контрагентов";
+    const trigger = page.getByRole("button",{name});
+    const panel = page.getByRole("dialog",{name});
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await trigger.evaluate(el => el.scrollIntoView({block:"center", behavior:"instant"}));
+    await trigger.click();
+    await expect(panel).toBeVisible();
+    await panel.evaluate(el => Promise.all(el.getAnimations().map(anim => anim.finished)));
+    const bounds = await panel.boundingBox();
+    const anchor = await trigger.boundingBox();
+    const scrollY = await page.evaluate(() => window.scrollY);
+    const guide = panel.getByRole("link",{name:/Подробнее в справке/});
+    // На телефоне панель занимает всю доступную ширину с полями по 8 px.
+    const left = Math.max(8, anchor!.x + anchor!.width - bounds!.width);
+    expect(Math.abs(bounds!.x - left)).toBeLessThan(1);
+    expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width - 8);
+    expect(bounds!.y).toBeGreaterThanOrEqual(0);
+    expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(height);
+    const overflow = await panel.evaluate(el => el.scrollHeight - el.clientHeight);
+    if (width === 320) expect(overflow).toBeGreaterThan(0);
+    else expect(overflow).toBe(0);
+    await panel.hover();
+    await page.mouse.wheel(0,600);
+    await expect.poll(() => panel.evaluate(el => el.scrollTop)).toBe(overflow);
+    await page.mouse.wheel(0,600);
+    await page.mouse.move(10,10);
+    await page.mouse.wheel(0,400);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(guide).toBeInViewport();
+    expect(await panel.boundingBox()).toEqual(bounds);
+    expect(await trigger.boundingBox()).toEqual(anchor);
+    expect(await page.evaluate(() => window.scrollY)).toBe(scrollY);
+    if (width === 1280) {
+      await page.keyboard.press("Escape");
+      await expect(trigger).toBeFocused();
+      await page.mouse.wheel(0,400);
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(scrollY);
+    } else {
+      await guide.click();
+      await expect(page.locator("#help-concept-counterparty-links").getByRole("heading", {name:"Справочник контрагентов"})).toBeVisible();
+      await expect.poll(() => page.evaluate(() => document.documentElement.style.overflow)).not.toBe("hidden");
+    }
     expect(zen.pushStarts).toBe(0);
   });
 }

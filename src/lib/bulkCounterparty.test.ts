@@ -4,7 +4,7 @@ import { useCounterpartyEditsStore } from "../store/useCounterpartyEditsStore";
 import { useDataStore } from "../store/useDataStore";
 import { useEditsStore } from "../store/useEditsStore";
 import { useToastStore } from "../store/useToastStore";
-import { bulkEditWithUndo } from "./undoable";
+import { bulkEditWithUndo, otherUnlinkedOperations, saveCardBinding } from "./undoable";
 import { counterpartyLinks } from "./counterpartyLinks";
 import * as db from "./db";
 import * as memo from "./zenCacheMemo";
@@ -193,4 +193,46 @@ it("отправка не заменяет выбранный ID другим о
   });
   expect(result.toPush).toEqual([]);
   expect(result.skipped).toEqual([{ id: "t19", reason: "Справочник изменился. Выберите контрагента заново." }]);
+});
+
+function cardFixture() {
+  const cache = fixture();
+  const base = cache.transactions.find(t => t.id === "t19")!;
+  cache.transactions = [
+    base, {...base, id:"same", payee:"  БАНК   19 "},
+    {...base, id:"linked", merchant:"m0"}, {...base, id:"unknown", merchant:"unknown"},
+    {...base, id:"other", payee:"Банк 19 А"}, {...base, id:"transfer"},
+    {...base, id:"pending"}, {...base, id:"deleted", deleted:true},
+  ];
+  vi.spyOn(memo, "peekZenCache").mockReturnValue(cache);
+  vi.mocked(memo.getZenCache).mockResolvedValue(cache);
+  useDataStore.setState({transactions:cache.transactions.map(({id}) =>
+    tx({id, kind:id === "transfer" ? "transfer" : "expense"}))});
+  useEditsStore.setState({edits:{pending:{brand:"Маяк"}}});
+  return cache;
+}
+
+it("в карточке выбирает только операции без связи с тем же получателем, не копирует остальные поля", async () => {
+  cardFixture();
+  const payee = "Банк 19";
+  const otherIds = otherUnlinkedOperations("t19", payee).map(t => t.id);
+  expect(otherIds).toEqual(["same"]);
+  const patch = {brand:"Маяк", comment:"Только эта покупка", date:"2026-03-01"};
+  expect(await saveCardBinding("t19", patch, {payee, otherIds, merchantId:"m1"})).toBe(true);
+  expect(edits()).toEqual({pending:{brand:"Маяк"}, same:{brand:"Маяк"}, t19:patch});
+  await useToastStore.getState().runUndo();
+  expect(edits()).toEqual({pending:{brand:"Маяк"}});
+});
+
+it.each(["получатель", "привязка", "контрагент"])("если изменился элемент выбора (%s), не сохраняет группу частично", async change => {
+  const cache = cardFixture();
+  const payee = "Банк 19";
+  const otherIds = otherUnlinkedOperations("t19", payee).map(t => t.id);
+  if (change === "получатель") cache.transactions[1].payee = "Другой";
+  if (change === "привязка") cache.transactions[1].merchant = "m0";
+  if (change === "контрагент") cache.merchants[1].id = "новый-id";
+  expect(await saveCardBinding("t19", {brand:"Маяк"}, {payee, otherIds, merchantId:"m1"})).toBe(false);
+  expect(edits()).toEqual({pending:{brand:"Маяк"}});
+  expect(useCounterpartyEditsStore.getState().created).toHaveLength(0);
+  expect(db.saveJSON).not.toHaveBeenCalled();
 });

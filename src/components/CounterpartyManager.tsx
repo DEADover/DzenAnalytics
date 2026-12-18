@@ -9,10 +9,11 @@ import { openTableRowMenu, tableRowMenu, type RowAction } from "../store/useTabl
 import { applyRangeToggle } from "../lib/rangeSelection";
 import { Checkbox } from "./Checkbox";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { CounterpartyChangeReview, type MergeGroup } from "./CounterpartyChangeReview";
 import { CounterpartyDuplicates, CounterpartyMergeModal } from "./CounterpartyDuplicates";
 import { CounterpartyLinkSettings } from "../pages/settings/CounterpartyLinkSettings";
-import { CounterpartySuggestion } from "./CounterpartySuggestion";
-import { dupKey, applyCounterpartyExclusions, findCounterpartyMatches, suggestPayees, type PayeeSuggestion, type MatchRow, type MatchGroup } from "../lib/counterpartyMatches";
+import { CounterpartySuggestion, type CounterpartyChoice, type CounterpartyAssignment } from "./CounterpartySuggestion";
+import { dupKey, pendingNames, applyCounterpartyExclusions, findCounterpartyMatches, suggestPayees, type PayeeSuggestion, type MatchRow, type MatchGroup } from "../lib/counterpartyMatches";
 import { readCounterpartyExclusions, useCounterpartyExclusions } from "../hooks/useCounterpartyExclusions";
 import { CounterpartyUnused } from "./CounterpartyUnused";
 import { CounterpartyViewMenu, type CounterpartyView } from "./CounterpartyViewMenu";
@@ -34,15 +35,11 @@ import {
   Combine,
   ArrowRightLeft,
   UserPlus,
-  Timer,
-  TimerOff,
   LoaderCircle,
-  CloudUpload,
-  Monitor,
   XSquare,
 } from "lucide-react";
 import clsx from "clsx";
-import { useZenmoneyStore, type PushMode } from "../store/useZenmoneyStore";
+import { useZenmoneyStore } from "../store/useZenmoneyStore";
 import { sameEntry } from "../lib/pushQueue";
 import { counterpartyLinks } from "../lib/counterpartyLinks";
 import type { Transaction } from "../types";
@@ -53,15 +50,15 @@ import { useCategoryRulesStore } from "../store/useCategoryRulesStore";
 import { EDIT_STORE_KEYS, useEditsStore, type TransactionEdit } from "../store/useEditsStore";
 import { useDataStore } from "../store/useDataStore";
 import { useDrillStore } from "../store/useDrillStore";
-import { undoNotice, undoTimeLabel } from "../lib/undoTimer";
 import { toast, waitForUndoWindow } from "../store/useToastStore";
 import { confirm } from "../store/useConfirmStore";
 import { zenExclusive } from "../lib/zenLock";
 import { snapshotStores } from "../lib/storeSnapshot";
 import { formatNum, formatDate } from "../lib/format";
 import { pluralOps, pluralRu } from "../lib/plural";
+import { PayeeBindingModal, PayeeBindingReview, type BindingPreview, type BindingTarget, type OrphanPayee } from "./PayeeBindingModal";
 import { Combobox } from "./Combobox";
-import { CounterpartyHelp } from "./CounterpartyHelp";
+import { CounterpartyList } from "./CounterpartyList";
 import { directoryOrder, summarizeCounterparty, type DirectorySort, type CounterpartySummary } from "../lib/counterpartySummary";
 import { DirectoryHeader, MainCategory } from "./CounterpartyColumns";
 import {
@@ -71,7 +68,8 @@ import {
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "./Modal";
 import { SectionEmpty } from "./SectionEmpty";
 import { SearchInput } from "./SearchInput";
-import { SelectionSurface } from "./SelectionBar";
+import { SelectionActions, SelectionSurface } from "./SelectionBar";
+import { useEscapeLayer } from "../lib/escapeStack";
 import { StickyToolbar } from "./StickyToolbar";
 import { Badge } from "./Badge";
 import { CounterpartyCard } from "./CounterpartyCard";
@@ -93,44 +91,6 @@ interface Row extends CounterpartySummary {
   isDeleted: boolean;
   /** Queued to be folded into another counterparty — that one's id. */
   mergedInto?: string;
-}
-
-/** Получатель без привязки. В справочнике уже может быть совпадение. */
-interface OrphanPayee {
-  title: string;
-  count: number;
-  txIds: string[];
-}
-
-/** Читаем настройку и при открытом окне, как и при запуске waitForUndoWindow. */
-function BindingTiming({ mode }: { mode: PushMode }) {
-  const seconds = useDisplayStore(s => s.undoSeconds);
-  const ClockIcon = seconds ? Timer : TimerOff;
-  const DeliveryIcon = mode === "off" ? Monitor : CloudUpload;
-  const delivery = {
-    auto: "После привязки автоматически отправим изменения в Дзен-мани.",
-    "on-sync": "Отправим изменения в Дзен-мани при следующей синхронизации.",
-    manual: "Изменения останутся в очереди, пока вы не отправите их в Дзен-мани.",
-    off: "Изменения сохранятся только на этом устройстве.",
-  }[mode];
-  return (
-    <div className="space-y-3">
-      <div className="flex items-start gap-2">
-        <ClockIcon aria-hidden className="size-4 mt-0.5 shrink-0" />
-        <div>
-          <div className="font-medium text-text">
-            {seconds ? `Таймер отмены — ${undoTimeLabel(seconds)}` : "Таймер отмены выключен"}
-          </div>
-          {seconds ? "До конца отсчёта можно нажать «Отменить». Затем применим изменения."
-            : "Привязка выполнится сразу после подтверждения. Кнопки «Отменить» не будет."}
-        </div>
-      </div>
-      <div className="flex items-start gap-2">
-        <DeliveryIcon aria-hidden className="size-4 mt-0.5 shrink-0" />
-        <p>{delivery}{mode !== "off" && " После отправки отменить привязку одной кнопкой нельзя."}</p>
-      </div>
-    </div>
-  );
 }
 
 function groupPayees(payees: Map<string, string> | undefined, transactionsById: Map<string, Transaction>) {
@@ -175,7 +135,6 @@ type ModalState =
   | null;
 
 export function CounterpartyManager() {
-  const undoSeconds = useDisplayStore(s => s.undoSeconds);
   const hideActions = useDisplayStore((s) => s.hideActionsColumn);
   const pushing = useZenmoneyStore(s => s.pushStatus === "syncing");
 
@@ -227,6 +186,7 @@ export function CounterpartyManager() {
     titles: Map<string, string>;
     stopWaiting?: () => void;
   } | null>(null);
+  const [preview, setPreview] = useState<BindingPreview | null>(null);
   const adopting = binding !== null;
   const [orphanSel, setOrphanSel] = useState<Set<string>>(new Set());
 
@@ -339,7 +299,7 @@ export function CounterpartyManager() {
     (a, b) => b.count - a.count || a.title.localeCompare(b.title, "ru")
   ), [links, transactionsById]);
 
-  const [choices, setChoices] = useState(new Map<string, string | null>());
+  const [choices, setChoices] = useState(new Map<string, CounterpartyChoice | null>());
   // Для предпросмотра в строке и подтверждения используем одно и то же совпадение.
   const byStatementName = useMemo(() => {
     const titles = new Map<string, Row | null>();
@@ -365,29 +325,43 @@ export function CounterpartyManager() {
     : new Map<string, PayeeSuggestion>(), [orphanOnly, available, allOrphans, transactionsById]);
   const assignments = useMemo(() => {
     const byId = new Map(options.filter(o => !o.ambiguous).map(o => [o.id, o]));
-    const out = new Map(suggestions);
+    const out = new Map<string, CounterpartyAssignment>(suggestions);
     const saved = new Map(history.log.saved.map(a => [aliasKey(a.from),a.target]));
     if (saved.size) for (const payee of allOrphans) {
       const id = saved.get(aliasKey(payee.title));
       const row = id && byId.get(id);
       if (row) out.set(payee.title,{id:row.id,title:row.title,reason:"Сохранённое соответствие"});
     }
-    for (const [payee, id] of choices) {
-      const chosen = id && byId.get(id);
+    for (const [payee, choice] of choices) {
+      if (!choice) {
+        out.delete(payee);
+        continue;
+      }
+      // Пока название выбрано, другая привязка могла уже добавить его в справочник.
+      const chosen = choice.id ? byId.get(choice.id) : byStatementName.get(dupKey(choice.title));
       if (chosen) out.set(payee, {id: chosen.id, title: chosen.title, reason: "Ваш выбор"});
+      else if (!choice.id) out.set(payee, {title: choice.title, ambiguous: chosen === null,
+        reason: chosen === null ? "Несколько совпадений" : "Создадим"});
       else out.delete(payee);
     }
     return out;
-  }, [options, suggestions, choices, history.log.saved, allOrphans]);
+  }, [options, suggestions, choices, history.log.saved, allOrphans, byStatementName]);
+
+  const pendingTitles = useMemo(() => pendingNames(assignments.values()), [assignments]);
 
   const orphanPayees = useMemo(() => matchesTitle ? allOrphans.filter(matchesTitle) : allOrphans,
     [allOrphans, matchesTitle]);
   const selectedOrphans = orphanPayees.filter(o => orphanSel.has(dupKey(o.title)));
-  const showChecks = allOrphans.length > 1 || hideActions;
+  const showChecks = allOrphans.length > 1 || (hideActions && allOrphans.length > 0);
+  const selectedOrphanOps = selectedOrphans.reduce((sum, item) => sum + item.count, 0);
   const showBulk = orphanOnly && selectedOrphans.length >= (hideActions ? 1 : 2);
-  const ready = selectedOrphans.filter(o => assignments.has(o.title));
-  const sameTargets = ready.length === selectedOrphans.length && ready.every(o =>
-    assignments.get(o.title)?.id === byStatementName.get(dupKey(o.title))?.id);
+  function clearPayeeSelection() {
+    setOrphanSel(new Set());
+  }
+  useEscapeLayer(orphanOnly && orphanSel.size > 0 && !adopting, () => {
+    // Шторка операций обрабатывает Escape отдельно от стека модальных окон.
+    if (!useDrillStore.getState().open) clearPayeeSelection();
+  });
   const orphanCount = orphanPayees.reduce((n, o) => n + o.count, 0);
   // Когда последняя операция получателя ушла из списка, убираем и его
   // галочку. Иначе «Выделить все» сравнивает число видимых строк со старым.
@@ -489,7 +463,7 @@ export function CounterpartyManager() {
 
   // Сохраняем состав операций и справочника до открытия подтверждения.
   // Пока видна отмена, ни одна часть действия не попадает в очередь.
-  async function changeDirectory(changes: CounterpartyChanges, summary: string, warning?: string) {
+  async function changeDirectory(changes: CounterpartyChanges, summary: string, bulk = false) {
     if (changing || adopting) return;
     if (!plans || !useCategoryRulesStore.getState().loaded) {
       toast("Загружаем планы и правила. Повторите действие через несколько секунд.", { aboveModal: true });
@@ -515,33 +489,26 @@ export function CounterpartyManager() {
       const links = pairs.map(({id,survivorId}) => ({from:titlesById.get(id)!,to:targetTitle(survivorId),target:survivorId,ids:[]}));
       const related = relatedRules(affected.map(r => r.title),rules);
       const withPlan = affected.filter(r => planned.has(r.id));
-      if (warning || pairs.length || related.length || withPlan.length) {
-        const totals = new Map<string,number>();
-        for (const id of targets.values()) totals.set(id,0);
-        for (const row of allRows) {
-          const id = targets.get(row.id) ?? row.id;
-          if (totals.has(id)) totals.set(id, totals.get(id)! + row.count);
+      if (pairs.length || related.length || withPlan.length) {
+        const groups = new Map<string, MergeGroup>();
+        for (const id of new Set(targets.values())) {
+          groups.set(id, { id, title: targetTitle(id), isNew: newTarget?.id === id, count: 0, sources: [] });
         }
-        const notes = [
-          warning || (pairs.length ? "Записей к удалению: " + formatNum(pairs.length) + ". Операций к переносу: " + formatNum(count) + "." : summary),
-          `${undoNotice(undoSeconds)} ${{
-            auto: "Отправим изменения в Дзен-мани автоматически.",
-            "on-sync": "Отправим изменения при следующей синхронизации.",
-            manual: "Изменения останутся в очереди до ручной отправки.",
-            off: "Изменения сохранятся только на этом устройстве.",
-          }[mode]}`,
-          related.length ? "Связанных правил: " + related.length + ". В правилах могут остаться прежние названия. Проверьте условия и действия." : "",
-          withPlan.length ? "Есть запланированные операции у " + withPlan.map(r => "«" + r.title + "»").join(", ") + ". Проверьте эти планы перед подтверждением." : "",
-          mode !== "off" && pairs.length ? "После отправки отменить объединение одной кнопкой нельзя." : "",
-          [...totals].map(([id,total]) => (newTarget ? "Будет создан контрагент «" : "Останется «") + targetTitle(id) + "» · " +
-            formatNum(total) + " " + pluralOps(total)).join("\n"),
-          links.map(l => "«" + l.from + "» → «" + l.to + "»").join("\n"),
-        ];
+        for (const row of allRows) {
+          const target = targets.get(row.id);
+          const group = groups.get(target ?? row.id);
+          if (!group) continue;
+          group.count += row.count;
+          if (target) group.sources.push(row);
+        }
         if (!await confirm({
-          title: warning ? "Объединить одинаковые записи?" : pairs.length ? "Проверка объединения" : "Проверка перед удалением",
-          message: notes.filter(Boolean).join("\n\n"),
-          confirmLabel: pairs.length ? "Объединить" : "Подтвердить удаление",
-          tone: "warning",
+          title: bulk ? "Объединить одинаковые записи?" : pairs.length ? "Проверка объединения" : "Проверка перед удалением",
+          fullWidthMessage: true,
+          message: <CounterpartyChangeReview groups={[...groups.values()]} bulk={bulk} affected={affected}
+            removed={pairs.length} moved={count} ruleCount={related.length} planned={withPlan} />,
+          confirmLabel: pairs.length ? "Объединить" : "Удалить",
+          icon: pairs.length ? undefined : <Trash2 aria-hidden className="size-4" />,
+          tone: pairs.length ? "warning" : "danger",
         })) return;
       }
       setModal(null);
@@ -658,9 +625,7 @@ export function CounterpartyManager() {
   function mergeAllGroups(groups: MatchGroup<Row>[]) {
     const pairs = groups.flatMap(({ rows }) => rows.slice(1).map(r => ({ id: r.id, survivorId: rows[0].id })));
     if (!pairs.length) return;
-    const moving = groups.reduce((n, g) => n + g.total - g.rows[0].count, 0);
-    void changeDirectory({ pairs }, `Объединение групп: ${formatNum(groups.length)}`,
-      `Групп: ${formatNum(groups.length)}. Записей к удалению: ${formatNum(pairs.length)}. Операций к переносу: ${formatNum(moving)}.\n\nВ каждой группе останется запись с наибольшим числом операций. Группы без операций и похожие названия пропустим.`);
+    void changeDirectory({ pairs }, `Объединение групп: ${formatNum(groups.length)}`, true);
   }
 
   /**
@@ -671,63 +636,55 @@ export function CounterpartyManager() {
    * поэтому её видно в списке на отправку и можно откатить построчно. Если
    * контрагент с таким названием уже есть, заводим только связь.
    */
-  async function adoptPayees(items: OrphanPayee[], renameTo?: string, useAssignments = false) {
-    if (!items.length || adopting || changing || !cache || !links || !drafts) return;
+  async function adoptPayees(selection: OrphanPayee[], action:
+    | { kind: "single"; renameTo?: string; useAssignment?: boolean }
+    | { kind: "bulk" } = { kind: "single" }) {
+    if (!selection.length || adopting || changing || !cache || !links || !drafts) return;
     const currentItems = new Map(allOrphans.map(item => [dupKey(item.title), item]));
-    if (items.some(item => !samePayee(item, currentItems.get(dupKey(item.title))))) {
+    if (selection.some(item => !samePayee(item, currentItems.get(dupKey(item.title))))) {
       toast("Список операций изменился. Выберите получателей заново и повторите привязку.", { tone: "err" });
       return;
     }
     const { pushMode: mode, token } = useZenmoneyStore.getState();
-    // Для отправки нужно точное написание названия из справочника.
-    const targets = items.map(item => {
-      const chosen = useAssignments ? assignments.get(item.title) : undefined;
-      const title = chosen?.title ?? (renameTo?.trim() || item.title);
+    let targets: BindingTarget[];
+    if (action.kind === "bulk") {
+      // Все варианты используют один снимок. В очередь попадут только строки
+      // из подтверждённого предпросмотра, включая их исходные ID операций.
+      const confirmed = await new Promise<BindingTarget[] | null>(finish => {
+        setPreview({ items: selection, assignments, options, byName: byStatementName, finish });
+      });
+      setPreview(null);
+      if (!confirmed) return;
+      targets = confirmed;
+    } else {
+      const [item] = selection;
+      const chosen = action.useAssignment ? assignments.get(item.title) : undefined;
+      const title = action.renameTo?.trim() || item.title;
       const existing = chosen ?? byStatementName.get(dupKey(title));
-      return { item, title: existing?.title ?? title, create: !existing, id: existing?.id, ambiguous: existing === null };
-    });
-    if (targets.some(t => t.ambiguous || (useAssignments && !t.id))) {
-      toast("Названия совпадают. Выберите контрагента из списка.");
-      return;
+      if (existing === null || chosen?.ambiguous || (action.useAssignment && !chosen)) {
+        toast("Названия совпадают. Выберите контрагента из списка.");
+        return;
+      }
+      targets = [{ item, title: existing?.title ?? title, id: existing?.id, assigned: !!chosen }];
     }
-    const toCreate = targets.filter((t) => t.create);
+    const items = targets.map(t => t.item);
     const ops = items.reduce((n, o) => n + o.count, 0);
     const count = formatNum(ops);
     const operationCount = `${count} ${pluralRu(ops, ["операцию", "операции", "операций"])}`;
+    // Несколько получателей могут ссылаться на одну новую запись.
+    const toCreate = [...new Set(targets.filter(t => !t.id).map(t => t.title))];
     const bindingTitles = new Map(targets.map(t => [dupKey(t.item.title), t.title]));
     setBinding({ titles: bindingTitles });
     try {
-      if (!renameTo) {
-        const single = targets.length === 1 ? targets[0] : null;
-        const existingCount = targets.length - toCreate.length;
-        const ignoresChoice = !useAssignments && targets.some(t => assignments.has(t.item.title));
+      if (action.kind === "single" && !action.renameTo) {
+        const [single] = targets;
         const ok = await confirm({
-          title: single?.create ? "Создать контрагента?" : `Привязать ${operationCount}?`,
-          message: (
-            <div className="space-y-4">
-              <div>
-                {single ? (
-                  single.create
-                    ? <>Добавим в справочник контрагента <strong className="text-text">«{single.title}»</strong> и привяжем к нему {operationCount}.</>
-                    : <>Привяжем {operationCount} к контрагенту <strong className="text-text">«{single.title}»</strong> из справочника.
-                      {single.item.title !== single.title && ` Получатель в операции — «${single.item.title}».`}</>
-                ) : useAssignments ? "Привяжем операции к выбранным контрагентам из справочника." : (
-                  <>
-                    Используем имена получателей.
-                    {toCreate.length > 0 && ` Новых контрагентов: ${formatNum(toCreate.length)}.`}
-                    {existingCount > 0 && ` Уже есть в справочнике: ${formatNum(existingCount)}.`}
-                  </>
-                )}
-                {ignoresChoice && " Выбор в столбце «Контрагент» не учитывается."}
-              </div>
-              <BindingTiming mode={mode} />
-              {!single && <div>{targets.map(t =>
-                `«${t.item.title}»${useAssignments ? ` → «${t.title}»` : t.create ? " · создадим" : " · есть в справочнике"} · ${formatNum(t.item.count)} ${pluralOps(t.item.count)}`
-              ).join("\n")}</div>}
-            </div>
-          ),
-          confirmLabel: single?.create ? "Создать и привязать" : `Привязать ${operationCount}`,
-          tone: "warning",
+          title: "Проверка привязки",
+          icon: <Link2 aria-hidden className="size-4" />,
+          fullWidthMessage: true,
+          message: <PayeeBindingReview target={single}
+            ignoresAssignment={!single.assigned && assignments.has(single.item.title)} />,
+          confirmLabel: single.id ? `Привязать ${operationCount}` : "Создать и привязать",
         });
         if (!ok) return;
       }
@@ -784,17 +741,17 @@ export function CounterpartyManager() {
           if (!ids.includes(m.id)) ids.push(m.id);
           names.set(key, ids);
         }
-        const additions = toCreate.map(({ title }) => ({ id: crypto.randomUUID(), title }));
+        const additions = toCreate.map(title => ({ id: crypto.randomUUID(), title }));
         const newIds = new Set<string>(additions.map(m => m.id));
         const index = editedMerchantIndex(latest.merchants, [...dictionary.created, ...additions], dictionary.renames, latest.transactions);
         const changes: DirectoryEvent["links"] = [];
         const patches: Record<string, TransactionEdit> = {};
         const updatedDrafts: ZenTransaction[] = [];
-        for (const { item, title, id: expectedId } of targets) {
+        for (const { item, title, id: expectedId, assigned } of targets) {
           const merchant = index.get(title.trim());
           const matches = names.get(dupKey(title)) ?? [];
           const valid = expectedId
-            ? merchant === expectedId && matches.includes(expectedId) && (useAssignments || matches.length === 1)
+            ? merchant === expectedId && matches.includes(expectedId) && (assigned || matches.length === 1)
             : merchant && matches.length === 0 && newIds.has(merchant);
           if (!merchant || !valid) {
             toast("Справочник изменился. Выберите контрагента заново и повторите привязку.", { tone: "err" });
@@ -867,7 +824,6 @@ export function CounterpartyManager() {
           onChange={v => { resetList(true); setQuery(v); }}
           placeholder={orphanOnly ? "Поиск получателя…" : "Поиск контрагента…"}
           className="flex-1 min-w-0 max-sm:basis-full"
-          endAction={orphanOnly ? null : <CounterpartyHelp view={view} />}
         />
 
         <CounterpartyViewMenu value={view} open={menuOpen} setOpen={setMenuOpen}
@@ -908,7 +864,8 @@ export function CounterpartyManager() {
             </span>
           </div>
           {/* Row 2: actions. */}
-          <div className="flex items-center justify-center gap-2 flex-wrap px-4 pb-2.5 pt-2 border-t border-border">
+          <div className="flex items-center justify-center gap-2 flex-wrap px-4 pb-2.5 pt-2 border-t border-border
+            max-sm:grid max-sm:grid-cols-2 max-sm:items-stretch max-sm:px-2 max-sm:[&>button]:gap-1 max-sm:[&>button]:px-0.5 max-sm:[&>button]:text-xs max-sm:[&>button]:min-h-9">
             <button onClick={() => setModal({ kind: "merge", rows: selectedRows, similar: false })}
               disabled={bulkTransferDisabled || selectedRows.length < 2}
               title={selectedRows.length < 2 ? "Выберите хотя бы двух контрагентов" : selectedOps === 0 ? "У выбранных контрагентов нет операций"
@@ -921,7 +878,7 @@ export function CounterpartyManager() {
                 : hasDrafts ? "Сначала отправьте новых контрагентов в Дзен-мани" : "Перенести операции к другому контрагенту и удалить выбранные записи"}
               onClick={() => setModal({ kind: "transfer", rows: selectedRows })}
               className="btn-ghost text-sm disabled:opacity-40">
-              <ArrowRightLeft className="w-4 h-4" /> Перенести операции
+              <ArrowRightLeft className="w-4 h-4" /> <span>Перенести<span className="max-[400px]:sr-only"> операции</span></span>
             </button>
             <button disabled={changing || adopting} onClick={() => setModal({ kind: "delete", rows: selectedRows })} className="btn-danger text-sm">
               <Trash2 className="w-3.5 h-3.5" />
@@ -950,153 +907,122 @@ export function CounterpartyManager() {
           }} />
       )}
 
+      {preview && <PayeeBindingModal preview={preview} />}
       {showBulk && !adopting && (
         <SelectionSurface>
-          <div className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
-            <strong>Выбрано получателей — {formatNum(selectedOrphans.length)}</strong>
-            <button type="button" className="btn-icon" aria-label="Снять выделение" onClick={() => setOrphanSel(new Set())}>
-              <XSquare className="size-4" />
+          <div className="flex items-center justify-center gap-x-4 gap-y-1 flex-wrap px-4 pt-2.5 pb-2 text-sm tabular-nums">
+            <span>
+              Выбрано: <strong>{formatNum(selectedOrphans.length)}</strong>
+              <span className="sr-only"> {pluralRu(selectedOrphans.length, ["получатель", "получателя", "получателей"])}</span>
+            </span>
+            <span className="text-muted border-l border-border pl-4">{formatNum(selectedOrphanOps)} {pluralOps(selectedOrphanOps)}</span>
+          </div>
+          <SelectionActions onClear={clearPayeeSelection}>
+            <button type="button" className="btn-primary text-sm" disabled={changing}
+              onClick={() => adoptPayees(selectedOrphans, { kind: "bulk" })}>
+              <Link2 className="size-4" /> Привязать
             </button>
-          </div>
-          <div className="border-t border-border p-2 flex flex-col gap-1">
-            {ready.length > 0 && (
-              <button type="button" className="flex items-center gap-3 text-left rounded-control-sm px-3 py-2 hover:bg-panel2 disabled:opacity-50"
-                disabled={changing} onClick={() => adoptPayees(ready, undefined, true)}>
-                <Link2 className="size-4 text-accent shrink-0" />
-                <span className="text-sm font-medium">Привязать к существующим ({formatNum(ready.length)})…
-                  <span className="block text-xs font-normal text-muted">Только строки с выбранным контрагентом или подсказкой</span>
-                </span>
-              </button>
-            )}
-            {!sameTargets && (
-              <button type="button" className="flex items-center gap-3 text-left rounded-control-sm px-3 py-2 hover:bg-panel2 disabled:opacity-50"
-                disabled={changing} onClick={() => adoptPayees(selectedOrphans)}>
-                <UserPlus className="size-4 text-accent shrink-0" />
-                <span className="text-sm font-medium">Использовать имена получателей…
-                  <span className="block text-xs font-normal text-muted">Создадим недостающих контрагентов. Выбор в таблице не учитывается.</span>
-                </span>
-              </button>
-            )}
-          </div>
+          </SelectionActions>
         </SelectionSurface>
       )}
       {orphanOnly && (
-        <div className="border border-border rounded-lg overflow-clip">
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3 py-2 text-sm">
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-              {allOrphans.length > 0 ? (
-                <div className="font-medium tabular-nums" aria-live="polite">
-                  {formatNum(orphanPayees.length)} {pluralRu(orphanPayees.length, ["получатель", "получателя", "получателей"])}
-                  <span className="text-muted font-normal"> · {formatNum(orphanCount)} {pluralOps(orphanCount)}</span>
-                </div>
-              ) : <span className="text-muted">Нет получателей без привязки.</span>}
-              {binding?.stopWaiting ? (
-                <span className="text-xs text-muted">
-                  Ждём синхронизации.{" "}
-                  <button type="button" className="text-accent hover:underline" onClick={binding.stopWaiting}>Отменить привязку</button>
-                </span>
-              ) : allOrphans.length > 0 && (
-                <span className="text-xs text-muted">Имя получателя указано, но связь с контрагентом ещё не установлена.</span>
-              )}
+        <CounterpartyList view="orphans" count={orphanPayees.length} operations={orphanCount}
+          actions={<CounterpartyLinkSettings busy={changing || adopting || pushing} />}
+          detail={binding?.stopWaiting && <>
+            Ждём синхронизации.{" "}
+            <button type="button" className="text-accent hover:underline" onClick={binding.stopWaiting}>Отменить привязку</button>
+          </>}>
+          <div style={{ fontSize: "var(--tbl-font)" }}>
+            <div className="list-head sticky sticky-under-toolbar z-10 bg-panel flex items-center gap-3 px-3 py-2 max-sm:gap-1 max-sm:px-1.5">
+              <span className="w-6 shrink-0 flex items-center justify-center">
+                {showChecks && <Checkbox
+                  disabled={!orphanPayees.length}
+                  checked={
+                    orphanPayees.length > 0 && selectedOrphans.length === orphanPayees.length
+                  }
+                  onChange={() =>
+                    setOrphanSel((s) =>
+                      s.size === orphanPayees.length
+                        ? new Set()
+                        : new Set(orphanPayees.map((o) => dupKey(o.title)))
+                    )
+                  }
+                  label="Выделить все"
+                />}
+              </span>
+              <span className={clsx("flex-1 min-w-0 truncate", !showChecks && "-ml-9 mr-9 max-sm:-ml-7 max-sm:mr-7")}>Получатель<span className="max-md:hidden"> в операции</span><span className="sm:hidden"> → Контрагент</span></span>
+              <span className="flex-1 min-w-0 truncate pl-2 max-sm:hidden">Контрагент</span>
+              <span className="shrink-0 text-right max-sm:sr-only" style={{ width: scaledWidth("6rem") }}>Операций</span>
+              {!hideActions && <span className="shrink-0 w-28 max-sm:sr-only text-center">Действия</span>}
             </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <CounterpartyLinkSettings busy={changing || adopting || pushing} />
-              <CounterpartyHelp view={view} />
-            </div>
-          </div>
-          {allOrphans.length > 0 && (
-            <div className="border-t border-border"
-              style={{ fontSize: "var(--tbl-font)" }}
-            >
-              <div className="list-head sticky sticky-under-toolbar z-10 bg-panel flex items-center gap-3 px-3 py-2 max-sm:gap-1 max-sm:px-1.5">
-                <span className="w-6 shrink-0 flex items-center justify-center">
-                  {showChecks && <Checkbox
-                    checked={
-                      orphanPayees.length > 0 && selectedOrphans.length === orphanPayees.length
-                    }
-                    onChange={() =>
-                      setOrphanSel((s) =>
-                        s.size === orphanPayees.length
-                          ? new Set()
-                          : new Set(orphanPayees.map((o) => dupKey(o.title)))
-                      )
-                    }
-                    label="Выделить все"
-                  />}
-                </span>
-                <span className={clsx("flex-1 min-w-0 truncate", !showChecks && "-ml-9 mr-9 max-sm:-ml-7 max-sm:mr-7")}>Получатель<span className="max-md:hidden"> в операции</span><span className="sm:hidden"> → Контрагент</span></span>
-                <span className="flex-1 min-w-0 truncate pl-2 max-sm:hidden">Контрагент</span>
-                <span className="shrink-0 text-right max-sm:sr-only" style={{ width: scaledWidth("6rem") }}>Операций</span>
-                {!hideActions && <span className="shrink-0 w-28 max-sm:sr-only text-center">Действия</span>}
-              </div>
-              {!orphanPayees.length && <SectionEmpty variant="compact">Ничего не найдено.</SectionEmpty>}
-              <DirectoryRows items={orphanPayees} roomy>
-                {(o) => {
-                  const key = dupKey(o.title);
-                  const target = assignments.get(o.title);
-                  const statementMatch = byStatementName.get(key);
-                  const recipient = target ?? statementMatch;
-                  const create = recipient === undefined;
-                  const action = create ? `Создать контрагента «${o.title}» и привязать к нему операции`
-                    : recipient ? `Привязать «${o.title}» к «${recipient.title}»`
-                    : "В справочнике несколько совпадений. Выберите контрагента или укажите другое название.";
-                  const bindingTitle = binding?.titles.get(key);
-                  const openOrphan = () => openOperations(o);
-                  return (
-                    <div key={key} {...tableRowMenu([
-                      { label: "Показать операции", icon: List, run: openOrphan },
-                      { label: "Привязать под другим именем", icon: Pencil, disabled: !!bindingTitle, run: () => setModal({ kind: "adopt", payee: o }) },
-                      { label: statementMatch === undefined ? "Создать по имени получателя" : "Привязать по имени получателя",
-                        icon: statementMatch === undefined ? UserPlus : Link2,
-                        disabled: changing || adopting || statementMatch === null, run: () => adoptPayees([o]) },
-                    ])} className="px-3 flex items-center gap-3 hover:bg-panel2/30 max-sm:grid max-sm:grid-cols-[24px_minmax(0,1fr)_auto_auto] max-sm:grid-rows-[auto_auto] max-sm:gap-x-1 max-sm:gap-y-0 max-sm:px-1.5 max-sm:py-1">
-                      <span className="w-6 shrink-0 flex items-center justify-center max-sm:row-span-2">
-                        {showChecks && <Checkbox
-                          checked={orphanSel.has(key)}
-                          onChange={() =>
-                            setOrphanSel((s) => {
-                              const next = new Set(s);
-                              if (next.has(key)) next.delete(key);
-                              else next.add(key);
-                              return next;
-                            })
-                          }
-                          label={`Выбрать «${o.title}»`}
-                        />}
-                      </span>
-                      <span className={clsx("flex-1 min-w-0 truncate max-sm:text-xs max-sm:text-muted max-sm:self-end", !showChecks && "-ml-9 mr-9 max-sm:-ml-7 max-sm:mr-0")} title={o.title}>{o.title}</span>
-                      <div className={clsx("flex-1 min-w-0 max-sm:col-start-2 max-sm:row-start-2 max-sm:self-start", !showChecks && "max-sm:-ml-7")}>
-                        {bindingTitle ? (
-                          <div className="flex items-center gap-2 min-h-8 px-2 text-muted max-sm:px-0" aria-busy="true">
-                            <LoaderCircle aria-hidden className="size-4 shrink-0 motion-safe:animate-spin" />
-                            <span className="truncate">Привязка к «{bindingTitle}»</span>
-                          </div>
-                        ) : <CounterpartySuggestion payee={o.title} value={target} statementMatch={statementMatch} options={options} layoutRef={host}
-                          onPick={id => setChoices(previous => new Map(previous).set(o.title, id))}
-                          onCreate={() => setModal({kind: "adopt", payee: o})} />}
-                      </div>
-                      <span className="shrink-0 text-right max-sm:max-w-7 max-sm:row-span-2" style={{ width: scaledWidth("6rem") }}>
-                        <button onClick={openOrphan} title="Показать операции этого получателя"
-                          className="tabular-nums hover:underline px-1 -mr-1 rounded">
-                          {formatNum(o.count)}
-                        </button>
-                      </span>
-                      {!hideActions && <span className="shrink-0 w-28 max-sm:w-8 flex justify-center max-sm:row-span-2">
-                        <button type="button" disabled={adopting || changing || recipient === null}
-                          onClick={() => adoptPayees([o], undefined, !!target)}
-                          title={action} aria-label={action}
-                          className="btn-icon gap-1.5 text-xs font-medium text-accent">
-                          {create ? <UserPlus className="size-4" /> : <Link2 className="size-4" />}
-                          <span className="max-sm:hidden">{create ? "Создать" : "Привязать"}</span>
-                        </button>
-                      </span>}
+            {!orphanPayees.length && <SectionEmpty variant="compact">
+              {allOrphans.length ? "Ничего не найдено." : "Нет получателей без привязки."}
+            </SectionEmpty>}
+            <DirectoryRows items={orphanPayees} roomy>
+              {(o) => {
+                const key = dupKey(o.title);
+                const target = assignments.get(o.title);
+                const statementMatch = byStatementName.get(key);
+                const recipient = target?.ambiguous ? null : target ?? statementMatch;
+                const create = recipient !== null && !recipient?.id;
+                const action = create ? `Создать контрагента «${recipient?.title ?? o.title}» и привязать к нему операции`
+                  : recipient ? `Привязать «${o.title}» к «${recipient.title}»`
+                  : "В справочнике несколько совпадений. Выберите контрагента или укажите другое название.";
+                const bindingTitle = binding?.titles.get(key);
+                const openOrphan = () => openOperations(o);
+                return (
+                  <div key={key} {...tableRowMenu([
+                    { label: "Показать операции", icon: List, run: openOrphan },
+                    { label: "Привязать под другим именем", icon: Pencil, disabled: !!bindingTitle, run: () => setModal({ kind: "adopt", payee: o }) },
+                    { label: statementMatch === undefined ? "Создать по имени получателя" : "Привязать по имени получателя",
+                      icon: statementMatch === undefined ? UserPlus : Link2,
+                      disabled: changing || adopting || statementMatch === null, run: () => adoptPayees([o]) },
+                  ])} className="px-3 flex items-center gap-3 hover:bg-panel2/30 max-sm:grid max-sm:grid-cols-[24px_minmax(0,1fr)_auto_auto] max-sm:grid-rows-[auto_auto] max-sm:gap-x-1 max-sm:gap-y-0 max-sm:px-1.5 max-sm:py-1">
+                    <span className="w-6 shrink-0 flex items-center justify-center max-sm:row-span-2">
+                      {showChecks && <Checkbox
+                        checked={orphanSel.has(key)}
+                        onChange={() =>
+                          setOrphanSel((s) => {
+                            const next = new Set(s);
+                            if (next.has(key)) next.delete(key);
+                            else next.add(key);
+                            return next;
+                          })
+                        }
+                        label={`Выбрать «${o.title}»`}
+                      />}
+                    </span>
+                    <span className={clsx("flex-1 min-w-0 truncate max-sm:text-xs max-sm:text-muted max-sm:self-end", !showChecks && "-ml-9 mr-9 max-sm:-ml-7 max-sm:mr-0")} title={o.title}>{o.title}</span>
+                    <div className={clsx("flex-1 min-w-0 max-sm:col-start-2 max-sm:row-start-2 max-sm:self-start", !showChecks && "max-sm:-ml-7")}>
+                      {bindingTitle ? (
+                        <div className="flex items-center gap-2 min-h-8 px-2 text-muted max-sm:px-0" aria-busy="true">
+                          <LoaderCircle aria-hidden className="size-4 shrink-0 motion-safe:animate-spin" />
+                          <span className="truncate">Привязка к «{bindingTitle}»</span>
+                        </div>
+                      ) : <CounterpartySuggestion payee={o.title} value={target} statementMatch={statementMatch} options={options} pending={pendingTitles} layoutRef={host}
+                        onPick={choice => setChoices(previous => new Map(previous).set(o.title, choice))} />}
                     </div>
-                  );
-                }}
-              </DirectoryRows>
-            </div>
-          )}
-        </div>
+                    <span className="shrink-0 text-right max-sm:max-w-7 max-sm:row-span-2" style={{ width: scaledWidth("6rem") }}>
+                      <button onClick={openOrphan} title="Показать операции этого получателя"
+                        className="tabular-nums hover:underline px-1 -mr-1 rounded">
+                        {formatNum(o.count)}
+                      </button>
+                    </span>
+                    {!hideActions && <span className="shrink-0 w-28 max-sm:w-8 flex justify-center max-sm:row-span-2">
+                      <button type="button" disabled={adopting || changing || recipient === null}
+                        onClick={() => adoptPayees([o], { kind: "single", useAssignment: !!target })}
+                        title={action} aria-label={action}
+                        className="btn-icon gap-1.5 text-xs font-medium text-accent">
+                        {create ? <UserPlus className="size-4" /> : <Link2 className="size-4" />}
+                        <span className="max-sm:hidden">{create ? "Создать" : "Привязать"}</span>
+                      </button>
+                    </span>}
+                  </div>
+                );
+              }}
+            </DirectoryRows>
+          </div>
+        </CounterpartyList>
       )}
 
       {orphanOnly && history.log.saved.length > 0 && (
@@ -1109,15 +1035,10 @@ export function CounterpartyManager() {
             `Удаление контрагентов без операций: ${formatNum(Object.keys(cleanup).length)}`)} />
       )}
 
-      {view === "recent" && <p className="text-xs text-muted">Контрагенты, которые впервые появились в этом профиле за последние 30 дней.</p>}
-      {view === "pending" && history.log.events.length > 0 && (
-        <PendingGroups log={history.log} cache={cache} query={query}
-          remember={history.remember} undo={history.undo} />
-      )}
       {table && (
-      <div className="border border-border rounded-lg overflow-clip">
+      <CounterpartyList view={view} count={rows.length} operations={rows.reduce((sum, row) => sum + row.count, 0)}>
         <div style={{ fontSize: "var(--tbl-font)" }}>
-          <div className="list-head sticky sticky-under-toolbar z-10 bg-panel flex items-center gap-3 px-3 py-2">
+          <div className="list-head sticky sticky-under-toolbar z-10 bg-panel flex items-center gap-3 px-3 py-2 max-sm:gap-1 max-sm:px-1.5">
             <span className="w-6 shrink-0 flex items-center justify-center">
               <Checkbox
                 checked={allSelected}
@@ -1127,10 +1048,10 @@ export function CounterpartyManager() {
                 label="Выделить все"
               />
             </span>
-            <span className="flex-1 min-w-0"><DirectoryHeader column="title" sort={sort} onChange={orderBy} /></span>
+            <span className="flex flex-1 min-w-0"><DirectoryHeader column="title" sort={sort} onChange={orderBy} /></span>
             <span className="hidden md:flex w-[26%]"><DirectoryHeader column="category" sort={sort} onChange={orderBy} /></span>
             <span className="hidden lg:flex w-48"><DirectoryHeader column="last" sort={sort} onChange={orderBy} /></span>
-            <span className="flex justify-end w-28 max-sm:w-20"><DirectoryHeader column="count" sort={sort} onChange={orderBy} /></span>
+            <span className="flex justify-end w-28 max-sm:w-14"><DirectoryHeader column="count" sort={sort} onChange={orderBy} /></span>
             {!hideActions && <span className="w-9 shrink-0 text-center md:w-28">
               <span className="max-md:sr-only">Действия</span>
             </span>}
@@ -1139,6 +1060,9 @@ export function CounterpartyManager() {
           {rows.length === 0 ? (
             <SectionEmpty variant="compact">
               {view === "pending" && !lists.pending.length ? "Нет изменений для отправки."
+                : !query.trim() && view === "stale" ? "Нет контрагентов с последней операцией более года назад."
+                : !query.trim() && view === "recent" ? "За последние 30 дней новых контрагентов нет."
+                : !query.trim() && view === "once" ? "Нет контрагентов с одной операцией."
                 : allRows.length === 0 ? "Контрагенты не найдены."
                 : "Ничего не найдено."}
             </SectionEmpty>
@@ -1172,7 +1096,7 @@ export function CounterpartyManager() {
                   {...tableRowMenu(actions)}
                   onDoubleClick={(e) => onRowDoubleClick(e, row)}
                   className={clsx(
-                    "flex items-center gap-3 px-3 py-1.5 hover:bg-panel2/40 select-none",
+                    "flex items-center gap-3 px-3 py-1.5 hover:bg-panel2/40 select-none max-sm:gap-1 max-sm:px-1.5",
                     selected.has(row.id) && "bg-accent/5",
                     gone && "opacity-50"
                   )}
@@ -1223,7 +1147,7 @@ export function CounterpartyManager() {
                   </span>
                   <span className="hidden md:block w-[26%] min-w-0 text-muted"><MainCategory name={row.category} /></span>
                   <span className="hidden lg:block w-48 text-muted tabular-nums">{row.last ? formatDate(row.last) : "—"}</span>
-                  <span className="flex items-center justify-end w-28 max-sm:w-20">
+                  <span className="flex items-center justify-end w-28 max-sm:w-14">
                     {row.count ? <button onClick={() => openOperations(row)} title="Показать операции контрагента"
                       className="tabular-nums hover:underline px-1 -mr-1 rounded">{formatNum(row.count)}</button>
                       : <span className="text-muted">—</span>}
@@ -1249,7 +1173,11 @@ export function CounterpartyManager() {
             </DirectoryRows>
           )}
         </div>
-      </div>
+      </CounterpartyList>
+      )}
+      {view === "pending" && history.log.events.length > 0 && (
+        <PendingGroups log={history.log} cache={cache} query={query}
+          remember={history.remember} undo={history.undo} />
       )}
 
       {card && <CounterpartyCard row={card} transactions={transactionsById} matches={[...matches.exact,...matches.similar]}
@@ -1280,7 +1208,7 @@ export function CounterpartyManager() {
           payee={modal.kind === "adopt" ? modal.payee : undefined}
           existing={available.map((r) => ({ id: r.id, title: r.title }))}
           onAdopt={(title) =>
-            modal.kind === "adopt" ? adoptPayees([modal.payee], title) : undefined
+            modal.kind === "adopt" ? adoptPayees([modal.payee], { kind: "single", renameTo: title }) : undefined
           }
           onClose={() => setModal(null)}
         />

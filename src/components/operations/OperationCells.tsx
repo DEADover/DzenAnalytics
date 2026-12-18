@@ -96,11 +96,7 @@ export function OperationCategory({
   );
 }
 
-/**
- * Контрагент: имя из справочника Дзен-мани первой строкой, под ним — строка из
- * выписки или свободный текст, если он отличается. Что именно второй строкой —
- * настройка «Оформления».
- */
+/** Первой строкой — контрагент или получатель, второй — строка из выписки по настройке. */
 export function OperationPayee({ tx }: { tx: Transaction }) {
   const statementLine = useDisplayStore((s) => s.statementLine);
   const counterparty = displayPayee(tx);
@@ -111,7 +107,7 @@ export function OperationPayee({ tx }: { tx: Transaction }) {
   const secondary = statementLine ? secondaryPayee(tx, "statement") : null;
   const tooltip = secondary ? `${primary} — ${secondary}` : primary;
   return (
-    <div data-cell="payee" className="min-w-0">
+    <div data-cell="payee" className="min-w-0 flex-col">
       {/* Заметка о контрагенте (#128) — значком у имени, текст в подсказке.
           У перевода имени контрагента нет — и значка тоже. */}
       <div className="flex items-center gap-1 min-w-0">

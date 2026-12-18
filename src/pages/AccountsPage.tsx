@@ -37,6 +37,9 @@ import {
   Layers,
   SlidersHorizontal,
   ArrowUpDown,
+  ArrowUp,
+  ArrowDown,
+  History,
   ChevronDown,
   ChevronUp,
   Check,
@@ -719,7 +722,7 @@ export function AccountsPage() {
   const capitalView = tab === "capital";
   const wide = useMediaQuery("(min-width: 1280px) and (min-height: 640px)");
   const sideChart = prefs.chartOnRight && wide;
-  const shortScreen = useMediaQuery("(max-height: 800px)");
+  const shortScreen = useMediaQuery("(max-height: 930px)");
   // После пересортировки или фильтрации показываем начало нового списка.
   // Выбор для графика и смена его вида позицию прокрутки не меняют.
   const listRef = useRef<HTMLDivElement>(null);
@@ -2402,12 +2405,13 @@ export function AccountsPage() {
 
       <div className={clsx(sideChart ? "accounts-side space-y-4" : "space-y-6", sideChart && !capitalView && "accounts-side-flow")}>
       <div className="accounts-summary">
-        <StatRow className={clsx(!capitalView && "invisible", sideChart && "accounts-side-stats")}>
+        <StatRow className={clsx("accounts-capital-stats", !capitalView && "invisible")}>
           <StatCell
             label="Совокупный баланс"
+            icon={<Wallet className="size-4" aria-hidden />}
             tone={noWindowData ? "accent" : lastNetWorth >= 0 ? "income" : "expense"}
             value={noWindowData ? "—" : formatMoney(lastNetWorth, base, { signed: true })}
-            note={
+            tooltip={
               noWindowData
                 ? "Период раньше начала истории"
                 : viewWindow
@@ -2417,11 +2421,10 @@ export function AccountsPage() {
           />
           <StatCell
             label="Наибольший баланс"
+            icon={<TrendingUp className="size-4" aria-hidden />}
             tone="accent"
             value={noWindowData ? "—" : formatMoney(peakNetWorth, base)}
-            // То же окно, что и у «Совокупного баланса», — значит и подпись
-            // должна честно называть его, а не молчать про период.
-            note={
+            tooltip={
               noWindowData
                 ? "Период раньше начала истории"
                 : viewWindow
@@ -2432,32 +2435,36 @@ export function AccountsPage() {
         </StatRow>
 
         {/* ── «Движение»: всё, что подчиняется фильтру ─────────────────────── */}
-        <StatRow className={clsx(capitalView && "invisible", sideChart && "accounts-flow-stats")}>
+        <StatRow className={capitalView ? "invisible" : undefined}>
           <StatCell
             label="Доходы"
+            icon={<ArrowUp className="size-4" aria-hidden />}
             tone="income"
             value={formatMoney(totalIncome, base)}
-            note="Без переводов между счетами"
+            tooltip="Без переводов между счетами"
           />
           <StatCell
             label="Расходы"
+            icon={<ArrowDown className="size-4" aria-hidden />}
             tone="expense"
             value={formatMoney(totalExpense, base)}
-            note="Без переводов между счетами"
+            tooltip="Без переводов между счетами"
           />
           <StatCell
             label="Изменение по фильтру"
+            icon={<Scale className="size-4" aria-hidden />}
             tone={totalNet >= 0 ? "income" : "expense"}
             value={formatMoney(totalNet, base, { signed: true })}
-            note="Доходы минус расходы"
+            tooltip="Доходы минус расходы"
           />
           <StatCell
             label="Изменение за всю историю"
+            icon={<History className="size-4" aria-hidden />}
             tone={totalAllAccounts >= 0 ? "income" : "expense"}
             value={formatMoney(totalAllAccounts, base, { signed: true })}
             // Стоит рядом с «по фильтру» намеренно: эти два числа сравнивают, и в
             // этом весь их смысл. Раньше пара терялась в середине страницы.
-            note="Для сравнения — без фильтра"
+            tooltip="Для сравнения — без фильтра"
           />
         </StatRow>
       </div>

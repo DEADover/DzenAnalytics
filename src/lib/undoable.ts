@@ -17,7 +17,12 @@ import { zenExclusive } from "./zenLock";
 import { buildPushItems } from "./zenmoneyPush";
 import { bulkCounterparty } from "./bulkCounterparty";
 import { counterpartyLinks } from "./counterpartyLinks";
-import { getZenCache } from "./zenCacheMemo";
+import { getZenCache, peekZenCache } from "./zenCacheMemo";
+import { dupKey } from "./counterpartyMatches";
+import { compareOperationDates } from "./operationOrder";
+import type { Transaction } from "../types";
+import type { ZenCache } from "./zenmoneyCache";
+import type { ZenTransaction } from "./zenmoney";
 import { operationError, operationStatus, savedOperationsText } from "./noticeText";
 import { formatNum } from "./format";
 import { useDisplayStore } from "../store/useDisplayStore";
@@ -115,21 +120,74 @@ export async function bulkEditWithUndo(
     : saveEdits(ids, patch, commentAppend);
 }
 
-async function saveEdits(ids: string[], patch: TransactionEdit, commentAppend?: string) {
+export interface PayeeBinding {
+  payee: string;
+  otherIds: string[];
+  merchantId: string | null;
+}
+
+function currentLinks(cache: ZenCache) {
+  const directory = useCounterpartyEditsStore.getState();
+  const { drafts, resend } = useDraftsStore.getState();
+  return counterpartyLinks(cache, directory.created, useEditsStore.getState().edits, drafts, resend,
+    useDeletedStore.getState().deletedSet, directory.renames, directory.merges);
+}
+
+// Как в «Без привязки», но не трогаем даже неизвестные справочнику ID.
+function matchingUnlinked(cache: ZenCache, links: ReturnType<typeof currentLinks>, payee: string) {
+  const key = dupKey(payee);
+  const rows = new Map<string, Transaction>();
+  for (const tx of useDataStore.getState().transactions) {
+    if (tx.brand || (tx.kind === "transfer" && tx.category !== "Долг")) continue;
+    const name = links.payees.get(tx.id);
+    if (name && dupKey(name) === key) rows.set(tx.id, tx);
+  }
+  for (const tx of cache.transactions) {
+    if (tx.merchant && !links.draftIds.has(tx.id)) rows.delete(tx.id);
+  }
+  const { drafts } = useDraftsStore.getState();
+  for (const id of links.draftIds) if (drafts[id]?.merchant) rows.delete(id);
+  return rows;
+}
+
+export function otherUnlinkedOperations(id: string, payee: string) {
+  const cache = peekZenCache();
+  if (!cache) return [];
+  const rows = matchingUnlinked(cache, currentLinks(cache), payee);
+  if (!rows.delete(id)) return [];
+  return [...rows.values()].sort((a, b) => compareOperationDates(b, a));
+}
+
+/** Вызывается внутри zenExclusive, в том числе из сохранения черновика. */
+export function saveCardBinding(id: string, patch: TransactionEdit, binding: PayeeBinding, draft?: ZenTransaction) {
+  return saveEdits([id, ...binding.otherIds], patch, undefined, { ...binding, id, draft });
+}
+
+async function saveEdits(ids: string[], patch: TransactionEdit, commentAppend?: string,
+  card?: PayeeBinding & { id: string; draft?: ZenTransaction }) {
   const title = patch.brand?.trim();
   const cache = title ? await getZenCache() : null;
   const edits = useEditsStore.getState();
   const directory = useCounterpartyEditsStore.getState();
-  const { drafts, resend, addMany } = useDraftsStore.getState();
+  const { drafts, addMany } = useDraftsStore.getState();
   const match = title && cache ? bulkCounterparty(title, cache, directory) : null;
   const added = match?.added;
   if (title && cache && !match) {
     toast("Сначала завершите правку контрагента в справочнике.", { tone: "err", aboveModal: true });
     return false;
   }
+  const links = cache && match ? currentLinks(cache) : null;
+  if (card) {
+    const eligible = cache && links && matchingUnlinked(cache, links, card.payee);
+    if (!eligible || !match || (match.added ? null : match.id) !== card.merchantId ||
+        links?.draftIds.has(card.id) !== !!card.draft || ids.some(id => !eligible.has(id))) {
+      toast("Операции или справочник изменились. Проверьте привязку заново.", { tone: "err", aboveModal: true });
+      return false;
+    }
+  }
   let draftIds = new Set<string>();
   const keep = new Set<string>();
-  if (cache && match) {
+  if (cache && match && links) {
     // У перевода между своими счетами нет контрагента. В смешанной выборке
     // к нему применим только остальные поля. Смена типа или счетов — отдельная правка.
     if (!patch.kind && patch.outcomeAccount === undefined && patch.incomeAccount === undefined) {
@@ -142,8 +200,6 @@ async function saveEdits(ids: string[], patch: TransactionEdit, commentAppend?: 
         return false;
       }
     }
-    const links = counterpartyLinks(cache, directory.created, edits.edits, drafts, resend,
-      useDeletedStore.getState().deletedSet, directory.renames, directory.merges);
     draftIds = links.draftIds;
     const keepCurrentLink = (id: string) => {
       for (const tx of links.byMerchant.get(id) ?? []) {
@@ -176,7 +232,8 @@ async function saveEdits(ids: string[], patch: TransactionEdit, commentAppend?: 
   const patches: Record<string, TransactionEdit> = {};
   const draftPatches: Record<string, TransactionEdit> = {};
   for (const id of changed) {
-    const fields = keep.has(id) ? rest : patch;
+    // Дата, сумма, комментарий и прочие правки относятся только к открытой карточке.
+    const fields = card && id !== card.id ? { brand: patch.brand } : keep.has(id) ? rest : patch;
     const current = comments?.get(id)?.trim();
     const target = draftIds.has(id) ? draftPatches : patches;
     target[id] = commentAppend
@@ -188,7 +245,11 @@ async function saveEdits(ids: string[], patch: TransactionEdit, commentAppend?: 
   // не меняет его merchant, поэтому применяем к нему тот же сборщик сразу.
   const before = Object.keys(draftPatches).map(id => drafts[id]);
   let updated: typeof before = [];
-  if (cache && before.length) {
+  if (card && match) {
+    updated = before.map(draft => ({
+      ...(draft.id === card.id && card.draft ? card.draft : draft), merchant: match.id,
+    }));
+  } else if (cache && before.length) {
     const built = buildPushItems(draftPatches, { ...cache, transactions: before },
       undefined, undefined, added ? [...directory.created, added] : directory.created, directory.renames);
     if (built.toPush.length !== before.length) {

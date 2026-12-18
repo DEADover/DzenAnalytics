@@ -108,7 +108,7 @@ test("до подтверждения видно имя нового контр�
   await shot(page,"statement-preview");
   await create.click();
   const confirm = page.getByRole("dialog");
-  await expect(confirm).toContainText("Добавим в справочник контрагента «RC-Today» и привяжем к нему 1 операцию");
+  await expect(confirm.getByRole("definition")).toHaveText(["RC-Today", "1 операция", "RC-Today", "Создадим"]);
   await confirm.getByRole("button",{name:"Отмена"}).click();
   await field.click();
   await page.getByRole("region",{name:"Выбор контрагента"}).getByText("Маяк").click();
@@ -140,11 +140,11 @@ test("совпадения в справочнике не предлагают �
   await expect(list(page).filter({hasText:"Кафе"}).getByRole("button",{name:/В справочнике несколько совпадений/})).toBeDisabled();
   await expect(list(page).getByText("Создать",{exact:true})).toHaveCount(0);
   await page.getByRole("button",{name:"Привязать «МАЯК» к «Маяк»"}).click();
-  await expect(page.getByRole("dialog")).toContainText("к контрагенту «Маяк» из справочника");
+  await expect(page.getByRole("dialog").getByRole("definition")).toHaveText(["МАЯК", "1 операция", "Маяк", "Есть в справочнике"]);
   expect(zen.pushStarts).toBe(0);
 });
 
-test("подсказки, замена вручную, отправка только выбранных операций без создания записей", async ({page,zen}) => {
+test("подсказки, замена вручную и создание недостающего контрагента в одной отправке", async ({page,zen}) => {
   await setup(page,zen);
   await showDirectoryView(page,"Без привязки");
   await expect(list(page)).toHaveCount(5);
@@ -165,24 +165,32 @@ test("подсказки, замена вручную, отправка толь
   await expect(list(page).filter({hasText:"YM*OZON"})).toContainText("Ваш выбор");
   for (const title of ["Булочная №2","YM*OZON","VKUSVILL 3879"]) {
     await page.getByLabel("Выбрать «" + title + "»",{exact:true}).click();
-    if (title === "Булочная №2") await expect(page.getByRole("button",{name:/Привязать к существующим/})).toHaveCount(0);
+    if (title === "Булочная №2") await expect(page.getByRole("region",{name:"Массовые действия"})).toHaveCount(0);
   }
-  await page.getByRole("button",{name:"Привязать к существующим (2)…"}).click();
+  await page.getByRole("region",{name:"Массовые действия"}).getByRole("button",{name:"Привязать",exact:true}).click();
   const confirm = page.getByRole("dialog");
-  await expect(confirm).toContainText("«YM*OZON» → «Маяк»");
-  await expect(confirm).toContainText("«VKUSVILL 3879» → «ВкусВилл»");
-  await expect(confirm).not.toContainText("Булочная");
-  await confirm.getByRole("button",{name:"Привязать 2 операции"}).click();
+  await expect(confirm.getByRole("button",{name:"К одному"})).toHaveAttribute("aria-pressed","true");
+  await expect(confirm.getByRole("group",{name:"Способ привязки"}).getByRole("button")).toHaveText(["К одному", "Из таблицы"]);
+  await confirm.getByRole("button",{name:"Из таблицы"}).click();
+  await expect(confirm.getByRole("button",{name:"Привязать 3 операции"})).toBeEnabled();
+  await expect(confirm.getByRole("row").filter({hasText:"YM*OZON"})).toContainText("Маяк");
+  await expect(confirm.getByRole("row").filter({hasText:"Булочная №2"})).toContainText("Создадим");
+  await expect(confirm.getByRole("row").filter({hasText:"VKUSVILL 3879"})).toContainText("ВкусВилл");
+  if (process.env.E2E_SHOTS) await confirm.screenshot({path: process.env.E2E_SHOTS + "/bulk-existing.png", animations:"disabled"});
+  await confirm.getByRole("button",{name:"Привязать 3 операции"}).click();
   await page.mouse.move(0,0);
-  await expect(list(page)).toHaveCount(3,{timeout:10000});
+  await expect(list(page)).toHaveCount(2,{timeout:10000});
   expect(zen.pushStarts).toBe(0);
   await page.locator('button[title="Отправить изменения в Дзен-мани"]').click();
   await confirm.getByRole("button",{name:"Отправить",exact:true}).click();
-  await expect.poll(() => zen.pushes.flatMap(p => p.transaction ?? []).sort((a,b) => a.id.localeCompare(b.id))).toMatchObject([
+  await expect.poll(() => zen.pushes.flatMap(p => p.transaction ?? [])).toHaveLength(3);
+  const created = zen.pushes.flatMap(p => p.merchant ?? []);
+  expect(created.map(m => m.title)).toEqual(["Булочная №2"]);
+  expect(zen.pushes.flatMap(p => p.transaction ?? []).sort((a,b) => a.id.localeCompare(b.id))).toMatchObject([
     {id:"free-1",merchant:"m1",payee:"VKUSVILL 3879"},
     {id:"free-2",merchant:"m4",payee:"YM*OZON"},
+    {id:"free-3",merchant:created[0].id,payee:"Булочная №2"},
   ]);
-  expect(zen.pushes.flatMap(p => p.merchant ?? [])).toEqual([]);
 });
 
 test("выбор контрагента работает в соседней строке, пока первая привязка ждёт синхронизации", async ({page,zen}) => {
@@ -269,7 +277,7 @@ test("на узком экране можно отклонить подсказ�
   await expect(page.getByRole("button",{name:"Контрагент для «YM*OZON» — YM*OZON"})).toBeVisible();
   await expect(list(page).filter({hasText:"YM*OZON"}).getByText("Создадим с этим именем",{exact:true})).toBeVisible();
   await page.getByRole("button",{name:"Привязать «PYATEROCHKA 1543» к «Пятёрочка»"}).click();
-  await expect(page.getByRole("dialog")).toContainText("к контрагенту «Пятёрочка» из справочника");
+  await expect(page.getByRole("dialog").getByRole("definition")).toHaveText(["PYATEROCHKA 1543", "1 операция", "Пятёрочка", "Есть в справочнике"]);
   if (process.env.E2E_SHOTS) {
     await page.getByRole("dialog").screenshot({path: process.env.E2E_SHOTS + "/binding-mobile.png", animations:"disabled"});
   }
@@ -293,10 +301,11 @@ test("большой список привязок виден до конца, �
   await setPushMode(page,"auto");
   await showDirectoryView(page,"Без привязки");
   await page.getByLabel("Выделить все", {exact:true}).check();
-  await page.getByRole("button",{name:/Привязать к существующим \(1\s000\)/}).click();
+  await page.getByRole("region",{name:"Массовые действия"}).getByRole("button",{name:"Привязать",exact:true}).click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog).toContainText("«Точка 0999» → «Точка 0999»");
-  const message = dialog.locator("#confirm-dialog-message");
+  await dialog.getByRole("button",{name:"Из таблицы"}).click();
+  await expect(dialog.getByRole("row").filter({hasText:"Точка 0999"}).getByRole("cell").nth(2)).toContainText("Есть в справочнике");
+  const message = dialog.getByRole("region",{name:"Изменения"});
   expect(await message.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
   await message.evaluate(el => {el.scrollTop = el.scrollHeight;});
   await expect(dialog.getByRole("button",{name:/Привязать 1\s000 операций/})).toBeInViewport({ratio:1});
@@ -315,7 +324,7 @@ test("список контрагентов привязан к полю и по
     const trigger = width === 1120 ? picker.last() : picker.first();
     await trigger.click();
     await expect(menu.getByPlaceholder("Поиск по справочнику…")).toBeFocused();
-    await expect(menu.getByText("Указать другое название")).toBeInViewport({ratio:1});
+    await expect(menu.getByText("Указать другое название")).toHaveCount(0);
     await menu.evaluate(el => Promise.all(el.getAnimations().map(anim => anim.finished)));
     const a = (await trigger.boundingBox())!;
     const b = (await menu.boundingBox())!;
@@ -336,8 +345,108 @@ test("список контрагентов привязан к полю и по
         clip:{x:left,y:top,width:Math.min(width-left, b.width+40),height: Math.min(height-top,a.height+b.height+50)}});
     }
     await page.getByPlaceholder("Поиск по справочнику…").fill("нет такого контрагента");
-    await expect(menu.getByText("Ничего не найдено")).toBeVisible();
+    await expect(menu.getByRole("button",{name:"Создать «нет такого контрагента»"})).toBeInViewport({ratio:1});
     await page.keyboard.press("Escape");
     await expect(menu).toHaveCount(0);
   }
+});
+
+test("создание из поиска в строке не дублирует запись и требует подтверждения", async ({page,zen}) => {
+  await setup(page,zen);
+  await showDirectoryView(page,"Без привязки");
+  const row = list(page).filter({hasText:"Булочная №2"});
+  const field = row.getByRole("button",{name:/Контрагент для/});
+  await field.click();
+  const search = page.getByPlaceholder("Поиск по справочнику…");
+  const menu = page.locator("[data-popover-surface]").filter({has:search});
+  const create = menu.getByRole("button",{name:/^Создать «/});
+  for (const q of ["  ", "ПЯТЕРОЧКА", "  Кафе  у парка  "]) {
+    await search.fill(q);
+    await expect(create).toHaveCount(0);
+  }
+  await search.fill(" Яндекс Плюс ");
+  await expect(create).toHaveText("Создать «Яндекс Плюс»");
+  if (process.env.E2E_SHOTS) await menu.screenshot({path:process.env.E2E_SHOTS+"/search-create.png",animations:"disabled"});
+  await create.click();
+  await expect(field).toContainText("Яндекс Плюс");
+  await expect(field).toContainText("Создадим");
+  await row.getByRole("button",{name:/Создать контрагента «Яндекс Плюс»/}).click();
+  const box = page.getByRole("dialog");
+  await expect(box.getByRole("definition")).toHaveText(["Булочная №2", "1 операция", "Яндекс Плюс", "Создадим"]);
+  await box.getByRole("button",{name:"Отмена"}).click();
+  for (const name of ["Булочная №2","YM*OZON"]) await page.getByLabel("Выбрать «"+name+"»",{exact:true}).check();
+  await page.getByRole("region",{name:"Массовые действия"}).getByRole("button",{name:"Привязать",exact:true}).click();
+  await box.getByRole("button",{name:"Из таблицы"}).click();
+  const previewField = box.getByRole("button",{name:"Контрагент для «Булочная №2»"});
+  await expect(previewField).toContainText("Яндекс Плюс");
+  await expect(previewField).toContainText("Создадим");
+  await box.getByRole("button",{name:"Отмена"}).click();
+  await expect(box).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await field.click();
+  await page.getByText("Снять выбор",{exact:true}).click();
+  await expect(row.getByRole("button",{name:/Создать контрагента «Булочная №2»/})).toBeVisible();
+  expect(zen.pushStarts).toBe(0);
+});
+
+test("замена и создание прямо в предпросмотре, отмена и повторная привязка без дублей", async ({page,zen}) => {
+  await setup(page,zen);
+  await setPushMode(page,"auto");
+  await showDirectoryView(page,"Без привязки");
+  const titles = ["YM*OZON","VKUSVILL 3879","Булочная №2"];
+  for (const name of titles) await page.getByLabel("Выбрать «"+name+"»",{exact:true}).check();
+  const box = page.getByRole("dialog");
+  const table = box.getByRole("button",{name:"Из таблицы"});
+  const field = (i:number) => box.getByRole("button",{name:"Контрагент для «"+titles[i]+"»"});
+  const search = page.getByPlaceholder("Поиск по справочнику…");
+  const menu = page.locator("[data-popover-surface]").filter({has:search});
+  const open = async () => {
+    await page.getByRole("region",{name:"Массовые действия"}).getByRole("button",{name:"Привязать",exact:true}).click();
+    await table.click();
+  };
+  const pickShop = async () => {
+    await field(0).click();
+    await search.fill("mayak");
+    await menu.getByText("Маяк",{exact:true}).click();
+    await expect(field(0)).toContainText("Маяк");
+  };
+  await open();
+  await pickShop();
+  await field(0).click();
+  await menu.getByRole("button",{name:"Вернуть как в таблице"}).click();
+  await expect(field(0)).toContainText("Ozon");
+  await pickShop();
+  await field(1).click();
+  await search.fill("Яндекс Плюс");
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(field(1)).toContainText("ВкусВилл");
+  await box.getByRole("button",{name:"Отмена"}).click();
+  await expect(list(page).filter({hasText:"YM*OZON"})).toContainText("Ozon");
+  await open();
+  await expect(field(0)).toContainText("Ozon");
+  await pickShop();
+  await field(1).click();
+  await search.fill("Яндекс Плюс");
+  await menu.getByRole("button",{name:"Создать «Яндекс Плюс»"}).click();
+  await expect(field(1)).toContainText("Создадим");
+  await field(2).click();
+  await search.fill("  ЯНДЕКС  ПЛЮС ");
+  await expect(menu.getByRole("button",{name:"Выбрать «Яндекс Плюс»"})).toBeVisible();
+  await search.press("Enter");
+  await box.getByRole("button",{name:"К одному"}).click();
+  await table.click();
+  await expect(field(0)).toContainText("Маяк");
+  await expect(field(1)).toContainText("Яндекс Плюс");
+  await expect(field(2)).toContainText("Яндекс Плюс");
+  if (process.env.E2E_SHOTS) await box.screenshot({path:process.env.E2E_SHOTS+"/table-edit.png",animations:"disabled"});
+  expect(zen.pushStarts).toBe(0);
+  await box.getByRole("button",{name:"Привязать 3 операции"}).click();
+  await page.mouse.move(0,0);
+  await expect.poll(() => zen.pushes.flatMap(p => p.transaction ?? []).length, {timeout:15000}).toBe(3);
+  const added = zen.pushes.flatMap(p => p.merchant ?? []);
+  expect(added.map(m => m.title)).toEqual(["Яндекс Плюс"]);
+  expect(zen.pushes.flatMap(p => p.transaction ?? []).sort((a,b) => a.id.localeCompare(b.id))).toMatchObject([
+    {id:"free-1",merchant:added[0].id}, {id:"free-2",merchant:"m4"}, {id:"free-3",merchant:added[0].id},
+  ]);
 });

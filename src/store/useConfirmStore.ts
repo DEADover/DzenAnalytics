@@ -35,8 +35,12 @@ export type ConfirmResult = boolean | null;
 export interface ConfirmOptions {
   /** Bold one-liner at the top of the dialog. Optional. */
   title?: string;
+  /** Optional action icon in place of the warning triangle. */
+  icon?: ReactElement;
   /** Body copy. Can include newlines — rendered as paragraphs. */
   message: string | ReactElement;
+  /** Show a structured preview below the title, spanning the dialog. */
+  fullWidthMessage?: boolean;
   /** Confirm-button label. Defaults to "Подтвердить". */
   confirmLabel?: string;
   /** Cancel-button label. Defaults to "Отмена". */

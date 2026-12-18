@@ -119,6 +119,28 @@ async function cancelGroup(page:Page) {
   await expect(buttons).toHaveCount(before - 1);
 }
 
+test("проверка удаления показывает выбранные записи, правило и план без сообщений об отправке", async ({page,zen}) => {
+  await setup(page,zen);
+  await check(page,"VKUSVILL 3879");
+  await check(page,"ВкусВилл 109");
+  await page.getByRole("region",{name:"Массовые действия"}).getByText("Удалить").click();
+  const box = dialog(page);
+  await box.getByLabel("Удалить без переноса операций").check();
+  await box.getByRole("button",{name:"Удалить",exact:true}).click();
+  const preview = page.getByRole("dialog",{name:"Проверка перед удалением"});
+  await expect(preview.getByRole("table").getByRole("row")).toHaveCount(3);
+  await expect(preview).toContainText("Связанных правил: 1");
+  await expect(preview).toContainText("Есть запланированные операции");
+  await expect(preview).not.toContainText(/На отмену|быстрая отмена|таймер|отправ|в очереди/i);
+  await expect(preview.getByRole("button",{name:"Удалить",exact:true})).toBeEnabled();
+  await shot(page,"delete-planned",preview);
+  await preview.getByRole("button",{name:"Отмена"}).click();
+  await expect(box.getByLabel("Удалить без переноса операций")).toBeChecked();
+  await box.getByRole("button",{name:"Отмена"}).click();
+  expect((await readMeta<{deleted:string[]}>(page, "counterpartyEdits"))?.deleted ?? []).toEqual([]);
+  expect(zen.pushStarts).toBe(0);
+});
+
 test("предпросмотр с планом и правилом, запоминание, откат группы после перезагрузки сохраняет другие правки",async ({page,zen}) => {
   await setup(page,zen);
   await newName(page);
@@ -130,7 +152,8 @@ test("предпросмотр с планом и правилом, запоми
   const preview = dialog(page).filter({hasText:"Проверка объединения"});
   await expect(preview).toContainText("Связанных правил: 1");
   await expect(preview).toContainText("Есть запланированные операции");
-  await expect(preview).toContainText("«VKUSVILL 3879» → «ВкусВилл»");
+  await expect(preview.getByText("ВкусВилл", {exact:true})).toBeVisible();
+  await expect(preview.getByRole("row", {name:/VKUSVILL 3879/})).toContainText("1 операция");
   await shot(page,"dir-preview",preview);
   await preview.getByRole("button",{name:"Объединить",exact:true}).click();
   await page.mouse.move(0,0);
@@ -184,23 +207,35 @@ test("ручная привязка, сохранение выбора, отме
   expect(zen.pushStarts).toBe(0);
 });
 
-test("массовая привязка с созданием новых записей отменяется целиком до отправки", async ({page,zen}) => {
-  await setup(page,zen);
-  await showDirectoryView(page,"Без привязки");
-  await page.getByLabel("Выделить все", {exact:true}).check();
-  await page.getByRole("button",{name:/^Использовать имена получателей/}).click();
-  await expect(dialog(page)).toContainText("Новых контрагентов: 1");
-  await dialog(page).getByRole("button",{name:"Привязать 2 операции"}).click();
-  await page.mouse.move(0,0);
-  await expect(page.getByText("Нет получателей без привязки.")).toBeVisible({timeout:12000});
-  await showDirectoryView(page,"Ожидают отправки");
-  await cancelGroup(page);
-  expect(await readMeta(page,"transactionEdits")).toEqual({});
-  expect(await readMeta(page,"counterpartyEdits")).toMatchObject({created:[]});
-  await showDirectoryView(page,"Без привязки");
-  await expect(list(page)).toHaveCount(2);
-  expect(zen.pushStarts).toBe(0);
-});
+for (const shared of [false, true]) {
+  test("массовая привязка отменяется целиком до отправки — " + (shared ? "один новый контрагент" : "из таблицы"), async ({page,zen}) => {
+    await setup(page,zen);
+    await showDirectoryView(page,"Без привязки");
+    await page.getByLabel("Выделить все", {exact:true}).check();
+    await page.getByRole("region",{name:"Массовые действия"}).getByRole("button",{name:"Привязать",exact:true}).click();
+    if (shared) {
+      await dialog(page).getByRole("button",{name:"К одному"}).click();
+      await dialog(page).getByRole("combobox").fill("Продуктовый магазин");
+      await dialog(page).getByRole("button",{name:"Создать и привязать"}).click();
+    } else {
+      await dialog(page).getByRole("button",{name:"Из таблицы"}).click();
+      await expect(dialog(page).getByText("Создадим", {exact:true})).toHaveCount(1);
+      await expect(dialog(page).getByText("Есть в справочнике", {exact:true})).toHaveCount(1);
+      await expect(dialog(page)).not.toContainText(/Новых контрагентов:|Уже есть в справочнике:/);
+      await shot(page, "payee-table");
+      await dialog(page).getByRole("button",{name:"Привязать 2 операции"}).click();
+    }
+    await page.mouse.move(0,0);
+    await expect(page.getByText("Нет получателей без привязки.")).toBeVisible({timeout:12000});
+    await showDirectoryView(page,"Ожидают отправки");
+    await cancelGroup(page);
+    expect(await readMeta(page,"transactionEdits")).toEqual({});
+    expect(await readMeta(page,"counterpartyEdits")).toMatchObject({created:[]});
+    await showDirectoryView(page,"Без привязки");
+    await expect(list(page)).toHaveCount(2);
+    expect(zen.pushStarts).toBe(0);
+  });
+}
 
 test("после подтверждённой отправки справочник не предлагает отменить привязку", async ({page,zen}) => {
   await setup(page,zen);

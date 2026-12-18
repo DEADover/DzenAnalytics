@@ -87,10 +87,10 @@ export function CounterpartyLinkSettings({ busy }: { busy: boolean }) {
     <>
       <button ref={trigger} type="button" aria-label="Автопривязка" aria-expanded={open}
         title={`${enabled ? "Автопривязка включена" : "Автопривязка выключена"}\n${linkHint}`}
-        className={`chip sm:chip-sm shrink-0 ${enabled ? "chip-on" : ""}`}
+        className={`chip sm:chip-sm max-sm:px-2 max-sm:gap-1 shrink-0 ${enabled ? "chip-on" : ""}`}
         onClick={() => setOpen(!open)}>
         <Link2 className="size-4" aria-hidden="true" />
-        Автопривязка
+        <span className="max-[400px]:sr-only">Автопривязка</span>
         <ChevronDown className={`size-4 ${open ? "rotate-180" : ""}`} aria-hidden="true" />
       </button>
       <Popover open={open} onClose={close} anchorRef={trigger} align="right" initialFocus='[role="switch"]'

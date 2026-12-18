@@ -6,6 +6,29 @@ import { showDirectoryView } from "./directoryViews";
 const path = "/settings?tab=operations&dictionary=counterparties";
 const drawer = (page: Page) => page.getByRole("complementary");
 const dialog = (page: Page) => page.getByRole("dialog");
+const linkButton = (page: Page) => dialog(page).getByRole("button", {name:"Привязать к контрагенту"});
+const linkPanel = (page: Page) => page.getByRole("group", {name:"Привязка операции"});
+const selectAllRelated = (page: Page) => linkPanel(page).getByRole("checkbox", {
+  name: /^(Выбрать все операции|Снять выбор с остальных операций)$/,
+});
+
+async function checkLinkSpacing(page: Page) {
+  const card = dialog(page);
+  const above = (await card.getByLabel("Сумма",{exact:true}).boundingBox())!;
+  const below = (await card.getByPlaceholder("Введите или выберите из списка").boundingBox())!;
+  const pill = (await linkButton(page).locator("span").boundingBox())!;
+  const top = pill.y - (above.y + above.height);
+  const bottom = below.y - (pill.y + pill.height);
+  expect(top).toBeGreaterThan(0);
+  expect(top).toBeCloseTo(bottom, 1);
+}
+
+async function applyLink(page: Page) {
+  await linkButton(page).click();
+  await linkPanel(page).getByRole("button",{name:/^Привязать (эту|1) операцию$/}).click();
+  await expect(linkPanel(page)).toBeHidden();
+}
+
 const count = (page: Page, title: string) => page.locator("[data-directory-rows] > div > div")
   .filter({ has: page.getByLabel("Выбрать " + title, {exact: true}) }).getByTitle("Показать операции контрагента", {exact: true});
 const close = (page: Page) => drawer(page).getByRole("button", {name: "Закрыть (Esc)"}).click();
@@ -37,7 +60,10 @@ async function change(page: Page, comment: string, value: string, known = false)
     await dialog(page).getByText("Место платежа", {exact:true}).click();
     await dialog(page).screenshot({path: process.env.E2E_SHOTS + "/single.png", animations:"disabled"});
   }
-  if (known) await expect(dialog(page).getByLabel("Есть в справочнике контрагентов")).toBeVisible();
+  if (known) {
+    if (await linkButton(page).isVisible()) await expect(linkButton(page)).toHaveAttribute("title", /Есть в справочнике/);
+    else await expect(dialog(page).getByLabel("Есть в справочнике контрагентов")).toBeVisible();
+  }
   await dialog(page).getByRole("button", {name: "Сохранить", exact: true}).click();
   await expect(dialog(page)).toHaveCount(0);
 }
@@ -166,7 +192,7 @@ test("новое имя в карточке создаёт контрагент�
   await expect(drawer(page).getByText("Нет операций", {exact: true})).toBeVisible();
   await close(page);
   await expect(page.getByText("Нет получателей без привязки.")).toBeVisible();
-  await showDirectoryView(page, "Все записи");
+  await showDirectoryView(page, "Все контрагенты");
   await count(page, "Кафе у парка").click();
   await change(page, "Чай", "Чайная у реки");
   await expect(count(page, "Чайная у реки")).toHaveText("1");
@@ -198,7 +224,7 @@ test("после отправки нет двойного учёта, а быв�
   await send(page);
   await expect.poll(() => zen.pushes.flatMap(p => p.transaction ?? []).length).toBe(1);
   await expect(old).toBeEnabled();
-  await showDirectoryView(page, "Все записи");
+  await showDirectoryView(page, "Все контрагенты");
   await expect(count(page, "Маяк")).toHaveText("3");
   await count(page, "Маяк").click();
   await expect(drawer(page).getByRole("button", {name: "Изменить операцию"})).toHaveCount(3);
@@ -221,7 +247,7 @@ test("после ухода выделенной строки из получа�
   await expect(page.getByLabel("Выделить все", {exact: true})).toHaveCount(0);
   await expect(page.getByRole("region", {name: "Массовые действия"})).toHaveCount(0);
   await page.getByRole("button", {name: /^Создать контрагента «Кофейня»/}).click();
-  await expect(dialog(page)).toContainText("«Кофейня» и привяжем к нему 1 операцию.");
+  await expect(dialog(page).getByRole("definition")).toHaveText(["Кофейня", "1 операция", "Кофейня", "Создадим"]);
   await expect(dialog(page)).not.toContainText("Банк 3");
   expect(zen.pushStarts).toBe(0);
 });
@@ -246,7 +272,7 @@ test("правка комментария в черновике не созда�
   await page.getByTitle("Показать операции этого получателя").click();
   await drawer(page).locator("tbody tr").filter({hasText: "Новый чек"})
     .getByRole("button", {name: "Изменить операцию", exact: true}).click();
-  await expect(dialog(page).getByText("Без привязки", {exact: true})).toBeVisible();
+  await expect(linkButton(page)).toBeVisible();
   await dialog(page).locator("textarea").first().fill("Другой чек");
   await dialog(page).getByRole("button", {name: "Сохранить", exact: true}).click();
   await expect(drawer(page)).toContainText("Другой чек");
@@ -268,7 +294,7 @@ test("отмена одиночной правки черновика возвр
   await page.getByRole("button", {name: "Отменить", exact: true}).click();
   await expect(drawer(page)).toContainText("Новый чек");
   await close(page);
-  await showDirectoryView(page, "Все записи");
+  await showDirectoryView(page, "Все контрагенты");
   await expect(page.getByLabel("Выбрать Чайная у моря")).toHaveCount(0);
   await send(page);
   await expect.poll(() => zen.pushes.flatMap(p => p.transaction ?? [])).toMatchObject([
@@ -289,7 +315,7 @@ test("правка черновика из списка выбирает пер�
   await expect(drawer(page)).not.toContainText("Новый чек");
   await expect(drawer(page)).toContainText("Чай");
   await close(page);
-  await showDirectoryView(page, "Все записи");
+  await showDirectoryView(page, "Все контрагенты");
   await expect(count(page, "Кафе у озера")).toHaveText("1");
   await count(page, "Кафе у озера").click();
   await expect(drawer(page).locator("tbody")).toContainText("Кафе у озера");
@@ -423,6 +449,9 @@ async function openSameName(page: Page, zen: FakeZen) {
   await setPushMode(page, "manual");
   await showDirectoryView(page, "Без привязки");
   await page.getByTitle("Показать операции этого получателя").click();
+  const payee = drawer(page).locator('[data-cell="payee"]').filter({hasText:"Кофейня"});
+  await expect(payee).toBeVisible();
+  await expect(payee.locator("svg")).toHaveCount(0);
   await drawer(page).getByRole("button", {name: "Изменить операцию", exact: true}).click();
 }
 
@@ -434,22 +463,27 @@ for (const width of [1512, 390, 320]) {
     const bank = dialog(page).getByLabel("Текст из банковской выписки (не редактируется)");
     await expect(field).toHaveValue("Кофейня");
     await expect(bank).toHaveValue("Кофейня");
-    const name = "Почему поле заполнено, а привязки нет?";
-    const button = dialog(page).getByRole("button", { name });
+    const button = linkButton(page);
+    await expect(button).toHaveText("");
+    await expect(dialog(page).getByText("Без привязки")).toHaveCount(0);
     await button.scrollIntoViewIfNeeded();
     const before = await field.boundingBox();
     await button.click();
-    const help = page.getByRole("dialog", {name});
-    await expect(help).toContainText("«Кофейня»");
-    await expect(help).toContainText("Выберите контрагента из списка");
+    const help = linkPanel(page);
+    await expect(help).toContainText("Кофейня");
+    await expect(help).toContainText("Привязать");
+    await expect(help).toContainText("Есть в справочнике");
+    await expect(help.getByRole("button",{name:"Показать"})).toHaveCount(0);
+    await expect(help.getByRole("checkbox")).toHaveCount(0);
+    expect(await help.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
     expect(await field.boundingBox()).toEqual(before);
     if (process.env.E2E_SHOTS) {
       await page.mouse.move(0, 0);
       const box = (await help.boundingBox())!;
       const input = (await bank.boundingBox())!;
       const clip = width === 1512 ? {
-        x: box.x - 12, y: box.y - 12,
-        width: input.x + input.width - box.x + 24, height: input.y + input.height - box.y + 24,
+        x: input.x - input.width - 30, y: Math.min(input.y - 36, box.y - 24),
+        width: input.width * 2 + 48, height: box.height + 130,
       } : undefined;
       await page.screenshot({clip, path: process.env.E2E_SHOTS + "/field-" + width + ".png", animations:"disabled"});
     }
@@ -460,16 +494,326 @@ for (const width of [1512, 390, 320]) {
   });
 }
 
+test("прямая привязка из карточки к существующему контрагенту меняет только эту операцию", async ({page, zen}) => {
+  await openSameName(page, zen);
+  const card = dialog(page);
+  const quick = linkButton(page);
+  const field = card.getByPlaceholder("Введите или выберите из списка");
+  await expect(quick).toBeVisible();
+  await card.evaluate(el => Promise.all(el.getAnimations().map(anim => anim.finished)));
+  const before = await field.boundingBox();
+  await applyLink(page);
+  await checkLinkSpacing(page);
+  if (process.env.E2E_SHOTS) {
+    await page.mouse.move(0,0);
+    await card.screenshot({path:process.env.E2E_SHOTS+"/link-staged.png",animations:"disabled"});
+  }
+  await expect(quick).toHaveAttribute("title", /Есть в справочнике/);
+  expect(await field.boundingBox()).toEqual(before);
+  await quick.click();
+  await linkPanel(page).getByRole("button",{name:"Вернуть исходного получателя"}).click();
+  await expect(linkButton(page)).toBeVisible();
+  await expect(field).toHaveValue("Кофейня");
+  await applyLink(page);
+  await card.getByRole("button",{name:"Отмена",exact:true}).click();
+  await expect(drawer(page)).toContainText("Завтрак");
+  await drawer(page).getByRole("button",{name:"Изменить операцию",exact:true}).click();
+  await applyLink(page);
+  expect(zen.pushStarts).toBe(0);
+  await card.getByRole("button",{name:"Сохранить",exact:true}).click();
+  await expect(drawer(page).getByText("Нет операций", {exact:true})).toBeVisible();
+  await close(page);
+  await send(page);
+  await expect.poll(() => zen.pushes.flatMap(p => p.transaction ?? [])).toMatchObject([
+    {id:"coffee",merchant:"store",payee:"Кофейня",originalPayee:"Кофейня"},
+  ]);
+  expect(zen.pushes.flatMap(p => p.merchant ?? [])).toEqual([]);
+});
+
+test("создание из карточки по имени получателя сохраняет выписку и оставляет вторую операцию без связи", async ({page, zen}) => {
+  const title = "Аренда зала в студии «Маяк»";
+  zen.patchFull = diff => {
+    const sample = diff.transaction.find(t => t.payee === "Пятёрочка")!;
+    return {...diff,merchant:[],transaction:["Первый платёж","Второй платёж"].map((comment,i) => ({
+      ...sample, id:"rent"+i, merchant:null, payee:title, originalPayee:"RENT 42",comment,
+    }))};
+  };
+  await connectZen(page,path);
+  await setPushMode(page,"manual");
+  await showDirectoryView(page,"Без привязки");
+  await page.getByTitle("Показать операции этого получателя").click();
+  await drawer(page).locator("tbody tr").filter({hasText:"Первый платёж"})
+    .getByRole("button",{name:"Изменить операцию",exact:true}).click();
+  const card = dialog(page);
+  const quick = linkButton(page);
+  await quick.click();
+  const help = linkPanel(page);
+  await expect(selectAllRelated(page)).not.toBeChecked();
+  await expect(help).toContainText("Создадим контрагента при сохранении");
+  await expect(help).toContainText(title);
+  if (process.env.E2E_SHOTS) {
+    await page.mouse.move(0,0);
+    await help.evaluate(el => Promise.all(el.parentElement!.getAnimations().map(anim => anim.finished)));
+    const box = (await help.boundingBox())!;
+    const action = (await quick.boundingBox())!;
+    const bank = (await card.getByLabel("Текст из банковской выписки (не редактируется)").boundingBox())!;
+    const y = Math.min(box.y-20,action.y-16);
+    const clip = {x:bank.x-bank.width-32, y, width:bank.width*2+52, height:Math.max(bank.y+bank.height,box.y+box.height)-y+22};
+    await page.screenshot({clip, path:process.env.E2E_SHOTS+"/link-rent-help.png",animations:"disabled"});
+  }
+  await page.keyboard.press("Escape");
+  await expect(help).toBeHidden();
+  if (process.env.E2E_SHOTS) {
+    await page.mouse.move(0,0);
+    await card.screenshot({path:process.env.E2E_SHOTS+"/link-rent.png",animations:"disabled"});
+  }
+  await applyLink(page);
+  await expect(quick).toHaveAttribute("title", /Создадим контрагента при сохранении/);
+  await quick.click();
+  await linkPanel(page).getByRole("button",{name:"Вернуть исходного получателя"}).click();
+  await expect(quick).toBeVisible();
+  await applyLink(page);
+  await card.getByRole("button",{name:"Сохранить",exact:true}).click();
+  await expect(drawer(page)).not.toContainText("Первый платёж");
+  await expect(drawer(page)).toContainText("Второй платёж");
+  await close(page);
+  await expect(page.getByTitle("Показать операции этого получателя")).toHaveText("1");
+  await send(page);
+  await expect.poll(() => zen.pushes.flatMap(p => p.transaction ?? []).length).toBe(1);
+  const added = zen.pushes.flatMap(p => p.merchant ?? []);
+  expect(added).toMatchObject([{title}]);
+  expect(zen.pushes.flatMap(p => p.transaction ?? [])).toMatchObject([
+    {id:"rent0",merchant:added[0].id,payee:title,originalPayee:"RENT 42"},
+  ]);
+});
+
+for (const width of [1440, 540, 320]) {
+  test("выбор отдельных операций из списка до привязки, ширина " + width, async ({page,zen}) => {
+    await page.setViewportSize({width,height:900});
+    const payee = "Книжный магазин «Буква»";
+    zen.patchFull = diff => {
+      const t = diff.transaction.find(t => t.payee === "Пятёрочка")!;
+      const entries = ["Заказ учебников","Доставка заказа","Набор открыток","Ежедневник","Уже привязана"];
+      if (width === 320) entries[2] += " с авторскими иллюстрациями";
+      return {...diff,merchant:[{id:"books",title:"Книжный",user:t.user,changed:t.changed}],
+        transaction:entries.map((comment,i) => ({
+          ...t,id:"books"+i,merchant:i === 4 ? "books" : null,payee,comment,
+          date:["2026-05-02","2026-04-04","2026-04-17","2026-03-19","2026-04-24"][i],
+          outcome:[1800,2300,1450,3200,2900][i],originalPayee:"BOOKS",
+        }))};
+    };
+    await connectZen(page,path);
+    await setPushMode(page,"manual");
+    await showDirectoryView(page,"Без привязки");
+    await page.getByTitle("Показать операции этого получателя").click();
+    await drawer(page).getByRole("button",{name:"Изменить операцию",exact:true}).first().click();
+    await expect(dialog(page).locator("textarea").first()).toHaveValue("Заказ учебников");
+    await linkButton(page).click();
+    const panel = linkPanel(page);
+    const option = selectAllRelated(page);
+    await expect(option).not.toBeChecked();
+    await expect(panel.getByRole("listitem")).toHaveCount(0);
+    const show = panel.getByRole("button",{name:"Показать"});
+    await show.click();
+    const items = panel.getByRole("listitem");
+    await expect(items).toHaveCount(4);
+    const current = items.first();
+    const fixed = current.getByRole("checkbox");
+    await expect(current).toContainText("Текущая");
+    await expect(current).toContainText("Заказ учебников");
+    await expect(fixed).toBeChecked();
+    await expect(fixed).toBeDisabled();
+    // Обычный click в Playwright ждёт, пока связанный с подписью флажок разблокируется.
+    await current.getByText("Заказ учебников").click({force:true});
+    await expect(fixed).toBeChecked();
+    await expect(panel).toContainText("Выбрано 1 из 4");
+    await expect(items.nth(1)).toContainText("Набор открыток");
+    await expect(items.nth(1)).toContainText("17.04.2026");
+    await expect(items.nth(1)).toContainText("Т-Банк");
+    await expect(items.nth(1)).toContainText("Продукты");
+    await expect(items.nth(1).locator("[data-amount-main]")).toContainText(/1.450/);
+    await expect(items.last()).toContainText("Ежедневник");
+    await expect(panel).not.toContainText("Уже привязана");
+    await expect(option).not.toBeChecked();
+    await expect(panel.getByRole("button",{name:/^Привязать (эту|1) операцию$/})).toBeVisible();
+    await option.check();
+    await expect(panel.getByRole("button",{name:"Привязать 4 операции"})).toBeInViewport();
+    await expect(items.getByRole("checkbox",{checked:true})).toHaveCount(4);
+    await expect(panel).toContainText("Выбрано 4 из 4");
+    await items.nth(2).getByText("Доставка заказа").click();
+    await expect(option).toBeChecked({indeterminate:true});
+    await expect(panel).toContainText("Выбрано 3 из 4");
+    await expect(panel.getByRole("button",{name:"Привязать 3 операции"})).toBeVisible();
+    await current.scrollIntoViewIfNeeded();
+    await page.mouse.move(0,0);
+    await panel.evaluate(el => Promise.all(el.parentElement!.getAnimations({subtree:true}).map(a => a.finished)));
+    expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    for (const item of await items.all()) {
+      const check = (await item.getByRole("checkbox").boundingBox())!;
+      const amount = (await item.locator("[data-amount-main]").boundingBox())!;
+      expect(Math.abs((check.y + check.height / 2) - (amount.y + amount.height / 2))).toBeLessThanOrEqual(1);
+    }
+    if (process.env.E2E_SHOTS) {
+      const box = (await panel.locator("..").boundingBox())!;
+      const clip = width > 400 ? {x:box.x-12,y:box.y-12,width:box.width+24,height:box.height+24} : undefined;
+      await page.screenshot({clip,path:process.env.E2E_SHOTS+"/link-preview-"+width+".png",animations:"disabled"});
+    }
+    await page.keyboard.press("Escape");
+    await expect(panel).toBeHidden();
+    await linkButton(page).click();
+    await expect(option).not.toBeChecked();
+    await expect(show).toHaveAttribute("aria-expanded","false");
+    const field = dialog(page).getByPlaceholder("Введите или выберите из списка");
+    const before = await field.boundingBox();
+    await show.click();
+    await items.nth(1).getByRole("checkbox").check();
+    await items.last().getByRole("checkbox").check();
+    await panel.getByRole("button",{name:"Скрыть"}).click();
+    await panel.getByRole("button",{name:"Привязать 3 операции"}).click();
+    await expect(panel).toBeHidden();
+    const indicator = linkButton(page);
+    await expect(indicator).toHaveText("3 операции");
+    await expect(dialog(page).getByText("Новый контрагент",{exact:true})).toHaveCount(0);
+    expect(await field.boundingBox()).toEqual(before);
+    const box = (await indicator.boundingBox())!;
+    expect(box.x + box.width).toBeLessThanOrEqual(before!.x + before!.width + 1);
+    await checkLinkSpacing(page);
+    if (process.env.E2E_SHOTS) {
+      await page.mouse.move(0,0);
+      const card = (await dialog(page).boundingBox())!;
+      const clip = {x:card.x, y:box.y-70, width:card.width, height:width < 540 ? 260 : 190};
+      await page.screenshot({clip,path:process.env.E2E_SHOTS+"/link-selected-"+width+".png",animations:"disabled"});
+    }
+    await indicator.click();
+    await show.click();
+    await expect(fixed).toBeDisabled();
+    await expect(items.nth(1).getByRole("checkbox")).toBeChecked();
+    await expect(items.nth(2).getByRole("checkbox")).not.toBeChecked();
+    await expect(items.last().getByRole("checkbox")).toBeChecked();
+    await option.click();
+    await expect(option).toBeChecked();
+    await option.uncheck();
+    await expect(items.getByRole("checkbox",{checked:true})).toHaveCount(1);
+    await expect(fixed).toBeChecked();
+    await expect(panel).toContainText("Выбрано 1 из 4");
+    await expect(panel.getByRole("button",{name:"Привязать 1 операцию"})).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(indicator).toHaveText("3 операции");
+    expect(zen.pushStarts).toBe(0);
+    if (width === 1440) {
+      await dialog(page).getByRole("button",{name:"Сохранить",exact:true}).click();
+      await expect(drawer(page)).toContainText("Доставка заказа");
+      await expect(drawer(page)).not.toContainText("Ежедневник");
+      await close(page);
+      await send(page);
+      await expect.poll(() => zen.pushes.flatMap(p => p.transaction ?? []).map(t => t.id).sort())
+        .toEqual(["books0","books2","books3"]);
+      const added = zen.pushes.flatMap(p => p.merchant ?? []);
+      expect(added).toMatchObject([{title:payee}]);
+      expect(zen.pushes.flatMap(p => p.transaction ?? []).every(t => t.merchant === added[0].id)).toBe(true);
+    }
+  });
+}
+
+test("длинный список до привязки догружается при прокрутке и сохраняет все операции в выборе", async ({page,zen}) => {
+  await page.setViewportSize({width:390,height:740});
+  await page.emulateMedia({reducedMotion:"reduce"});
+  zen.patchFull = diff => {
+    const t = diff.transaction.find(t => t.payee === "Пятёрочка")!;
+    return {...diff,merchant:[],transaction:Array.from({length:42},(_,i) => ({
+      ...t,id:"many"+i,merchant:null,payee:"Пекарня",comment:"Чек "+i,
+    }))};
+  };
+  await connectZen(page,path);
+  await setPushMode(page,"manual");
+  await showDirectoryView(page,"Без привязки");
+  await page.getByTitle("Показать операции этого получателя").click();
+  await drawer(page).getByRole("button",{name:"Изменить операцию",exact:true}).first().click();
+  await linkButton(page).click();
+  const panel = linkPanel(page);
+  await panel.getByRole("button",{name:"Показать"}).click();
+  const list = panel.getByRole("region",{name:"Операции для привязки"});
+  await expect(list.getByRole("listitem")).toHaveCount(31);
+  await list.focus();
+  await page.keyboard.press("End");
+  await expect(list.getByRole("listitem")).toHaveCount(42);
+  const selectAll = selectAllRelated(page);
+  await list.getByRole("checkbox").last().check();
+  await expect(selectAll).toBeChecked({indeterminate:true});
+  await expect(panel.getByRole("button",{name:"Привязать 2 операции"})).toBeVisible();
+  await selectAll.click();
+  await expect(list.getByRole("checkbox",{checked:true})).toHaveCount(42);
+  await panel.getByRole("button",{name:"Привязать 42 операции"}).click();
+  await expect(linkButton(page)).toHaveText("42 операции");
+  await dialog(page).getByRole("button",{name:"Отмена",exact:true}).click();
+  await expect(page.getByTitle("Показать операции этого получателя")).toHaveText("42");
+  expect(zen.pushStarts).toBe(0);
+});
+
+for (const draft of [true,false]) {
+  test("общая привязка из карточки сохраняет только привязку у второй операции и поддерживает отмену, черновик " + draft, async ({page,zen}) => {
+    await setup(page,zen);
+    await addDraft(page);
+    await showDirectoryView(page,"Без привязки");
+    await page.getByTitle("Показать операции этого получателя").click();
+    const card = dialog(page);
+    const bind = async () => {
+      await drawer(page).locator("tbody tr").filter({hasText:draft ? "Новый чек" : "Чай"})
+        .getByRole("button",{name:"Изменить операцию",exact:true}).click();
+      if (draft) {
+        await card.getByPlaceholder("Введите или выберите из списка").fill("Кафе у парка");
+        await card.getByRole("option", {name:"Кафе у парка",exact:true}).click();
+      }
+      await card.locator("textarea").first().fill("Только здесь");
+      await linkButton(page).click();
+      const panel = linkPanel(page);
+      await expect(panel).toContainText("Банк 3");
+      const option = selectAllRelated(page);
+      await expect(option).not.toBeChecked();
+      await panel.getByRole("button",{name:"Показать"}).click();
+      const list = panel.getByRole("region", {name:"Операции для привязки"});
+      await expect(list.getByRole("listitem")).toHaveCount(2);
+      await expect(list.getByRole("listitem").first()).toContainText("Только здесь");
+      await expect(list.getByRole("checkbox").first()).toBeDisabled();
+      await expect(panel).toContainText("Выбрано 1 из 2");
+      await expect(list).toContainText(draft ? "Чай" : "Новый чек");
+      await expect(option).not.toBeChecked();
+      await option.check();
+      await panel.getByRole("button",{name:"Скрыть"}).click();
+      await expect(option).toBeChecked();
+      await panel.getByRole("button",{name:"Привязать 2 операции",exact:true}).click();
+      await expect(linkButton(page)).toHaveText("2 операции");
+      await card.getByRole("button",{name:"Сохранить",exact:true}).click();
+      await expect(drawer(page).getByText("Нет операций", {exact:true})).toBeVisible();
+    };
+    await bind();
+    await page.getByRole("button",{name:"Отменить",exact:true}).click();
+    await expect(drawer(page)).toContainText("Чай");
+    await expect(drawer(page)).toContainText("Новый чек");
+    await bind();
+    await close(page);
+    await send(page);
+    await expect.poll(() => zen.pushes.flatMap(p => p.transaction ?? []).length).toBe(2);
+    const merchants = zen.pushes.flatMap(p => p.merchant ?? []);
+    expect(merchants).toHaveLength(draft ? 0 : 1);
+    const merchant = draft ? "m2" : merchants[0].id;
+    expect(zen.pushes.flatMap(p => p.transaction ?? []).sort((a,b) => a.id.localeCompare(b.id))).toMatchObject([
+      {id:"local",merchant,payee:"Банк 3",comment:draft ? "Только здесь" : "Новый чек"},
+      {id:"tx3",merchant,payee:"Банк 3",comment:draft ? "Чай" : "Только здесь"},
+    ]);
+  });
+}
+
 test("явный выбор контрагента с тем же названием связывает операцию без создания дубля", async ({page, zen}) => {
   await openSameName(page, zen);
-  await expect(dialog(page).getByText("Без привязки", { exact: true })).toBeVisible();
+  await expect(linkButton(page)).toBeVisible();
   await dialog(page).getByPlaceholder("Введите или выберите из списка").click();
   await dialog(page).getByRole("option", {name: "Кофейня", exact: true}).click();
-  await expect(dialog(page).getByLabel("Есть в справочнике контрагентов")).toBeVisible();
+  await expect(linkButton(page)).toHaveAttribute("title", /Есть в справочнике/);
   await dialog(page).getByRole("button", {name: "Сохранить", exact: true}).click();
   await expect(drawer(page).getByText("Нет операций", {exact: true})).toBeVisible();
   await close(page);
-  await showDirectoryView(page, "Все записи");
+  await showDirectoryView(page, "Все контрагенты");
   await expect(count(page, "Кофейня")).toHaveText("1");
   await send(page);
   await expect.poll(() => zen.pushes.flatMap(p => p.transaction ?? [])).toMatchObject([
@@ -600,7 +944,7 @@ test("массовая правка из Drawer создаёт одного ко
   await expect(drawer(page)).toContainText("Чай");
   await expect(drawer(page)).toContainText("Новый чек");
   await close(page);
-  await showDirectoryView(page, "Все записи");
+  await showDirectoryView(page, "Все контрагенты");
   await expect(page.getByLabel("Выбрать Чайная у реки")).toHaveCount(0);
   await showDirectoryView(page, "Без привязки");
   await page.getByTitle("Показать операции этого получателя").click();

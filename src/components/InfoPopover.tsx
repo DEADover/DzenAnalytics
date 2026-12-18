@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useEscapeLayer } from "../lib/escapeStack";
 import { createPortal } from "react-dom";
 import { popSurfaceProps, usePresence } from "../hooks/usePresence";
+import { useScrollLock } from "../hooks/useScrollLock";
 import { HelpCircle } from "lucide-react";
 import clsx from "clsx";
 import { SURFACE_ATTR } from "./Popover";
@@ -44,6 +45,7 @@ export function InfoPopover({
   tone = "default",
   focusable = true,
   preferAbove = false,
+  lockScroll = false,
   children,
 }: {
   /** Подпись кнопки — она же в подсказке при наведении. */
@@ -57,6 +59,8 @@ export function InfoPopover({
   focusable?: boolean;
   /** Для подписей полей, когда важно оставить видимым само значение. */
   preferAbove?: boolean;
+  /** Пока пояснение открыто, прокручивается только его содержимое. */
+  lockScroll?: boolean;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -66,6 +70,7 @@ export function InfoPopover({
     null
   );
   const { mounted, closing, openKey } = usePresence(open);
+  useScrollLock(open && lockScroll);
 
   useLayoutEffect(() => {
     // Сбрасывать `pos` не нужно: список живёт только при `open`, а при
@@ -76,13 +81,14 @@ export function InfoPopover({
     const place = () => {
       const a = btnRef.current?.getBoundingClientRect();
       if (!a) return;
-      const box = panelRef.current?.getBoundingClientRect();
-      const h = box?.height ?? 0;
+      // Размеры без scale анимации, иначе при первом скролле край панели сдвигается.
+      const panel = panelRef.current;
+      const h = panel?.offsetHeight ?? 0;
       const vw = window.innerWidth || WIDTH + MARGIN * 2;
       const vh = window.innerHeight || 0;
       // Ширину берём измеренную: панель теперь по содержимому, и правый край
       // выравнивается по кнопке только если считать по факту, а не по пределу.
-      const width = Math.min(box?.width || WIDTH, vw - MARGIN * 2);
+      const width = Math.min(panel?.offsetWidth || WIDTH, vw - MARGIN * 2);
       // По умолчанию — правым краем к кнопке; если не влезает, прижимаем к краю.
       const left = Math.min(Math.max(a.right - width, MARGIN), vw - width - MARGIN);
       // ВНИЗ по умолчанию — так панель не накрывает собой то, к чему относится,
@@ -101,13 +107,13 @@ export function InfoPopover({
       setPos({ left, top, maxH: Math.max(120, flip ? spaceAbove : spaceBelow), up: flip });
     };
     place();
-    window.addEventListener("scroll", place, true);
+    if (!lockScroll) window.addEventListener("scroll", place, true);
     window.addEventListener("resize", place);
     return () => {
       window.removeEventListener("scroll", place, true);
       window.removeEventListener("resize", place);
     };
-  }, [open, preferAbove]);
+  }, [open, preferAbove, lockScroll]);
 
   // Escape закрывает панель. Клика мимо мало: с клавиатуры её было не убрать
   // вовсе, а по всему сервису Escape закрывает любой слой поверх страницы —

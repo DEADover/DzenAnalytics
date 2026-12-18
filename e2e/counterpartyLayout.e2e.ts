@@ -1,6 +1,6 @@
 import type { Locator, Page } from "@playwright/test";
 import { test, expect, connectZen, horizontalOverflow, setPushMode, type FakeZen } from "./harness";
-import { showDirectoryView } from "./directoryViews";
+import { showDirectoryView, viewButton } from "./directoryViews";
 
 const path = "/settings?tab=operations&dictionary=counterparties";
 const rows = (page: Page) => page.locator("[data-directory-rows]");
@@ -50,6 +50,7 @@ for (const width of [1512, 1024, 768, 390, 320]) {
     const position = await rect(transfer);
     await page.getByLabel("Выбрать Книжная лавка", {exact:true}).check();
     expect(await rect(transfer)).toEqual(position);
+    if (width === 320) await shot(bar, "views-selection-320");
     await bar.getByText("Снять выделение").click();
     expect(await rect(card)).toEqual(before);
 
@@ -70,7 +71,7 @@ for (const width of [1512, 1024, 768, 390, 320]) {
 
     await showDirectoryView(page, "Без привязки");
     const field = page.getByRole("button", {name:/^Контрагент для «Терминал 51»/});
-    const bind = page.getByRole("button", {name:/^Привязать к существующим/});
+    const bind = page.getByRole("region", {name:"Массовые действия"}).getByRole("button", {name:"Привязать",exact:true});
     await expect(bind).toHaveCount(0);
     const original = await rect(rows(page));
 
@@ -86,6 +87,7 @@ for (const width of [1512, 1024, 768, 390, 320]) {
     expect(await horizontalOverflow(page)).toBeLessThanOrEqual(1);
     if (width !== 1024) await shot(card, "assign-" + width);
     await bind.click();
+    await dialog(page).getByRole("button", {name:"Из таблицы"}).click();
     await expect(dialog(page)).toContainText("Маяк");
     expect(await rect(rows(page))).toEqual(original);
     await dialog(page).getByRole("button", {name:"Отмена", exact:true}).click();
@@ -192,3 +194,49 @@ test("кнопка сохранения соответствия не перек
   expect(await rect(rows(page))).toEqual(before);
   expect(zen.pushStarts).toBe(0);
 });
+
+for (const width of [1512, 768, 390, 320]) {
+  test("единая шапка всех разделов справочника при ширине " + width, async ({page, zen}) => {
+    await page.setViewportSize({width, height: 900});
+    await setup(page, zen);
+    const toolbar = page.locator("[data-sticky-toolbar]");
+    const summary = page.locator("[data-directory-summary]");
+    const card = page.locator(".card-tray").filter({has:summary});
+    const layout = () => Promise.all([
+      rect(toolbar.locator("input")), rect(viewButton(page)), rect(toolbar.getByText("Добавить")),
+      rect(summary), rect(summary.getByRole("button",{name:/^Как/})),
+    ]);
+    const initial = await layout();
+    const first = (await rect(rows(page)))[0];
+    await viewButton(page).click();
+    const menu = page.getByRole("menu",{name:"Что показать в справочнике"});
+    await expect(menu.getByRole("group",{name:"Справочник"}).getByRole("menuitemradio")).toHaveCount(6);
+    const checks = menu.getByRole("group",{name:"Проверка данных"});
+    await expect(checks.getByRole("menuitemradio",{name:/Без привязки.*2 получателя/})).toBeVisible();
+    await expect(checks.getByRole("menuitemradio",{name:/Дубли.*2 группы/})).toBeVisible();
+    await shot(menu.locator(".."), "views-menu-" + width);
+    await page.keyboard.press("Escape");
+    for (const [view, name] of [
+      ["Без привязки","orphans"],["Дубли","duplicates"],["Без операций","unused"],
+      ["С одной операцией","once"],["Более года без операций","stale"],
+      ["Недавно добавленные","recent"],["Ожидают отправки","pending"],["Все контрагенты","all"],
+    ]) {
+      await showDirectoryView(page,view);
+      await expect(viewButton(page)).toContainText(view);
+      expect(await layout(), view).toEqual(initial);
+      if (await rows(page).count()) expect((await rect(rows(page)))[0], view).toBe(first);
+      expect(await horizontalOverflow(page), view).toBeLessThanOrEqual(1);
+      await page.mouse.move(0,0);
+      if (width === 1512 || width === 320) await shot(card, "views-"+name+"-"+width);
+      if (width === 1512 && name === "duplicates" && process.env.E2E_SHOTS) {
+        await page.screenshot({path:process.env.E2E_SHOTS+"/duplicates-screen.png",animations:"disabled"});
+      }
+      if (width === 1512 && name === "all" && process.env.E2E_SHOTS) {
+        await page.screenshot({path:process.env.E2E_SHOTS+"/views-screen.png",animations:"disabled"});
+      }
+    }
+    await toolbar.locator("input").fill("Маяк");
+    await expect(summary).toContainText("1 контрагент · 1 операция");
+    expect(zen.pushStarts).toBe(0);
+  });
+}

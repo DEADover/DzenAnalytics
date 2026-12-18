@@ -1,6 +1,7 @@
 import { useEditsStore, type TransactionEdit } from "../store/useEditsStore";
 import { sameEntry } from "../lib/pushQueue";
 import { localToday } from "../lib/period";
+import { applyEdits } from "../lib/applyEdits";
 import { buildEditPatch, dateTimeToDate, isoToLocalTime } from "../lib/buildEditPatch";
 import { FormField } from "./FormField";
 import { useCategoryNodes } from "../hooks/useCategoryNodes";
@@ -19,11 +20,12 @@ import { PlanScheduleFields } from "./operations/PlanScheduleFields";
 import { Switch } from "./Switch";
 import { useCounterpartyEditsStore } from "../store/useCounterpartyEditsStore";
 import { useCategoryMetaStore } from "../store/useCategoryMetaStore";
+import { payeeKey } from "../lib/payeeDirectory";
 import { usePayeeOptions } from "../hooks/usePayeeOptions";
-import { CounterpartyStatus } from "./CounterpartyStatus";
+import { CounterpartyStatus, PayeeLinkButton } from "./CounterpartyStatus";
 import { operationError, savedOperationsText } from "../lib/noticeText";
 import { toast } from "../store/useToastStore";
-import { bulkEditWithUndo, deleteWithUndo, operationDetail } from "../lib/undoable";
+import { bulkEditWithUndo, deleteWithUndo, operationDetail, saveCardBinding, type PayeeBinding } from "../lib/undoable";
 import { bulkCounterparty } from "../lib/bulkCounterparty";
 import { zenExclusive } from "../lib/zenLock";
 import { loadZenCache } from "../lib/zenmoneyCache";
@@ -421,7 +423,10 @@ export function EditTransactionModal({
   const initialPayee = tx.brand?.trim() || tx.payee || "";
   const [payee, setPayee] = useState(initialPayee);
   const [payeeSelected, setPayeeSelected] = useState(false);
+  const [binding, setBinding] = useState<PayeeBinding | null>(null);
   const payeeTouched = payeeSelected || payee.trim() !== initialPayee.trim();
+  const canLinkPayee = !isCreate && !tx.brand?.trim() && !!initialPayee.trim() && !!payees.directory;
+  const payeeMatch = payees.directory?.get(payeeKey(payee));
   const [comment, setComment] = useState(tx.comment);
   const navigate = useSmoothNavigate();
   /** Сумма для условия правила — в валюте отчётов, как её сравнивает движок.
@@ -683,6 +688,22 @@ export function EditTransactionModal({
     };
   }
 
+  function currentPatch(): TransactionEdit {
+    return buildEditPatch(
+      tx,
+      {
+        date, time, category, subcategory, extras, payee, payeeTouched, comment, amount, currency, kind,
+        isDebt, debtAccountTitle, realAcc, debtOutgoing, outAcc, inAcc, account,
+        isCrossCurrencyTransfer, inAmountValue, inAccCurrency,
+      },
+      (key) => ({ title: titleOf(key), id: idOf(key) })
+    );
+  }
+
+  function previewCurrentOperation() {
+    return applyEdits([tx], { [tx.id]: currentPatch() }, rates, useDataStore.getState().histDayRates)[0];
+  }
+
   /**
    * `keepOpen` — «Создать и продолжить»: операция уходит в черновики, а окно
    * остаётся для следующей. Дата, тип, счёт и категория сохраняются —
@@ -835,6 +856,11 @@ export function EditTransactionModal({
     }
     const directory = useCounterpartyEditsStore.getState();
     const name = payeeTouched && fields.payee;
+    if (binding && name) {
+      if (!isDebt) built.zen.payee = before.payee;
+      if (await saveCardBinding(tx.id, {brand: name}, binding, built.zen)) onClose();
+      return;
+    }
     const match = name ? bulkCounterparty(name, cache, directory) : null;
     if (name && !match) {
       setError("Сначала завершите изменения этого контрагента в справочнике.");
@@ -930,15 +956,7 @@ export function EditTransactionModal({
         await zenExclusive(saveDraftEdit);
         return;
       }
-      const patch = buildEditPatch(
-        tx,
-        {
-          date, time, category, subcategory, extras, payee, payeeTouched, comment, amount, currency, kind,
-          isDebt, debtAccountTitle, realAcc, debtOutgoing, outAcc, inAcc, account,
-          isCrossCurrencyTransfer, inAmountValue, inAccCurrency,
-        },
-        (key) => ({ title: titleOf(key), id: idOf(key) })
-      );
+      const patch = currentPatch();
 
       const leave = next && onSaveNext ? onSaveNext : onClose;
       // Nothing changed — bail without writing an empty overlay entry.
@@ -947,7 +965,10 @@ export function EditTransactionModal({
         return;
       }
 
-      if (await bulkEditWithUndo([tx.id], patch)) leave();
+      const saved = binding && patch.brand
+        ? await zenExclusive(() => saveCardBinding(tx.id, patch, binding))
+        : await bulkEditWithUndo([tx.id], patch);
+      if (saved) leave();
     } catch (e) {
       setError(operationError(e, "Не удалось сохранить операцию. Проверьте список операций перед повторной попыткой."));
     } finally {
@@ -1010,6 +1031,7 @@ export function EditTransactionModal({
                 setKind("transfer");
                 setIsDebt(true);
               } else {
+                if (next === "transfer") setBinding(null);
                 setKind(next);
                 setIsDebt(false);
                 // «Перевод» и «Долг» — ярлыки сервиса, а не категории: у
@@ -1341,7 +1363,9 @@ export function EditTransactionModal({
             income account, surfaced above in its own field). */}
         {(kind !== "transfer" || isDebt) && (
           <div className={tx.payeeRaw ? "grid min-[540px]:grid-cols-2 gap-3 items-start" : ""}>
+            {/* Между рядами 8 px, под подписью 4 px. Центрируем подписи вместе с пилюлей. */}
             <FormField
+              labelClassName={canLinkPayee ? "relative -top-0.5" : undefined}
               label={
                 isDebt
                   ? "Контрагент"
@@ -1350,14 +1374,23 @@ export function EditTransactionModal({
                     : "Место платежа"
               }
               attention={needPayee ? { text: "Можно указать", title: "У перевода места платежа не было" } : undefined}
-              after={<CounterpartyStatus value={payee} directory={payees.directory}
-                linkedTitle={!isCreate && !payeeTouched && tx.brand ? tx.brand : undefined}
-                unlinked={!isCreate && !payeeTouched && !tx.brand} />}
+              after={canLinkPayee
+                ? <PayeeLinkButton getCurrent={previewCurrentOperation} source={initialPayee.trim()}
+                  target={payeeMatch?.title ?? payee.trim()} match={payeeMatch}
+                  touched={payeeTouched} binding={binding} disabled={saving}
+                  onApply={choice => {
+                    setPayee(payeeMatch?.title ?? payee.trim());
+                    setPayeeSelected(true);
+                    setBinding(choice);
+                  }}
+                  onReset={() => { setPayee(initialPayee); setPayeeSelected(false); setBinding(null); }} />
+                : <CounterpartyStatus value={payee} directory={payees.directory}
+                  linkedTitle={!isCreate && !payeeTouched && tx.brand ? tx.brand : undefined} />}
             >
               <Combobox
                 value={payee}
                 {...payees.props}
-                onChange={value => { setPayeeSelected(false); setPayee(value); }}
+                onChange={value => { setBinding(null); setPayeeSelected(false); setPayee(value); }}
                 onSelectOption={() => setPayeeSelected(true)}
                 placeholder="Введите или выберите из списка"
                 maxHeight={DROPDOWN_MAX}
@@ -1368,7 +1401,7 @@ export function EditTransactionModal({
                 editable counterparty so the source text stays visible
                 without taking its own line. */}
             {tx.payeeRaw && (
-              <FormField label="В выписке">
+              <FormField label="В выписке" labelClassName={canLinkPayee ? "relative min-[540px]:-top-0.5" : undefined}>
                 <input
                   type="text"
                   value={tx.payeeRaw}

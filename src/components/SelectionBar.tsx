@@ -65,19 +65,26 @@ export function SelectionBar({
           </span>
         )}
       </div>
-      {/* Кнопки — одним рядом. Переносятся только на совсем узком окне. */}
-      <div className="flex items-center justify-center gap-2 flex-wrap px-4 pb-2.5 pt-2 border-t border-border [&>button]:whitespace-nowrap">
-        {children}
-        <button
-          onClick={onClear}
-          className="btn-ghost text-sm !p-0 w-[38px] h-[38px] shrink-0 text-muted"
-          title="Снять выделение (Esc)"
-          aria-label="Снять выделение"
-        >
-          <X className="w-4 h-4" />
-        </button>
-      </div>
+      <SelectionActions onClear={onClear}>{children}</SelectionActions>
     </SelectionSurface>
+  );
+}
+
+/** Общий ряд действий с кнопкой снятия выделения. */
+export function SelectionActions({ children, onClear }: { children: ReactNode; onClear: () => void }) {
+  return (
+    <div className="flex items-center justify-center gap-2 flex-wrap px-4 pb-2.5 pt-2 border-t border-border [&>button]:whitespace-nowrap">
+      {children}
+      <button
+        type="button"
+        onClick={onClear}
+        className="btn-ghost text-sm !p-0 w-[38px] h-[38px] shrink-0 text-muted"
+        title="Снять выделение (Esc)"
+        aria-label="Снять выделение"
+      >
+        <X className="w-4 h-4" />
+      </button>
+    </div>
   );
 }
 

@@ -288,40 +288,64 @@ test("Shift следует порядку строк, карточки и таб
   await expect(page.getByRole("button", { name: "К графику", exact: true }).first()).toBeVisible();
 });
 
-test("сводка счетов сохраняет высоту и размер сумм при переключении между Капиталом и Движением", async ({ page }) => {
+test("сводка счетов сохраняет высоту и размер сумм при переключении между Капиталом и Движением", async ({ page, zen }) => {
+  zen.patchFull = diff => ({
+    ...diff,
+    account: diff.account.map(a => a.id === "acc-tbank" ? {...a, balance: 3_084_250.75} : a),
+    transaction: diff.transaction.map(t => t.comment === "Зарплата" && t.date.startsWith("2026-10")
+      ? {...t, income: 3_150_000.75} : t),
+  });
   await connectZen(page, "/accounts");
   const summary = page.locator(".accounts-summary");
   const active = summary.locator(".tray:visible");
-  for (const [width, height, right] of [[390, 844, false], [1440, 900, false], [1512, 750, true], [1994, 1050, true], [1280, 800, true]] as const) {
+  const amounts = active.locator(".stat-num");
+  async function checkSummary(width: number, name: string, count: number) {
+    await expect(amounts).toHaveCount(count);
+    await expect(active.locator(".label + div svg")).toHaveCount(count);
+    expect(await amounts.evaluateAll(items => items.every(el => {
+      const amount = el.getBoundingClientRect();
+      const label = el.parentElement!.querySelector(".label")!.getBoundingClientRect();
+      return amount.top >= label.bottom && Math.abs(amount.left - label.left) < 1;
+    }))).toBe(true);
+    if (process.env.E2E_SHOTS) {
+      await page.mouse.move(5, 5);
+      await summary.screenshot({path: process.env.E2E_SHOTS + "/summary-" + name + "-" + width + ".png", animations:"disabled"});
+    }
+    expect.soft(await active.locator(".label, .stat-num").evaluateAll(items =>
+      items.filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.textContent)
+    ), name + " " + width).toEqual([]);
+  }
+  for (const [width, height, right] of [[320, 680, false], [390, 844, false], [768, 900, false], [1024, 800, false],
+    [1440, 900, false], [1512, 750, true], [1994, 1050, true], [1280, 800, true]] as const) {
     await page.setViewportSize({ width, height });
     if (right) await side(page).click();
     await page.getByRole("tab", { name: "Капитал" }).click();
     await expect(active).toContainText("Совокупный баланс");
     const capital = await active.boundingBox();
-    const amounts = active.locator(".stat-num");
-    await expect(amounts).toHaveCount(2);
+    await checkSummary(width, "capital", 2);
     const fontSize = await amounts.first().evaluate(el => getComputedStyle(el).fontSize);
     await expect(amounts.last()).toHaveCSS("font-size", fontSize);
-    if (width === 1512) await shot(page, "summary-capital");
+    if (width === 1512) {
+      await shot(page, "summary-capital");
+      await amounts.first().hover();
+      await expect(page.getByRole("tooltip")).toHaveText("На конец выбранного периода");
+      await amounts.last().hover();
+      await expect(page.getByRole("tooltip")).toHaveText("В выбранном периоде");
+    }
     await page.getByRole("tab", { name: "Движение" }).click();
     await expect(active).toContainText("Доходы");
-    await expect(active.getByText("Без переводов между счетами", { exact: true })).toHaveCount(2);
-    await expect(active.getByText("Доходы минус расходы", { exact: true })).toBeVisible();
-    await expect(active.getByText("Для сравнения — без фильтра", { exact: true })).toBeVisible();
     const flow = await active.boundingBox();
     expect(flow!.height).toBe(capital!.height);
     expect(flow!.y).toBe(capital!.y);
-    await expect(amounts).toHaveCount(4);
+    await checkSummary(width, "flow", 4);
     for (const amount of await amounts.all()) await expect(amount).toHaveCSS("font-size", fontSize);
-    if (width === 1512) await shot(page, "summary-flow");
-    if (right) {
-      expect(await amounts.evaluateAll(items => items.every(el =>
-        el.getBoundingClientRect().left >= el.nextElementSibling!.getBoundingClientRect().right
-      ))).toBe(true);
-      expect(await active.locator(".truncate").evaluateAll(items =>
-        items.filter(el => el.scrollWidth > el.clientWidth || el.clientHeight > parseFloat(getComputedStyle(el).lineHeight) + 1)
-          .map(el => el.textContent)
-      ), `Ширина ${width}`).toEqual([]);
+    if (width === 1512) {
+      await shot(page, "summary-flow");
+      for (const [index, text] of ["Без переводов между счетами", "Без переводов между счетами",
+        "Доходы минус расходы", "Для сравнения — без фильтра"].entries()) {
+        await amounts.nth(index).hover();
+        await expect(page.getByRole("tooltip")).toHaveText(text);
+      }
     }
   }
 });

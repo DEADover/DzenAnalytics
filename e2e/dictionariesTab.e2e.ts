@@ -354,12 +354,12 @@ test("из аналитики в справочник контрагентов, 
   await link.click();
   const search = page.getByPlaceholder("Поиск контрагента…");
   await search.fill("Кофе");
-  const help = search.locator("..").getByRole("button", { name: "Как это работает" });
+  const help = page.locator("[data-directory-summary]").getByRole("button", { name: "Как это работает" });
   await help.click();
   const panel = page.getByRole("dialog", { name: "Как это работает" });
-  await expect(panel).toContainText("PYATEROCHKA 123");
-  await expect(panel).toContainText("Перенести операции");
-  await expect(panel).toContainText("При удалении без переноса");
+  await expect(panel).toContainText("сколько операций к нему привязано");
+  await expect(panel).toContainText("Без привязки");
+  await expect(panel.getByRole("link",{name:/Подробнее в справке/})).toHaveAttribute("href","/help?p=concept-counterparty-links");
   if (process.env.E2E_SHOTS) {
     await panel.screenshot({path: process.env.E2E_SHOTS + "/cp-help.png", animations: "disabled"});
   }
@@ -374,7 +374,7 @@ test("из аналитики в справочник контрагентов, 
   await page.mouse.move(0, 0);
   await expect(duplicates).toContainText("0");
   await expect(merge).toBeDisabled();
-  await showDirectoryView(page, "Все записи");
+  await showDirectoryView(page, "Все контрагенты");
   await expect(merge).toHaveCount(0);
   await expect(page.getByText("Пекарня", { exact: true })).toBeVisible();
   await page.goBack();

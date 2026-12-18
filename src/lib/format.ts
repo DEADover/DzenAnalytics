@@ -3,8 +3,7 @@ import type { Currency, Transaction } from "../types";
 
 /**
  * Primary display name for a transaction's counterparty. Prefers the
- * Zenmoney-curated brand (cleaner: "Wildberries" instead of
- * "WB-RU-MOSCOW-12345") and falls back to raw payee text. CSV-mode
+ * user's merchant title (brand) and falls back to the transaction's payee. CSV-mode
  * transactions never have `brand`, so they always show `payee`.
  */
 export function displayPayee(t: Pick<Transaction, "payee" | "brand">): string {
