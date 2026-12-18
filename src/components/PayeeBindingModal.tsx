@@ -1,6 +1,7 @@
 import clsx from "clsx";
-import { useMemo, useRef, useState } from "react";
+import { memo, useCallback, useMemo, useRef, useState } from "react";
 import { ArrowRight, ChevronDown, Link2, ListChecks, Users } from "lucide-react";
+import { useDebouncedField } from "../hooks/useDebouncedField";
 import { dupKey, pendingNames } from "../lib/counterpartyMatches";
 import { formatNum } from "../lib/format";
 import { pluralOps, pluralRu } from "../lib/plural";
@@ -95,7 +96,7 @@ export function PayeeBindingReview({ target, ignoresAssignment }: { target: Bind
   </>;
 }
 
-function Changes({ targets, preview, overrides, onChange }: {
+const Changes = memo(function Changes({ targets, preview, overrides, onChange }: {
   targets: BindingTarget[];
   preview?: BindingPreview;
   overrides: Overrides;
@@ -149,36 +150,47 @@ function Changes({ targets, preview, overrides, onChange }: {
       onReset={payee && overrides.has(payee) && preview.assignments.has(payee)
         ? () => onChange(payee, undefined) : undefined} />}
   </>;
+});
+
+function sharedTargets(preview: BindingPreview, title: string) {
+  const match = preview.byName.get(dupKey(title));
+  const sharedTitle = match === null ? "" : match?.title ?? title;
+  return preview.items.map(item => ({ item, title: sharedTitle, id: match?.id }));
 }
 
 export function PayeeBindingModal({ preview }: { preview: BindingPreview }) {
   const [method, setMethod] = useState<BindingMethod>("one");
-  const [input, setInput] = useState("");
+  const [previewInput, setPreviewInput] = useState("");
+  const [input, setInput] = useDebouncedField(previewInput, setPreviewInput, 300);
   const [overrides, setOverrides] = useState<Overrides>(new Map());
-  function editRow(payee: string, choice: CounterpartyChoice | null | undefined) {
+  const editRow = useCallback((payee: string, choice: CounterpartyChoice | null | undefined) => {
     setOverrides(previous => {
       const next = new Map(previous);
       if (choice === undefined) next.delete(payee);
       else next.set(payee, choice);
       return next;
     });
-  }
+  }, []);
   const names = useMemo(() => [...new Set(preview.options.map(o => o.title))], [preview]);
   const title = input.trim();
   const match = preview.byName.get(dupKey(title));
   const targets = useMemo<BindingTarget[]>(() => {
     if (method === "table") return tableTargets(preview, overrides);
-    const sharedTitle = match === null ? "" : match?.title ?? title;
-    return preview.items.map(item => ({ item, title: sharedTitle, id: match?.id }));
-  }, [method, preview, match, title, overrides]);
-  const disabled = method === "one" ? !title || match === null : targets.some(t => t.ambiguous);
+    return sharedTargets(preview, previewInput.trim());
+  }, [method, preview, previewInput, overrides]);
+  const pendingPreview = method === "one" && title !== previewInput.trim();
+  const disabled = method === "one"
+    ? !title || match === null || pendingPreview
+    : targets.some(t => t.ambiguous);
   const creating = method === "one" && !!title && match === undefined;
   const count = preview.items.length;
   const ops = preview.items.reduce((sum, item) => sum + item.count, 0);
   const operationCount = `${formatNum(ops)} ${pluralRu(ops, ["операцию", "операции", "операций"])}`;
   const close = () => preview.finish(null);
   function submit() {
-    if (!disabled) preview.finish(targets);
+    if (disabled) return;
+    // Подтверждаем ровно те строки, которые видны в предпросмотре.
+    preview.finish(targets);
   }
 
   return (
@@ -195,14 +207,14 @@ export function PayeeBindingModal({ preview }: { preview: BindingPreview }) {
         {method === "one" ? (
           <div className="space-y-2">
             <p>Привяжем все операции выбранных получателей к одному контрагенту.</p>
-            <Combobox portal clearable ariaLabel="Общий контрагент" value={input} onChange={setInput}
+            <Combobox variant="search" portal clearable ariaLabel="Общий контрагент" value={input}
+              onChange={v => setInput(v, !v.trim())} onSelectOption={v => setInput(v, true)}
+              onBlur={() => setInput(input, true)}
               options={names} placeholder="Найти или создать контрагента" />
-            {disabled && (
-              <p aria-live="polite" className="text-xs text-muted">
-                {!title ? "Выберите запись из справочника или введите новое название."
-                  : <span className="text-expense">В справочнике несколько совпадений. Уточните название или объедините дубли.</span>}
-              </p>
-            )}
+            <p aria-live="polite" className="text-xs text-muted">
+              {match !== null ? "Выберите запись из справочника или введите новое название."
+                : <span className="text-expense">В справочнике несколько совпадений. Уточните название или объедините дубли.</span>}
+            </p>
           </div>
         ) : (
           <p>
@@ -216,7 +228,10 @@ export function PayeeBindingModal({ preview }: { preview: BindingPreview }) {
       </ModalBody>
       <ModalFooter className="max-sm:px-3">
         <button type="button" className="btn-ghost max-sm:px-2 max-sm:text-xs" onClick={close}>Отмена</button>
-        <button type="button" className="btn-primary max-sm:px-2 max-sm:text-xs" disabled={disabled} onClick={submit}>
+        {/* Нажатие на неактивную кнопку вызывает blur поля. После обновления
+            таблицы отпускание мыши не должно подтвердить её тем же кликом. */}
+        <button key={pendingPreview ? "pending" : "ready"} type="button"
+          className="btn-primary max-sm:px-2 max-sm:text-xs" disabled={disabled} onClick={submit}>
           {creating ? "Создать и привязать" : `Привязать ${operationCount}`}
         </button>
       </ModalFooter>

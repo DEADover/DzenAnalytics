@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ReactNode } from "react";
-import { ChevronDown, X } from "lucide-react";
+import { ChevronDown, Search, X } from "lucide-react";
 import { textMatches } from "../lib/keyboardLayout";
 import { useListNav } from "./useListNav";
 import { popSurfaceProps, usePresence } from "../hooks/usePresence";
@@ -27,6 +27,8 @@ export interface ComboboxProps {
   onChange: (v: string) => void;
   /** Отличает выбор из списка от ввода того же текста. */
   onSelectOption?: (value: string) => void;
+  /** Уход из поля, кроме перехода к варианту в открытом списке. */
+  onBlur?: () => void;
   matches?: (title: string, query: string) => boolean;
   placeholder?: string;
   /** Имя поля для экранного чтеца, если рядом нет связанного ярлыка. */
@@ -52,6 +54,8 @@ export interface ComboboxProps {
    * не нужен, а он всё-таки отвязывает список от потока документа.
    */
   portal?: boolean;
+  /** Выделяет поиск и подсказки поверх таблицы. */
+  variant?: "default" | "search";
   /**
    * Значок слева от пункта — логотип счёта, точка категории и подобное.
    * Тот же приём, что в панели фильтров: без значка список названий читается
@@ -100,6 +104,7 @@ export function Combobox({
   groups,
   onChange,
   onSelectOption,
+  onBlur,
   matches = textMatches,
   placeholder,
   ariaLabel,
@@ -107,11 +112,13 @@ export function Combobox({
   allowCustom = true,
   clearable = false,
   portal = false,
+  variant = "default",
   prefix,
   searchable = false,
   renderIcon,
   labelOf,
 }: ComboboxProps) {
+  const search = variant === "search";
   const show = (v: string) => (labelOf && v ? labelOf(v) : v);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState(() => show(value));
@@ -279,14 +286,16 @@ export function Combobox({
         onMouseMove={(e) => nav.hover(i, e)}
         // В группах заголовок липнет к верху списка — прокрутка стрелками
         // оставляет над пунктом место под него, иначе пункт уходил под шапку.
-        className={`w-full text-left px-3 py-1.5 text-sm hover:bg-panel2 flex items-center gap-2 ${
+        className={`w-full text-left text-sm flex items-center gap-2 ${
           groups ? "scroll-mt-8" : ""
         } ${
-          isActive ? "bg-panel2" : isCurrent ? "bg-panel2/60" : ""
+          search
+            ? `rounded-control-sm px-2 py-2 hover:bg-accent/15 ${isActive ? "bg-accent/15" : isCurrent ? "bg-accent/10" : ""}`
+            : `px-3 py-1.5 hover:bg-panel2 ${isActive ? "bg-panel2" : isCurrent ? "bg-panel2/60" : ""}`
         } ${isCurrent ? "text-accent" : ""}`}
       >
         {renderIcon && <span className="shrink-0">{renderIcon(opt)}</span>}
-        <span className="truncate">{show(opt)}</span>
+        <span className={search ? "break-words min-w-0" : "truncate"}>{show(opt)}</span>
       </button>
     );
   };
@@ -314,6 +323,9 @@ export function Combobox({
             if (!open) setOpen(true);
           }}
           readOnly={!allowCustom && !searchable}
+          onBlur={e => {
+            if (!popupRef.current?.contains(e.relatedTarget)) onBlur?.();
+          }}
           onFocus={() => {
             setFiltering(false);
             openList();
@@ -370,8 +382,11 @@ export function Combobox({
           // the typed value collides with two stacked icons.
           // Ступень 38 — та же, что у `Select` и поля ввода: в строке действия
           // они стоят рядом, и разница в пиксель читается как перекос.
-          className={`input h-[38px] text-sm w-full ${clearable && value ? "pr-12" : "pr-7"} ${!allowCustom && !searchable ? "cursor-pointer" : ""} ${prefix ? "pl-7" : ""}`}
+          className={`input ${search ? "aria-expanded:border-accent aria-expanded:ring-2 aria-expanded:ring-accent/20" : ""} h-[38px] text-sm w-full ${clearable && value ? "pr-12" : "pr-7"} ${!allowCustom && !searchable ? "cursor-pointer" : ""} ${prefix ? "pl-7" : search ? "pl-10" : ""}`}
         />
+        {search && !prefix && (
+          <Search aria-hidden className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted pointer-events-none" />
+        )}
         {prefix && (
           <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted pointer-events-none">
             {prefix}
@@ -420,13 +435,13 @@ export function Combobox({
           role="listbox"
           key={openKey}
           {...popSurfaceProps(closing, portal && pos?.up ? "up" : "down")}
-          className={
-            portal
-              ? // Тот же слой, что у `Select`: список обязан быть выше окна,
-                // из которого его открыли (см. комментарий там).
-                "fixed z-[96] bg-panel border border-border rounded-lg shadow-lg overflow-y-auto"
-              : "absolute z-10 mt-1 w-full bg-panel border border-border rounded-lg shadow-lg overflow-y-auto"
-          }
+          className={`border overflow-y-auto ${
+            portal ? "fixed z-[96]" : "absolute z-10 mt-1 w-full"
+          } ${
+            search
+              ? "bg-panel2 border-accent/50 rounded-control p-1 shadow-xl shadow-black/20"
+              : "bg-panel border-border rounded-lg shadow-lg"
+          }`}
           style={
             portal && pos
               ? { left: pos.left, top: pos.top, width: pos.width, maxHeight: pos.maxHeight }
