@@ -215,7 +215,16 @@ for (const create of [false, true]) {
     await expect(approve(page)).toBeDisabled();
     const results = dialog(page).locator("tbody td:nth-child(3)");
     await expect(results).toHaveText(["—", "—", "—"]);
+    // Подсказки фильтруются сразу, промежуточный текст не попадает в строки.
+    await page.clock.install();
+    await page.clock.pauseAt(new Date(Date.now() + 1000));
+    await field.fill("мая");
+    await expect(page.getByRole("option", {name:"Маяк"})).toBeAttached();
+    await expect(results).toHaveText(["—", "—", "—"]);
+    await page.clock.fastForward(300);
+    await expect(results).toHaveText(Array(3).fill(/мая.*Создадим/));
     await field.fill("Кафе");
+    await page.clock.resume();
     await expect(approve(page)).toBeDisabled();
     await expect(results).toHaveText(["—", "—", "—"]);
     await field.fill("Новое имя");
