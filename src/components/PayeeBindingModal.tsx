@@ -178,7 +178,10 @@ export function PayeeBindingModal({ preview }: { preview: BindingPreview }) {
     if (method === "table") return tableTargets(preview, overrides);
     return sharedTargets(preview, previewInput.trim());
   }, [method, preview, previewInput, overrides]);
-  const disabled = method === "one" ? !title || match === null : targets.some(t => t.ambiguous);
+  const pendingPreview = method === "one" && title !== previewInput.trim();
+  const disabled = method === "one"
+    ? !title || match === null || pendingPreview
+    : targets.some(t => t.ambiguous);
   const creating = method === "one" && !!title && match === undefined;
   const count = preview.items.length;
   const ops = preview.items.reduce((sum, item) => sum + item.count, 0);
@@ -186,8 +189,8 @@ export function PayeeBindingModal({ preview }: { preview: BindingPreview }) {
   const close = () => preview.finish(null);
   function submit() {
     if (disabled) return;
-    // Подтверждение может прийти до обновления таблицы.
-    preview.finish(method === "one" ? sharedTargets(preview, title) : targets);
+    // Подтверждаем ровно те строки, которые видны в предпросмотре.
+    preview.finish(targets);
   }
 
   return (
@@ -206,6 +209,7 @@ export function PayeeBindingModal({ preview }: { preview: BindingPreview }) {
             <p>Привяжем все операции выбранных получателей к одному контрагенту.</p>
             <Combobox variant="search" portal clearable ariaLabel="Общий контрагент" value={input}
               onChange={v => setInput(v, !v.trim())} onSelectOption={v => setInput(v, true)}
+              onBlur={() => setInput(input, true)}
               options={names} placeholder="Найти или создать контрагента" />
             <p aria-live="polite" className="text-xs text-muted">
               {match !== null ? "Выберите запись из справочника или введите новое название."
@@ -224,7 +228,10 @@ export function PayeeBindingModal({ preview }: { preview: BindingPreview }) {
       </ModalBody>
       <ModalFooter className="max-sm:px-3">
         <button type="button" className="btn-ghost max-sm:px-2 max-sm:text-xs" onClick={close}>Отмена</button>
-        <button type="button" className="btn-primary max-sm:px-2 max-sm:text-xs" disabled={disabled} onClick={submit}>
+        {/* Нажатие на неактивную кнопку вызывает blur поля. После обновления
+            таблицы отпускание мыши не должно подтвердить её тем же кликом. */}
+        <button key={pendingPreview ? "pending" : "ready"} type="button"
+          className="btn-primary max-sm:px-2 max-sm:text-xs" disabled={disabled} onClick={submit}>
           {creating ? "Создать и привязать" : `Привязать ${operationCount}`}
         </button>
       </ModalFooter>

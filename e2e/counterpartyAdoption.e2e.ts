@@ -1,5 +1,6 @@
 import { showDirectoryView, viewButton } from "./directoryViews";
 import { test, expect, connectZen, setPushMode } from "./harness";
+import { NOW } from "./fixtures/zenAccount";
 import type { Page } from "@playwright/test";
 
 const path = "/settings?tab=operations&dictionary=counterparties";
@@ -216,13 +217,43 @@ for (const create of [false, true]) {
     const results = dialog(page).locator("tbody td:nth-child(3)");
     await expect(results).toHaveText(["—", "—", "—"]);
     // Подсказки фильтруются сразу, промежуточный текст не попадает в строки.
-    await page.clock.install();
-    await page.clock.pauseAt(new Date(Date.now() + 1000));
+    await page.clock.install({ time: NOW });
+    await page.clock.pauseAt(new Date(NOW.getTime() + 60_000));
     await field.fill("мая");
     await expect(page.getByRole("option", {name:"Маяк"})).toBeAttached();
     await expect(results).toHaveText(["—", "—", "—"]);
-    await page.clock.fastForward(300);
+    await expect(approve(page)).toBeDisabled();
+    await page.clock.fastForward(299);
+    await expect(approve(page)).toBeDisabled();
+    await page.clock.fastForward(1);
     await expect(results).toHaveText(Array(3).fill(/мая.*Создадим/));
+    await expect(approve(page)).toBeEnabled();
+    // Выбор из подсказок сразу отменяет отложенный ввод.
+    await field.fill("ма");
+    await page.getByRole("option", {name:"Маяк"}).click();
+    await expect(results).toHaveText(Array(3).fill(/Маяк.*Есть в справочнике/));
+    await expect(approve(page)).toBeEnabled();
+    // Пока виден прежний контрагент, подтвердить замену нельзя.
+    await field.fill("Пекарня");
+    await field.press("Escape");
+    await page.clock.fastForward(200);
+    await expect(results).toHaveText(Array(3).fill(/Маяк.*Есть в справочнике/));
+    await expect(approve(page)).toBeDisabled();
+    if (create) {
+      // Обычный locator.click() дождался бы доступности кнопки.
+      const box = (await approve(page).boundingBox())!;
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      await expect(dialog(page)).toBeVisible();
+    } else {
+      await field.press("Tab");
+    }
+    await expect(results).toHaveText(Array(3).fill(/Пекарня.*Есть в справочнике/));
+    await expect(approve(page)).toBeEnabled();
+    await field.fill("Ещё одно имя");
+    await dialog(page).getByTitle("Очистить", {exact:true}).click();
+    await page.clock.fastForward(300);
+    await expect(results).toHaveText(["—", "—", "—"]);
+    await expect(approve(page)).toBeDisabled();
     await field.fill("Кафе");
     await page.clock.resume();
     await expect(approve(page)).toBeDisabled();

@@ -27,6 +27,8 @@ export interface ComboboxProps {
   onChange: (v: string) => void;
   /** Отличает выбор из списка от ввода того же текста. */
   onSelectOption?: (value: string) => void;
+  /** Уход из поля, кроме перехода к варианту в открытом списке. */
+  onBlur?: () => void;
   matches?: (title: string, query: string) => boolean;
   placeholder?: string;
   /** Имя поля для экранного чтеца, если рядом нет связанного ярлыка. */
@@ -102,6 +104,7 @@ export function Combobox({
   groups,
   onChange,
   onSelectOption,
+  onBlur,
   matches = textMatches,
   placeholder,
   ariaLabel,
@@ -320,6 +323,9 @@ export function Combobox({
             if (!open) setOpen(true);
           }}
           readOnly={!allowCustom && !searchable}
+          onBlur={e => {
+            if (!popupRef.current?.contains(e.relatedTarget)) onBlur?.();
+          }}
           onFocus={() => {
             setFiltering(false);
             openList();
