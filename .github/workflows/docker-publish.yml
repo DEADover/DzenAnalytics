@@ -20,6 +20,10 @@ on:
       tag:
         description: "Тег релиза, например v1.9.7"
         required: true
+      changelog_commit:
+        description: "Необязательно. Полный SHA коммита, в котором относительно тега изменён только CHANGELOG.md"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -33,6 +37,24 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - name: Apply corrected release notes
+        if: github.event_name == 'workflow_dispatch' && inputs.changelog_commit != ''
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          CHANGELOG_COMMIT: ${{ inputs.changelog_commit }}
+        run: |
+          set -euo pipefail
+          [[ "$CHANGELOG_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "Укажите полный SHA коммита"; exit 1; }
+          test "$RELEASE_TAG" = "v$(node -p "require('./package.json').version")"
+          git fetch --no-tags --depth=1 origin "$CHANGELOG_COMMIT"
+          test "$(git diff --name-only HEAD "$CHANGELOG_COMMIT")" = CHANGELOG.md || {
+            echo "Относительно тега должен измениться только CHANGELOG.md"
+            exit 1
+          }
+          git restore --source="$CHANGELOG_COMMIT" -- CHANGELOG.md
+          test "$(awk '/^## v/ {print $2; exit}' CHANGELOG.md)" = "$RELEASE_TAG"
 
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
@@ -55,6 +77,7 @@ jobs:
           labels: |
             org.opencontainers.image.title=DzenAnalytics
             org.opencontainers.image.description=Аналитика личных финансов для Дзен-мани
+            org.opencontainers.image.revision=${{ inputs.changelog_commit || github.sha }}
 
       - uses: docker/build-push-action@v6
         with:
