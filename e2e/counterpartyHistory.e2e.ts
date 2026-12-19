@@ -110,6 +110,68 @@ test("карточка, все фильтры, поиск по названию 
   expect(zen.pushStarts).toBe(0);
 });
 
+test("плашка выделения во всех списках контрагентов закрывается крестиком и по Esc", async ({page,zen}) => {
+  await setup(page,zen);
+  await newName(page);
+  const bar = page.getByRole("region", {name:"Массовые действия"});
+  const clear = bar.getByRole("button", {name:"Снять выделение"});
+  for (const [view,title] of [
+    ["Все контрагенты","Кофейня"], ["С одной операцией","Кофейня"],
+    ["Более года без операций","Кофейня"], ["Недавно добавленные","Книжный клуб"],
+    ["Ожидают отправки","Книжный клуб"], ["Без операций","Мастерская"],
+  ]) {
+    if (view !== "Все контрагенты") await showDirectoryView(page,view);
+    await check(page,title);
+    await expect(bar).toContainText("Выбрано: 1");
+    await expect(clear).toHaveAttribute("title","Снять выделение (Esc)");
+    await expect(clear).toHaveText("");
+    await page.keyboard.press("Escape");
+    await expect(bar).toHaveCount(0);
+    await check(page,title);
+    await clear.click();
+    await expect(page.getByLabel("Выбрать " + title, {exact:true})).not.toBeChecked();
+  }
+  expect(zen.pushStarts).toBe(0);
+});
+
+for (const view of ["Недавно добавленные", "Ожидают отправки"]) {
+  test(view + " — удаление пустых контрагентов без окна", async ({page,zen}) => {
+    await setup(page,zen);
+    await newName(page);
+    const pending = view === "Ожидают отправки";
+    if (pending) {
+      await list(page).filter({hasText:"Мастерская"}).getByRole("button", {name:"Переименовать контрагента"}).click();
+      await dialog(page).getByLabel("Название").fill("Мастерская часов");
+      await dialog(page).getByText("Сохранить", {exact:true}).click();
+      await expect(dialog(page)).toHaveCount(0);
+    }
+    await showDirectoryView(page,view);
+    if (pending) {
+      await check(page,"Мастерская часов");
+      await check(page,"Книжный клуб");
+      await page.getByRole("region", {name:"Массовые действия"}).getByRole("button", {name:"Удалить"}).click();
+    } else {
+      await list(page).filter({hasText:"Книжный клуб"}).getByRole("button", {name:"Удалить контрагента"}).click();
+    }
+    await page.mouse.move(0,0);
+    const undo = page.getByRole("button", {name:"Отменить", exact:true});
+    await expect(undo).toBeVisible();
+    await expect(dialog(page)).toHaveCount(0);
+    if (process.env.E2E_SHOTS) {
+      const file = pending ? "pending-delete-empty" : "recent-delete-empty";
+      await page.screenshot({path:process.env.E2E_SHOTS + "/" + file + ".png", animations:"disabled"});
+    }
+    if (pending) {
+      await expect(list(page).filter({hasText:"Книжный клуб"})).toHaveCount(0, {timeout:11000});
+      expect(await readMeta(page,"counterpartyEdits")).toMatchObject({created:[],deleted:["cp6"],renames:{}});
+    } else {
+      await undo.click();
+      await expect(page.getByLabel("Выбрать Книжный клуб", {exact:true})).toBeEnabled();
+    }
+    expect(zen.pushStarts).toBe(0);
+  });
+}
+
 async function cancelGroup(page:Page) {
   const buttons = group(page).getByRole("button",{name:"Отменить группу"});
   await expect(buttons.first()).toBeVisible();

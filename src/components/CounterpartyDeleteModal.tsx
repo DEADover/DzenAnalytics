@@ -36,10 +36,9 @@ export function CounterpartyDeleteModal({ mode, targets, options, onClose, onApp
   const newTitle = query.trim();
   const key = dupKey(newTitle);
   const affected = targets.reduce((n, t) => n + t.count, 0);
-  const emptyDeletion = !moving && affected === 0;
   const draftsOnly = targets.every(t => t.isNew);
   const mixed = !draftsOnly && targets.some(t => t.isNew);
-  const showTransfer = !emptyDeletion && !draftsOnly;
+  const showTransfer = !draftsOnly;
   const destination = showTransfer && !mixed ? options.find(o => o.id === targetId && !o.unavailable) : null;
   const canDelete = !moving && (!showTransfer || withoutTransfer);
   const choices = useMemo(() => moving ? options : options.filter(o => !o.unavailable), [moving, options]);
@@ -67,13 +66,12 @@ export function CounterpartyDeleteModal({ mode, targets, options, onClose, onApp
   const creating = offerNew && !targetId && (newSelected || !filtered.length || onlySources);
   const n = targets.length;
   return (
-    <Modal onClose={onClose} width={emptyDeletion ? "md" : "xl"} initialFocus={false}>
+    <Modal onClose={onClose} width="xl" initialFocus={false}>
       <ModalHeader
         icon={moving ? Combine : Trash2}
         tone={moving ? "accent" : "expense"}
         title={moving ? "Перенос операций" : <span className="block whitespace-normal"><DeletionTitle count={n} /></span>}
-        subtitle={emptyDeletion ? "Нет связанных операций" :
-          `${formatNum(n)} ${pluralRu(n, ["контрагент", "контрагента", "контрагентов"])} · ${formatNum(affected)} ${pluralOps(affected)}`}
+        subtitle={`${formatNum(n)} ${pluralRu(n, ["контрагент", "контрагента", "контрагентов"])} · ${formatNum(affected)} ${pluralOps(affected)}`}
       />
       <ModalBody scroll gap={3} className="max-sm:px-3">
         {moving ? (

@@ -35,7 +35,7 @@ const rect = (item: Locator) => item.evaluate(el => {
 });
 
 for (const width of [1512, 1024, 768, 390, 320]) {
-  test("выбор, привязка и подтверждение удаления не сдвигают список при ширине " + width, async ({page, zen}) => {
+  test("выбор, привязка и панель удаления не сдвигают список при ширине " + width, async ({page, zen}) => {
     await page.setViewportSize({width, height: 900});
     await setup(page, zen);
     const card = page.locator(".card-tray").filter({has:rows(page)});
@@ -50,23 +50,36 @@ for (const width of [1512, 1024, 768, 390, 320]) {
     const position = await rect(transfer);
     await page.getByLabel("Выбрать Книжная лавка", {exact:true}).check();
     expect(await rect(transfer)).toEqual(position);
-    if (width === 320) await shot(bar, "views-selection-320");
-    await bar.getByText("Снять выделение").click();
+    const clear = bar.getByRole("button", {name:"Снять выделение"});
+    await expect(clear).toHaveAttribute("title", "Снять выделение (Esc)");
+    await expect(clear).toHaveText("");
+    expect((await rect(clear)).slice(2)).toEqual([38,38]);
+    expect(await bar.getByRole("button").evaluateAll(buttons =>
+      new Set(buttons.map(b => Math.round(b.getBoundingClientRect().top))).size)).toBe(1);
+    expect(await bar.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    if (process.env.E2E_SHOTS) {
+      await page.mouse.move(0,0);
+      await page.screenshot({path:process.env.E2E_SHOTS + "/selection-all-" + width + ".png",animations:"disabled"});
+    }
+    await clear.click();
+    await expect(bar).toHaveCount(0);
+    await first.check();
+    await page.keyboard.press("Escape");
+    await expect(first).not.toBeChecked();
+    await expect(bar).toHaveCount(0);
     expect(await rect(card)).toEqual(before);
 
     await showDirectoryView(page, "Без операций");
     const unused = await rect(rows(page));
     const section = page.getByRole("region", {name:"Контрагенты без операций"});
-    await section.getByText("Выбрать все").click();
+    await expect(section.getByRole("columnheader")).toHaveText(["Контрагент", "Действия"]);
+    await section.getByRole("checkbox", {name:"Выделить все доступные"}).check();
+    await expect(bar).toContainText("Выбрано: 3");
     expect(await rect(rows(page))).toEqual(unused);
-    await section.getByRole("button", {name:"Удалить выбранные"}).click();
-    const confirm = page.getByRole("region", {name:"Подтверждение удаления"});
-    await expect(confirm).toBeVisible();
-    expect(await rect(rows(page))).toEqual(unused);
+    await expect(bar.getByRole("button", {name:"Удалить", exact:true})).toBeEnabled();
     expect(await horizontalOverflow(page)).toBeLessThanOrEqual(1);
-    if (width === 1512) await shot(confirm.locator(".."), "confirm-unused");
     await page.keyboard.press("Escape");
-    await expect(confirm).toHaveCount(0);
+    await expect(bar).toHaveCount(0);
     expect(await rect(rows(page))).toEqual(unused);
 
     await showDirectoryView(page, "Без привязки");

@@ -33,10 +33,8 @@ import {
   Plus,
   Undo2,
   Combine,
-  ArrowRightLeft,
   UserPlus,
   LoaderCircle,
-  XSquare,
 } from "lucide-react";
 import clsx from "clsx";
 import { useZenmoneyStore } from "../store/useZenmoneyStore";
@@ -68,7 +66,8 @@ import {
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "./Modal";
 import { SectionEmpty } from "./SectionEmpty";
 import { SearchInput } from "./SearchInput";
-import { SelectionActions, SelectionSurface } from "./SelectionBar";
+import { CounterpartySelectionActions, selectionButton } from "./CounterpartySelectionActions";
+import { SelectionBar } from "./SelectionBar";
 import { useEscapeLayer } from "../lib/escapeStack";
 import { StickyToolbar } from "./StickyToolbar";
 import { Badge } from "./Badge";
@@ -385,6 +384,13 @@ export function CounterpartyManager() {
     const header = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--app-header-h")) || 0;
     if (top !== undefined && top < header) window.scrollBy({ top: top - header - 8, behavior: "instant" });
   }
+  function clearSelection() {
+    anchor.current = null;
+    setSelected(new Set());
+  }
+  useEscapeLayer(selectedRows.length > 0 && !changing, () => {
+    if (!useDrillStore.getState().open) clearSelection();
+  });
   const selectedOps = selectedRows.reduce((n, r) => n + r.count, 0);
   const bulkTransferDisabled = selectedOps === 0 || changing || adopting || hasDrafts;
 
@@ -453,8 +459,20 @@ export function CounterpartyManager() {
     }));
   }
 
-  function removeOne(row: Row) {
-    setModal({ kind: "delete", rows: [row] });
+  function deleteRows(picked: Row[]) {
+    if (picked.some(row => row.count > 0)) {
+      setModal({ kind: "delete", rows: picked });
+      return;
+    }
+    // Для пустых записей повторяем проверку связей при отправке, как в «Без операций».
+    // У локальных правок свой порядок удаления, а планы требуют отдельного предупреждения.
+    const cleanup: Record<string, string> = {};
+    const removeIds: string[] = [];
+    for (const row of picked) {
+      if (row.isNew || row.isRenamed || planned.has(row.id)) removeIds.push(row.id);
+      else cleanup[row.id] = row.title;
+    }
+    void changeDirectory({ removeIds, cleanup }, "Удаление контрагентов без операций");
   }
 
   function transferOne(row: Row) {
@@ -602,10 +620,11 @@ export function CounterpartyManager() {
           toast("Изменились связанные планы или правила. Проверьте их и повторите действие.");
           return;
         }
-        if (changes.cleanup) {
+        const cleanup = changes.cleanup;
+        if (cleanup && Object.keys(cleanup).length) {
           const usage = counterpartyUsage(latest, original.edits, pending.drafts, planStore.actions,
             Object.values(restored.payloads).filter(t => !removedOps.deletedSet.has(t.id)));
-          if (affected.some(r => usage.has(r.id) || changes.cleanup?.[r.id] !== r.title)) {
+          if (affected.some(r => Object.hasOwn(cleanup, r.id) && (usage.has(r.id) || cleanup[r.id] !== r.title))) {
             toast("Список контрагентов без операций изменился. Выберите записи для удаления заново.");
             return;
           }
@@ -847,52 +866,29 @@ export function CounterpartyManager() {
         </button>
       </StickyToolbar>
 
-      {/* Floating bulk-action bar — same shape as Операции and the drawer:
-          pinned bottom-centre, count on top, actions underneath. */}
       {selectedRows.length > 0 && !changing && (
-        <SelectionSurface>
-          {/* Row 1: how many rows, and how many operations they hold — the
-              latter is what actually gets its получатель cleared. */}
-          <div className="flex items-center justify-center gap-x-4 gap-y-1 flex-wrap px-4 pt-2.5 pb-2 text-sm">
-            <span>
-              Выбрано:{" "}
-              <strong className="tabular-nums">{formatNum(selectedRows.length)}</strong>
-              {selectedHere < selectedRows.length && ` (вне поиска: ${formatNum(selectedRows.length - selectedHere)})`}
-            </span>
-            <span className="tabular-nums text-muted border-l border-border pl-4">
-              {formatNum(selectedOps)} {pluralOps(selectedOps)}
-            </span>
-          </div>
-          {/* Row 2: actions. */}
-          <div className="flex items-center justify-center gap-2 flex-wrap px-4 pb-2.5 pt-2 border-t border-border
-            max-sm:grid max-sm:grid-cols-2 max-sm:items-stretch max-sm:px-2 max-sm:[&>button]:gap-1 max-sm:[&>button]:px-0.5 max-sm:[&>button]:text-xs max-sm:[&>button]:min-h-9">
-            <button onClick={() => setModal({ kind: "merge", rows: selectedRows, similar: false })}
-              disabled={bulkTransferDisabled || selectedRows.length < 2}
-              title={selectedRows.length < 2 ? "Выберите хотя бы двух контрагентов" : selectedOps === 0 ? "У выбранных контрагентов нет операций"
-                : hasDrafts ? "Сначала отправьте новых контрагентов в Дзен-мани" : "Выберите, кого из отмеченных контрагентов оставить. К нему перейдут операции остальных."}
-              className="btn-primary text-sm disabled:opacity-40">
-              <Combine className="w-4 h-4" /> Объединить
-            </button>
-            <button disabled={bulkTransferDisabled}
-              title={selectedOps === 0 ? "Нет операций для переноса"
-                : hasDrafts ? "Сначала отправьте новых контрагентов в Дзен-мани" : "Перенести операции к другому контрагенту и удалить выбранные записи"}
-              onClick={() => setModal({ kind: "transfer", rows: selectedRows })}
-              className="btn-ghost text-sm disabled:opacity-40">
-              <ArrowRightLeft className="w-4 h-4" /> <span>Перенести<span className="max-[400px]:sr-only"> операции</span></span>
-            </button>
-            <button disabled={changing || adopting} onClick={() => setModal({ kind: "delete", rows: selectedRows })} className="btn-danger text-sm">
-              <Trash2 className="w-3.5 h-3.5" />
-              Удалить
-            </button>
-            <button
-              onClick={() => setSelected(new Set())}
-              className="btn-ghost text-sm text-muted"
-            >
-              <XSquare className="w-3.5 h-3.5" />
-              Снять выделение
-            </button>
-          </div>
-        </SelectionSurface>
+        <SelectionBar count={selectedRows.length} onClear={clearSelection}
+          countSuffix={selectedHere < selectedRows.length && ` (вне поиска: ${formatNum(selectedRows.length - selectedHere)})`}
+          detail={selectedOps > 0 && `${formatNum(selectedOps)} ${pluralOps(selectedOps)}`}>
+          <CounterpartySelectionActions
+            merge={{
+              onClick: () => setModal({ kind: "merge", rows: selectedRows, similar: false }),
+              disabled: bulkTransferDisabled || selectedRows.length < 2,
+              title: selectedRows.length < 2 ? "Выберите хотя бы двух контрагентов" : selectedOps === 0 ? "У выбранных контрагентов нет операций"
+                : hasDrafts ? "Сначала отправьте новых контрагентов в Дзен-мани" : "Выберите, кого из отмеченных контрагентов оставить. К нему перейдут операции остальных.",
+            }}
+            transfer={{
+              onClick: () => setModal({ kind: "transfer", rows: selectedRows }),
+              disabled: bulkTransferDisabled,
+              title: selectedOps === 0 ? "Нет операций для переноса"
+                : hasDrafts ? "Сначала отправьте новых контрагентов в Дзен-мани" : "Перенести операции к другому контрагенту и удалить выбранные записи",
+            }}
+          />
+          <button disabled={changing || adopting} onClick={() => deleteRows(selectedRows)} className={clsx("btn-danger max-[380px]:w-[38px]", selectionButton)}>
+            <Trash2 className="size-4 min-[380px]:max-[540px]:hidden" />
+            <span className="max-[380px]:sr-only">Удалить</span>
+          </button>
+        </SelectionBar>
       )}
 
       {dupOnly && (
@@ -909,21 +905,14 @@ export function CounterpartyManager() {
 
       {preview && <PayeeBindingModal preview={preview} />}
       {showBulk && !adopting && (
-        <SelectionSurface>
-          <div className="flex items-center justify-center gap-x-4 gap-y-1 flex-wrap px-4 pt-2.5 pb-2 text-sm tabular-nums">
-            <span>
-              Выбрано: <strong>{formatNum(selectedOrphans.length)}</strong>
-              <span className="sr-only"> {pluralRu(selectedOrphans.length, ["получатель", "получателя", "получателей"])}</span>
-            </span>
-            <span className="text-muted border-l border-border pl-4">{formatNum(selectedOrphanOps)} {pluralOps(selectedOrphanOps)}</span>
-          </div>
-          <SelectionActions onClear={clearPayeeSelection}>
-            <button type="button" className="btn-primary text-sm" disabled={changing}
-              onClick={() => adoptPayees(selectedOrphans, { kind: "bulk" })}>
-              <Link2 className="size-4" /> Привязать
-            </button>
-          </SelectionActions>
-        </SelectionSurface>
+        <SelectionBar count={selectedOrphans.length} onClear={clearPayeeSelection}
+          countSuffix={<span className="sr-only"> {pluralRu(selectedOrphans.length, ["получатель", "получателя", "получателей"])}</span>}
+          detail={`${formatNum(selectedOrphanOps)} ${pluralOps(selectedOrphanOps)}`}>
+          <button type="button" className="btn-primary text-sm" disabled={changing}
+            onClick={() => adoptPayees(selectedOrphans, { kind: "bulk" })}>
+            <Link2 className="size-4" /> Привязать
+          </button>
+        </SelectionBar>
       )}
       {orphanOnly && (
         <CounterpartyList view="orphans" count={orphanPayees.length} operations={orphanCount}
@@ -1084,7 +1073,7 @@ export function CounterpartyManager() {
                     hint: !row.count ? "Нет операций для переноса"
                       : row.isNew ? "Сначала отправьте нового контрагента в Дзен-мани" : "Перенести операции к другому контрагенту и удалить эту запись",
                     run: () => transferOne(row) },
-                  { label: "Удалить контрагента", icon: Trash2, danger: true, disabled: blocked, run: () => removeOne(row) },
+                  { label: "Удалить контрагента", icon: Trash2, danger: true, disabled: blocked, run: () => deleteRows([row]) },
                 ];
                 const actions: RowAction[] = [
                   { label: "Показать операции", icon: List, disabled: !row.count, run: () => openOperations(row) },

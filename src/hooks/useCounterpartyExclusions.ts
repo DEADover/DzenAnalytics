@@ -3,6 +3,8 @@ import { loadJSON, updateJSON } from "../lib/db";
 import { EVERYTHING_KEY, onForeignWrite } from "../lib/tabChannel";
 import { parseCounterpartyPairs, type CounterpartyPair } from "../lib/counterpartyMatches";
 import { toast } from "../store/useToastStore";
+import { formatNum } from "../lib/format";
+import { pluralRu } from "../lib/plural";
 
 const KEY = "counterpartyExclusions";
 
@@ -33,18 +35,26 @@ export function useCounterpartyExclusions() {
     return () => { active = false; unsubscribe(); };
   }, []);
 
-  async function mark(a: string, b: string, different: boolean) {
+  async function mark(targets: CounterpartyPair[], different: boolean) {
+    const changes = parseCounterpartyPairs(targets);
+    if (!changes.length) return;
     setSaving(true);
     try {
-      const pair: CounterpartyPair = a < b ? [a, b] : [b, a];
+      const keys = new Set(changes.map(pair => JSON.stringify(pair)));
       let next: CounterpartyPair[] = [];
+      let removed = 0;
       await updateJSON<CounterpartyPair[]>(KEY, raw => {
-        next = parseCounterpartyPairs(raw).filter(([x, y]) => x !== pair[0] || y !== pair[1]);
-        if (different) next.unshift(pair);
+        const current = parseCounterpartyPairs(raw);
+        next = current.filter(pair => !keys.has(JSON.stringify(pair)));
+        removed = current.length - next.length;
+        if (different) next = [...changes, ...next];
         return next;
       });
       setPairs(next);
-      toast(different ? "Больше не предложим их объединить. Вернуть пару можно в «Исключениях»." : "Пара удалена из исключений.");
+      if (different) toast("Больше не предложим их объединить. Вернуть пару можно в «Исключениях».");
+      else if (!removed) toast("Этих пар уже нет в исключениях.");
+      else if (removed === 1) toast("Пара удалена из исключений.");
+      else toast(`Из исключений убрали ${formatNum(removed)} ${pluralRu(removed, ["пару", "пары", "пар"])}.`);
     } catch {
       toast("Не удалось сохранить исключения. Попробуйте ещё раз.", { tone: "err" });
     } finally {

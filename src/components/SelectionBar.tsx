@@ -16,6 +16,8 @@ import { formatMoney, formatNum } from "../lib/format";
  */
 export function SelectionBar({
   count,
+  countSuffix,
+  detail,
   totals,
   base,
   onClear,
@@ -23,9 +25,8 @@ export function SelectionBar({
   children,
 }: {
   count: number;
-  /** Суммы выделенного по видам (`kindTotals`). Нули не показываются. */
-  totals?: { inc: number; exp: number; xfer: number };
-  base: string;
+  countSuffix?: ReactNode;
+  detail?: ReactNode;
   onClear: () => void;
   /**
    * Над шторкой операций (у неё z-50), но под окном правки (z-60): панель
@@ -34,14 +35,18 @@ export function SelectionBar({
   overDrawer?: boolean;
   /** Действия над выделенным — перед «Снять выделение». */
   children: ReactNode;
-}) {
+} & (
+  | { totals?: { inc: number; exp: number; xfer: number }; base: string }
+  | { totals?: never; base?: never }
+)) {
   const sums = totals && (totals.inc > 0 || totals.exp > 0 || totals.xfer > 0) ? totals : null;
   return (
     <SelectionSurface overDrawer={overDrawer}>
       <div className="flex items-center justify-center gap-x-4 gap-y-1 flex-wrap px-4 pt-2.5 pb-2 text-sm">
         <span>
-          Выбрано: <strong className="tabular-nums">{formatNum(count)}</strong>
+          Выбрано: <strong className="tabular-nums">{formatNum(count)}</strong>{countSuffix}
         </span>
+        {detail && <span className="tabular-nums text-muted border-l border-border pl-4">{detail}</span>}
         {sums && (
           <span className="flex items-center gap-3 tabular-nums border-l border-border pl-4">
             {sums.inc > 0 && (
@@ -71,7 +76,7 @@ export function SelectionBar({
 }
 
 /** Общий ряд действий с кнопкой снятия выделения. */
-export function SelectionActions({ children, onClear }: { children: ReactNode; onClear: () => void }) {
+function SelectionActions({ children, onClear }: { children: ReactNode; onClear: () => void }) {
   return (
     <div className="flex items-center justify-center gap-2 flex-wrap px-4 pb-2.5 pt-2 border-t border-border [&>button]:whitespace-nowrap">
       {children}
@@ -89,7 +94,7 @@ export function SelectionActions({ children, onClear }: { children: ReactNode; o
 }
 
 /** Общая рамка панелей выделения. Уведомления располагаются над кнопками. */
-export function SelectionSurface({children, overDrawer = false}: {children: ReactNode; overDrawer?: boolean}) {
+function SelectionSurface({children, overDrawer = false}: {children: ReactNode; overDrawer?: boolean}) {
   // Пока панель на экране, плашка «Отменить» встаёт над ней, а не на неё:
   // обе живут внизу по центру (см. Toaster).
   const ref = useRef<HTMLDivElement>(null);

@@ -1,11 +1,16 @@
 import clsx from "clsx";
 import { MainCategory } from "./CounterpartyColumns";
 import { useId, useMemo, useState } from "react";
-import { ArrowRightLeft, Combine, Undo2, Unlink } from "lucide-react";
+import { Combine, Undo2, Unlink } from "lucide-react";
 import { formatNum } from "../lib/format";
 import { pluralOps, pluralRu } from "../lib/plural";
 import { directorySearch } from "../lib/counterpartyDetails";
-import { confidenceLabels, type MatchGroup, type MatchRow } from "../lib/counterpartyMatches";
+import { confidenceLabels, type CounterpartyPair, type MatchGroup, type MatchRow } from "../lib/counterpartyMatches";
+import { applyRangeToggle } from "../lib/rangeSelection";
+import { useEscapeLayer } from "../lib/escapeStack";
+import { useDrillStore } from "../store/useDrillStore";
+import { SelectionBar } from "./SelectionBar";
+import { CounterpartySelectionActions, selectionButton } from "./CounterpartySelectionActions";
 import { CounterpartyList } from "./CounterpartyList";
 import { SectionEmpty } from "./SectionEmpty";
 import { Checkbox } from "./Checkbox";
@@ -13,6 +18,42 @@ import { Modal, ModalBody, ModalFooter, ModalHeader } from "./Modal";
 import { useLazyList } from "../hooks/useLazyList";
 
 type Kind = "exact" | "similar" | "excluded";
+
+// При поиске порядок строк может меняться, но ключ группы остаётся прежним.
+function groupKey({rows}: MatchGroup<MatchRow>) {
+  return JSON.stringify(rows.map(row => row.id).sort());
+}
+
+function pairOf({rows}: MatchGroup<MatchRow>): CounterpartyPair {
+  return [rows[0].id, rows[1].id];
+}
+
+function useExclusionSelection(groups: MatchGroup<MatchRow>[]) {
+  const [ids, setIds] = useState(new Set<string>());
+  const [anchor, setAnchor] = useState<string | null>(null);
+  const order = useMemo(() => groups.map(groupKey), [groups]);
+  const picked = groups.filter((_, i) => ids.has(order[i]));
+  const all = picked.length > 0 && picked.length === groups.length;
+  // Не возвращаем скрытое выделение после очистки поиска или обновления из другой вкладки.
+  if (picked.length !== ids.size) setIds(new Set(order.filter(id => ids.has(id))));
+
+  function clear() {
+    setIds(new Set());
+    setAnchor(null);
+  }
+  useEscapeLayer(picked.length > 0, () => {
+    if (!useDrillStore.getState().open) clear();
+  });
+  function toggleAll() {
+    setIds(new Set(all ? [] : order));
+    setAnchor(null);
+  }
+  function toggle(id: string, shift: boolean) {
+    setIds(applyRangeToggle(ids, order, anchor, id, shift));
+    setAnchor(id);
+  }
+  return {ids, picked, all, clear, toggleAll, toggle};
+}
 
 export function CounterpartyDuplicates<T extends MatchRow>({
   matches, query, busy, onMerge, onTransfer, onMergeAll, onOpen, onMark,
@@ -24,7 +65,7 @@ export function CounterpartyDuplicates<T extends MatchRow>({
   onTransfer: (rows: T[]) => void;
   onMergeAll: (groups: MatchGroup<T>[]) => void;
   onOpen: (row: T) => void;
-  onMark: (a: string, b: string, different: boolean) => void;
+  onMark: (pairs: CounterpartyPair[], different: boolean) => void;
 }) {
   const match = useMemo(() => directorySearch(query), [query]);
   const filtered = useMemo(() => {
@@ -39,6 +80,8 @@ export function CounterpartyDuplicates<T extends MatchRow>({
     : filtered.similar.length || !filtered.excluded.length ? "similar" : "excluded");
   const [choosing, setChoosing] = useState<MatchGroup<T> | null>(null);
   const groups = filtered[kind];
+  const selection = useExclusionSelection(kind === "excluded" ? groups : []);
+  const selectedCount = selection.picked.length;
   // При объединении и автоотправке не размонтируем уже открытые группы ниже первой страницы.
   const { visible, hasMore, attachSentinel } = useLazyList(groups, 20, kind + ":" + query);
 
@@ -57,7 +100,7 @@ export function CounterpartyDuplicates<T extends MatchRow>({
     </div>
   );
 
-  return (
+  const list = (
     <CounterpartyList view="duplicates" tabs={tabs} count={filtered.exact.length + filtered.similar.length}
       detail={filtered.excluded.length > 0 && formatNum(filtered.excluded.length) + " " +
         pluralRu(filtered.excluded.length, ["исключение", "исключения", "исключений"])}
@@ -72,13 +115,16 @@ export function CounterpartyDuplicates<T extends MatchRow>({
         )
       }>
       {kind === "excluded" && groups.length > 0 && (
-        <div className="list-head hidden sm:flex items-center gap-4 px-3 py-2 bg-panel2/50">
+        <div className="list-head flex items-center gap-2 sm:gap-4 pl-4 sm:pl-6 pr-2 sm:pr-3 py-2 bg-panel2/50">
+          <Checkbox checked={selection.all} indeterminate={selectedCount > 0 && !selection.all}
+            onChange={selection.toggleAll} disabled={busy} label="Выбрать все пары"
+            title={selection.all ? "Снять выделение" : query.trim() ? "Выбрать найденные пары" : "Выбрать все пары"} />
           <div className="flex-1 flex gap-4">
             <span className="flex-1">Контрагент</span>
             <span className="hidden md:block w-[34%]">Основная категория</span>
-            <span className="w-28 text-right">Операций</span>
+            <span className="hidden sm:block w-28 text-right">Операций</span>
           </div>
-          <span className="w-40 text-center">Действия</span>
+          <span className="w-28 text-center max-sm:sr-only">Действия</span>
         </div>
       )}
       {!groups.length && <SectionEmpty variant="compact">
@@ -89,17 +135,34 @@ export function CounterpartyDuplicates<T extends MatchRow>({
       {visible.map(g => {
         const first = g.rows.find(match);
         const rows = first && first !== g.rows[0] ? [first, ...g.rows.filter(r => r !== first)] : g.rows;
-        return <MatchSection key={kind + JSON.stringify(g.rows.map(r => r.id).sort())}
+        const id = groupKey(g);
+        return <MatchSection key={kind + id}
           group={g} rows={rows} kind={kind} busy={busy} onOpen={onOpen} onMerge={onMerge} onTransfer={onTransfer}
-          onRestore={() => onMark(g.rows[0].id, g.rows[1].id, false)}
-          onExclude={() => g.rows.length === 2 ? onMark(g.rows[0].id, g.rows[1].id, true) : setChoosing(g)} />;
+          checked={selection.ids.has(id)} onToggle={shift => selection.toggle(id, shift)}
+          onRestore={() => onMark([pairOf(g)], false)}
+          onExclude={() => g.rows.length === 2 ? onMark([pairOf(g)], true) : setChoosing(g)} />;
       })}
       {hasMore && <div ref={attachSentinel} className="h-1" />}
       {choosing && matches[kind].includes(choosing) && (
         <DifferentCounterparties rows={choosing.rows} onClose={() => setChoosing(null)}
-          onChoose={(a, b) => { setChoosing(null); onMark(a, b, true); }} />
+          onChoose={(a, b) => { setChoosing(null); onMark([[a, b]], true); }} />
       )}
     </CounterpartyList>
+  );
+
+  return (
+    <div className={clsx(selectedCount > 0 && "relative after:absolute after:top-full after:h-28 after:w-px after:pointer-events-none")}>
+      {selectedCount > 0 && (
+        <SelectionBar count={selectedCount} countSuffix={" " + pluralRu(selectedCount, ["пара", "пары", "пар"])}
+          onClear={selection.clear}>
+          <button type="button" className="btn-primary text-sm" disabled={busy}
+            onClick={() => onMark(selection.picked.map(pairOf), false)}>
+            <Undo2 className="size-4" /> Снять отметку
+          </button>
+        </SelectionBar>
+      )}
+      {list}
+    </div>
   );
 }
 
@@ -116,9 +179,13 @@ function useMergeSelection<T extends MatchRow>(rows: T[], initial: boolean) {
   const sources = picked.filter(r => r !== keep);
   const moving = sources.reduce((n, r) => n + r.count, 0);
   const allSelected = picked.length === rows.length;
+  function clear() {
+    setIds(new Set());
+    setManualId(null);
+  }
   function toggleAll() {
-    setIds(new Set(allSelected ? [] : [...ids, ...rows.map(r => r.id)]));
-    if (allSelected) setManualId(null);
+    if (allSelected) clear();
+    else setIds(new Set([...ids, ...rows.map(r => r.id)]));
   }
   function toggle(id: string, on: boolean) {
     const next = new Set(ids);
@@ -131,25 +198,37 @@ function useMergeSelection<T extends MatchRow>(rows: T[], initial: boolean) {
     setManualId(id);
     setIds(new Set(ids).add(id));
   }
-  return {ids, picked, keep, sources, moving, allSelected, toggleAll, toggle, choose};
+  return {ids, picked, keep, sources, moving, allSelected, clear, toggleAll, toggle, choose};
 }
 
-function MatchSection<T extends MatchRow>({group, rows, kind, busy, onOpen, onMerge, onTransfer, onExclude, onRestore}: {
+function MatchSection<T extends MatchRow>({group, rows, kind, busy, onOpen, onMerge, onTransfer, onExclude, onRestore, checked, onToggle}: {
   group: MatchGroup<T>; rows: T[]; kind: Kind; busy: boolean;
   onOpen: (row: T) => void; onMerge: (keep: T, sources: T[]) => void;
   onTransfer: (rows: T[]) => void;
   onExclude: () => void; onRestore: () => void;
+  checked: boolean; onToggle: (shift: boolean) => void;
 }) {
   const radio = useId();
   const excluded = kind === "excluded";
-  const {ids, picked, keep, sources, moving, allSelected, toggleAll, toggle, choose} = useMergeSelection(group.rows, false);
+  const {ids, picked, keep, sources, moving, allSelected, clear, toggleAll, toggle, choose} = useMergeSelection(group.rows, false);
   const total = picked.reduce((sum, row) => sum + row.count, 0);
   const actionsDisabled = busy || total === 0;
   const emptySelectionHint = picked.length && !total ? "У выбранных контрагентов нет операций" : undefined;
   const level = group.confidence ?? "medium";
   return (
-    <section data-match-group={kind} className={clsx("px-2 sm:px-3 [&+section]:border-t border-border",
-      excluded ? "sm:flex items-center gap-4 max-sm:py-2" : "py-4 space-y-3")}>
+    <section data-match-group={kind} onKeyDown={event => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing || busy || !picked.length) return;
+      event.stopPropagation();
+      event.preventDefault();
+      clear();
+    }} className={excluded
+      ? clsx("flex items-stretch gap-2 sm:gap-4 mx-2 sm:mx-3 my-2 pl-2 sm:pl-3 rounded-lg border",
+          checked ? "bg-accent/5 border-accent/40" : "border-border")
+      : "px-2 sm:px-3 py-4 space-y-3 [&+section]:border-t border-border"}>
+      {excluded && <label className="flex items-center cursor-pointer">
+        <Checkbox checked={checked} disabled={busy} onChange={(_, gesture) => onToggle(gesture.shift)}
+          label={`Выбрать пару «${rows[0].title}» и «${rows[1].title}»`} />
+      </label>}
       {kind === "similar" && <div className="flex items-center flex-wrap gap-x-3 gap-y-1 text-xs">
         <span className={clsx("inline-flex gap-1.5 items-center font-medium",
           level === "high" ? "text-income" : level === "low" ? "text-warn" : "text-accent")}>
@@ -159,10 +238,13 @@ function MatchSection<T extends MatchRow>({group, rows, kind, busy, onOpen, onMe
         {group.support && <span className="text-muted">{group.support}</span>}
       </div>}
       <div className={excluded ? "flex-1 min-w-0" : "rounded-lg border border-border overflow-hidden"}>
-        {!excluded && <div className="flex items-center gap-2 sm:gap-4 px-3 py-2 text-xs text-muted bg-panel2/50">
-          <button type="button" className="flex-1 text-left text-accent hover:underline disabled:opacity-50" onClick={toggleAll} disabled={busy}>
-            {allSelected ? "Снять выделение" : "Выбрать все"}
-          </button>
+        {!excluded && <div className="head-type flex items-center gap-2 sm:gap-4 px-3 py-2 bg-panel2/50">
+          <div className="flex flex-1 items-center gap-2.5">
+            <Checkbox checked={allSelected} indeterminate={picked.length > 0 && !allSelected}
+              onChange={toggleAll} disabled={busy} label="Выбрать всех контрагентов в группе"
+              title={allSelected ? "Снять выделение" : "Выбрать все"} />
+            Контрагент
+          </div>
           <span className="hidden md:block w-[34%]">Основная категория</span>
           <span className="hidden sm:block text-right w-32">Операции</span>
           <span className="w-16 text-center">Оставить</span>
@@ -180,7 +262,8 @@ function MatchSection<T extends MatchRow>({group, rows, kind, busy, onOpen, onMe
             <button disabled={!row.count} onClick={() => onOpen(row)}
               title={row.count ? "Показать операции контрагента" : "У контрагента нет операций"} aria-label={`Операции «${row.title}»: ${formatNum(row.count)} ${pluralOps(row.count)}`}
               className={clsx("text-xs tabular-nums text-accent disabled:text-muted text-right shrink-0 enabled:hover:underline",
-                excluded ? "sm:w-28 max-sm:pl-2" : "sm:w-32 max-sm:col-start-1 max-sm:row-start-2 max-sm:text-left max-sm:pl-[26px]")}>
+                excluded ? "sm:w-28 min-[420px]:max-sm:pl-2 max-[420px]:col-start-1 max-[420px]:row-start-2 max-[420px]:text-left"
+                  : "sm:w-32 max-sm:col-start-1 max-sm:row-start-2 max-sm:text-left max-sm:pl-[26px]")}>
               {formatNum(row.count)} <span className={excluded ? "sm:hidden" : undefined}>{pluralOps(row.count)}</span>
             </button>
             {!excluded && <label className="flex justify-center w-16 cursor-pointer py-1 max-sm:col-start-2 max-sm:row-start-1 max-sm:row-span-2">
@@ -190,35 +273,36 @@ function MatchSection<T extends MatchRow>({group, rows, kind, busy, onOpen, onMe
           </div>
         ))}
       </div>
-      {excluded ? <div className="sm:w-40 flex justify-center max-sm:mt-1">
-        <button disabled={busy} onClick={onRestore} className="btn-ghost text-xs max-sm:w-full"
-          title="Вернуть пару в список возможных дублей">
-          <Undo2 className="size-4" /> Снять отметку
+      {excluded ? <div className="w-10 sm:w-28 shrink-0 flex items-center justify-center border-l border-border/60">
+        <button type="button" disabled={busy} onClick={onRestore} className="btn-icon"
+          aria-label="Снять отметку" title="Снять отметку и вернуть пару в список возможных дублей">
+          <Undo2 className="size-4" />
         </button>
-      </div> : <div className="flex flex-wrap gap-2 items-center justify-between max-sm:items-stretch">
-        <div className="flex flex-1 min-w-0 max-md:basis-full items-center gap-2 text-xs text-muted tabular-nums" aria-live="polite">
-          <span className="shrink-0">Выбрано {picked.length} из {rows.length}</span>
-          <span className="truncate">· {formatNum(total)} {pluralOps(total)}</span>
+      </div> : <div className="flex items-center justify-between gap-3 max-lg:flex-col">
+        <div className="flex items-center gap-4 text-sm tabular-nums max-sm:gap-2 max-sm:text-xs" aria-live="polite">
+          <span>Выбрано: <strong>{formatNum(picked.length)}</strong> из {formatNum(rows.length)}</span>
+          <span className="text-muted border-l border-border pl-4 max-sm:pl-2">{formatNum(total)} {pluralOps(total)}</span>
         </div>
-        <button disabled={busy} onClick={onExclude} title={rows.length === 2 ? "Больше не предлагать объединить эту пару" : "Выбрать пару, которую больше не нужно предлагать для объединения"} aria-label="Не объединять — это разные контрагенты"
-          className="inline-flex items-center gap-1.5 text-xs text-muted hover:text-accent py-1.5 max-sm:basis-full">
-          <Unlink className="size-3.5" /> Не объединять
-        </button>
-        <button type="button" disabled={actionsDisabled} onClick={() => onTransfer(picked)}
-          title={emptySelectionHint ?? (picked.length ? "Перенести все операции отмеченных записей к другому контрагенту, включая операции из строки «Оставить»" : "Отметьте записи для переноса")}
-          className="btn-ghost text-xs max-sm:flex-1 max-sm:px-1 max-[360px]:basis-full disabled:opacity-50">
-          <ArrowRightLeft className="size-3.5 max-sm:hidden" /> Перенести к другому
-        </button>
-        <button disabled={actionsDisabled || !sources.length} onClick={() => onMerge(keep, sources)}
-          title={emptySelectionHint ?? (sources.length ? `Оставить «${keep.title}». Операций к переносу: ${formatNum(moving)}. Остальные отмеченные записи будут удалены.` : "Выберите хотя бы две записи")}
-          className="btn-primary text-xs sm:min-w-40 max-sm:px-2 max-sm:min-w-32 max-[360px]:basis-full disabled:opacity-50 disabled:cursor-not-allowed">
-          <Combine className="size-3.5" />
-          <span className="relative tabular-nums">
-            <span aria-hidden="true" data-label={`Объединить (${rows.length})`}
-              className="invisible whitespace-nowrap before:content-[attr(data-label)]" />
-            <span className="absolute inset-0 whitespace-nowrap text-center">Объединить{picked.length > 1 && ` (${picked.length})`}</span>
-          </span>
-        </button>
+        <div className="flex gap-2 max-md:w-full max-md:max-w-md max-md:grid max-md:grid-cols-2">
+          <CounterpartySelectionActions
+            merge={{
+              onClick: () => onMerge(keep, sources),
+              disabled: actionsDisabled || !sources.length,
+              title: emptySelectionHint ?? (sources.length ? `Оставить «${keep.title}». Операций к переносу: ${formatNum(moving)}. Остальные отмеченные записи будут удалены.` : "Выберите хотя бы две записи"),
+            }}
+            transfer={{
+              onClick: () => onTransfer(picked),
+              disabled: actionsDisabled,
+              title: emptySelectionHint ?? (picked.length ? "Перенести все операции отмеченных записей к другому контрагенту, включая операции из строки «Оставить»" : "Отметьте записи для переноса"),
+            }}
+          />
+          <button type="button" disabled={busy} onClick={onExclude}
+            title={rows.length === 2 ? "Больше не предлагать объединить эту пару" : "Выбрать пару, которую больше не нужно предлагать для объединения"}
+            aria-label="Не объединять — это разные контрагенты"
+            className={clsx("btn-ghost max-md:col-span-2 disabled:opacity-40", selectionButton)}>
+            <Unlink className="size-4" /> Не объединять
+          </button>
+        </div>
       </div>}
     </section>
   );
