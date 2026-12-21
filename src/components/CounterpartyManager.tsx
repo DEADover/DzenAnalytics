@@ -1,3 +1,6 @@
+import { countPlans, planRefs, pendingPlanSources, PLAN_PENDING } from "../lib/merchantPlanMerge";
+import { loadPlannedDeletions } from "../store/usePlannedDeletionsStore";
+import { CounterpartyPlanProvider, CounterpartyPlanLink } from "./CounterpartyPlans";
 import { renameCounterparty, restoreCounterparty } from "../lib/counterpartyQueue";
 import { useDisplayStore } from "../store/useDisplayStore";
 import { openTableRowMenu, tableRowMenu, type RowAction } from "../store/useTableRowMenu";
@@ -17,7 +20,7 @@ import { dupKey, pendingNames, applyCounterpartyExclusions, findCounterpartyMatc
 import { readCounterpartyExclusions, useCounterpartyExclusions } from "../hooks/useCounterpartyExclusions";
 import { CounterpartyUnused } from "./CounterpartyUnused";
 import { CounterpartyViewMenu, type CounterpartyView } from "./CounterpartyViewMenu";
-import { counterpartyUsage, plannedCounterparties } from "../lib/unusedCounterparties";
+import { PLAN_BLOCK, counterpartyUsage, plannedCounterparties } from "../lib/unusedCounterparties";
 import { useDraftsStore } from "../store/useDraftsStore";
 import { usePlanActionsStore } from "../store/usePlanActionsStore";
 import { useDeletedPayloadsStore } from "../store/useDeletedPayloadsStore";
@@ -56,6 +59,7 @@ import { formatNum, formatDate } from "../lib/format";
 import { pluralOps, pluralRu } from "../lib/plural";
 import { PayeeBindingModal, PayeeBindingReview, type BindingPreview, type BindingTarget, type OrphanPayee } from "./PayeeBindingModal";
 import { Combobox } from "./Combobox";
+import { SearchName } from "./CounterpartySearch";
 import { CounterpartyList } from "./CounterpartyList";
 import { directoryOrder, summarizeCounterparty, type DirectorySort, type CounterpartySummary } from "../lib/counterpartySummary";
 import { DirectoryHeader, MainCategory } from "./CounterpartyColumns";
@@ -80,6 +84,7 @@ import { scaledWidth } from "./table/tableKit";
 
 /** A row as rendered: cached merchant or unpushed draft, with overlay applied. */
 interface Row extends CounterpartySummary {
+  hasPlan: boolean;
   id: string;
   title: string;
   count: number;
@@ -174,7 +179,7 @@ export function CounterpartyManager() {
   const anchor = useRef<string | null>(null);
   const [sort, setSort] = useState<DirectorySort>({key: "title", dir: "asc"});
   function orderBy(next: DirectorySort) {
-    resetList(true);
+    resetList("results");
     setSort(next);
   }
   const [view, setView] = useState<CounterpartyView>("all");
@@ -187,6 +192,7 @@ export function CounterpartyManager() {
   } | null>(null);
   const [preview, setPreview] = useState<BindingPreview | null>(null);
   const adopting = binding !== null;
+  const [onlySelected, setOnlySelected] = useState(false);
   const [orphanSel, setOrphanSel] = useState<Set<string>>(new Set());
 
   useEffect(() => {
@@ -199,6 +205,7 @@ export function CounterpartyManager() {
   const destinations = useMemo(() => new Set(Object.values(merges)), [merges]);
   const deletedSet = useMemo(() => new Set(deleted), [deleted]);
 
+  const planned = useMemo(() => cache && plans ? plannedCounterparties(cache,plans) : new Set<string>(),[cache,plans]);
   /** Every counterparty, unfiltered — the search must not narrow the set a
    *  transfer can pick from, nor what a bulk action reasons about. */
   const entries = useMemo<Row[]>(() => {
@@ -210,6 +217,7 @@ export function CounterpartyManager() {
         id: m.id,
         title: renames[m.id] ?? m.title,
         count: txIds.length,
+        hasPlan: planned.has(m.id),
         ...summarizeCounterparty(txIds, transactionsById),
         txIds,
         isNew,
@@ -222,41 +230,48 @@ export function CounterpartyManager() {
     const synced = created.length ? new Set(cache.merchants.map(m => m.id)) : null;
     const fromDrafts = created.filter(m => !synced?.has(m.id)).map(m => row(m, true));
     return [...fromCache, ...fromDrafts];
-  }, [cache, links, renames, created, deletedSet, merges, transactionsById]);
+  }, [cache, links, renames, created, deletedSet, merges, transactionsById, planned]);
   const allRows = useMemo(() => [...entries].sort(directoryOrder(sort)), [entries, sort]);
 
-  const planned = useMemo(() => cache && plans ? plannedCounterparties(cache,plans) : new Set<string>(),[cache,plans]);
   const pending = useMemo(() => {
     const ids = new Set([...deleted, ...Object.keys(merges), ...destinations, ...Object.keys(renames), ...created.map(m => m.id)]);
     for (const row of allRows) if (row.txIds.some(id => edits?.[id]?.brand !== undefined || drafts?.[id])) ids.add(row.id);
     return ids;
   },[allRows, deleted,merges,destinations,renames,created,edits,drafts]);
+  // Получатели без привязки — отдельные строки, со своим набором операций.
+  const allOrphans = useMemo(() => [...groupPayees(links?.payees, transactionsById).values()].sort(
+    (a, b) => b.count - a.count || a.title.localeCompare(b.title, "ru")
+  ), [links, transactionsById]);
+
+  const term = query.trim();
+  const results = useMemo(() => term
+    ? directorySearch(term, [...entries, ...allOrphans], transactionsById) : null,
+    [term, entries, allOrphans, transactionsById]);
+  const found = useMemo(() => results ? allRows.filter(results.matches) : allRows, [results, allRows]);
   const lists = useMemo(() => {
     const now = new Date();
     const cutoff = yearAgo(now);
     const recent = now.getTime() - 30 * 86400000;
     return {
-      all: allRows,
-      stale: allRows.filter(r => r.last && r.last < cutoff),
-      recent: allRows.filter(r => r.isNew || history.seen[r.id] >= recent),
-      once: allRows.filter(r => r.count === 1),
-      pending: allRows.filter(r => pending.has(r.id)),
+      all: found,
+      stale: found.filter(r => r.last && r.last < cutoff),
+      recent: found.filter(r => r.isNew || history.seen[r.id] >= recent),
+      once: found.filter(r => r.count === 1),
+      pending: found.filter(r => pending.has(r.id)),
     };
-  },[allRows,history.seen,pending]);
+  },[found,history.seen,pending]);
   const table = view === "all" || view === "stale" || view === "recent" || view === "once" || view === "pending";
-  const list = table ? lists[view] : allRows;
-  const matchesTitle = useMemo(() => query.trim() ? directorySearch(query) : null, [query]);
-  const rows = useMemo(() => matchesTitle ? list.filter(matchesTitle) : list, [list, matchesTitle]);
+  const rows = table ? lists[view] : found;
   const card = detail ? allRows.find(r => r.id === detail) : undefined;
 
   const available = useMemo(() => allRows.filter(r => !r.isDeleted && !r.mergedInto), [allRows]);
   // Счётчик и список включают все нулевые строки, даже когда удалить их нельзя.
-  const zeroRows = useMemo(() => allRows.filter(r => !r.count), [allRows]);
+  const zeroRows = useMemo(() => found.filter(r => !r.count), [found]);
+  const usage = useMemo(() => view === "unused" && cache && edits && drafts && plans && payloads && hidden
+      ? counterpartyUsage(cache, edits, drafts, plans, Object.values(payloads).filter(t => !hidden.has(t.id)))
+      : null, [view, cache, edits, drafts, plans, payloads, hidden]);
   const unused = useMemo(() => {
     if (view !== "unused") return [];
-    const usage = cache && edits && drafts && plans && payloads && hidden
-      ? counterpartyUsage(cache, edits, drafts, plans, Object.values(payloads).filter(t => !hidden.has(t.id)))
-      : null;
     return zeroRows.map(r => ({
       ...r,
       hasPlan: planned.has(r.id),
@@ -267,8 +282,7 @@ export function CounterpartyManager() {
         : usage?.get(r.id) === "Есть операции" ? "Ожидает отправки правок"
         : usage ? usage.get(r.id) : "Проверка связей…",
     }));
-  }, [view, cache, edits, drafts, plans, payloads, hidden, zeroRows, destinations, planned]);
-  const filteredUnused = useMemo(() => matchesTitle ? unused.filter(matchesTitle) : unused, [unused, matchesTitle]);
+  }, [view, usage, zeroRows, destinations, planned]);
   const titlesById = useMemo(() => new Map(allRows.map(r => [r.id, r.title])), [allRows]);
   const availableById = useMemo(() => new Map(available.map(r => [r.id, r])), [available]);
   function stillAvailable(row: Row) {
@@ -277,9 +291,8 @@ export function CounterpartyManager() {
       sameOperations(row.txIds, current.txIds);
   }
   const { pairs: exclusions, saving, mark } = useCounterpartyExclusions();
-  // Разбор комментариев за всю историю нужен только для «Дублей» и их
-  // счётчика в открытом меню. Обычная правка в Drawer его не запускает.
-  const needMatches = dupOnly || menuOpen || !!card;
+  // Считаем группы один раз на весь поиск. Изменение запроса только фильтрует их.
+  const needMatches = dupOnly || menuOpen || !!card || !!term;
   const candidates = useMemo(() => needMatches
     ? findCounterpartyMatches(available.filter(r => !r.isNew && !destinations.has(r.id)), transactionsById)
     : null, [needMatches, available, destinations, transactionsById]
@@ -287,16 +300,15 @@ export function CounterpartyManager() {
   const matches = useMemo(() => candidates && exclusions
     ? applyCounterpartyExclusions(candidates, available, exclusions)
     : { exact: [], similar: [], excluded: [] }, [candidates, available, exclusions]);
-  const matchCount = matches.exact.length + matches.similar.length;
-
-  // Обратная сторона справочника: получатели, которые есть в операциях, но
-  // контрагента под собой не имеют. В Дзен-мани у операции два поля — ссылка на
-  // контрагента (`merchant`, у нас `brand`) и свободный текст от банка
-  // (`payee`). Пока ссылки нет, получатель живёт строкой: его не переименовать
-  // разом, не объединить с дублями и не найти в справочнике.
-  const allOrphans = useMemo(() => [...groupPayees(links?.payees, transactionsById).values()].sort(
-    (a, b) => b.count - a.count || a.title.localeCompare(b.title, "ru")
-  ), [links, transactionsById]);
+  const matchingGroups = useMemo(() => {
+    if (!results) return matches;
+    const include = (group: MatchGroup<Row>) => group.rows.some(results.matches);
+    return {
+      exact: matches.exact.filter(include),
+      similar: matches.similar.filter(include),
+      excluded: matches.excluded.filter(include),
+    };
+  }, [matches, results]);
 
   const [choices, setChoices] = useState(new Map<string, CounterpartyChoice | null>());
   // Для предпросмотра в строке и подтверждения используем одно и то же совпадение.
@@ -348,13 +360,28 @@ export function CounterpartyManager() {
 
   const pendingTitles = useMemo(() => pendingNames(assignments.values()), [assignments]);
 
-  const orphanPayees = useMemo(() => matchesTitle ? allOrphans.filter(matchesTitle) : allOrphans,
-    [allOrphans, matchesTitle]);
-  const selectedOrphans = orphanPayees.filter(o => orphanSel.has(dupKey(o.title)));
+  const foundPayees = useMemo(() => results ? allOrphans.filter(results.matches) : allOrphans,
+    [allOrphans, results]);
+  const selectedOrphans = orphanSel.size ? allOrphans.filter(o => orphanSel.has(dupKey(o.title))) : [];
+  if (onlySelected && !selectedOrphans.length) setOnlySelected(false);
+  const orphanPayees = onlySelected ? selectedOrphans : foundPayees;
+  const selectedVisible = orphanSel.size ? orphanPayees.filter(o => orphanSel.has(dupKey(o.title))).length : 0;
+  const selectedOutside = selectedOrphans.length - selectedVisible;
+  const allPayeesChecked = orphanPayees.length > 0 && selectedVisible === orphanPayees.length;
+  function togglePayees() {
+    const next = new Set(orphanSel);
+    for (const o of orphanPayees) {
+      if (allPayeesChecked) next.delete(dupKey(o.title));
+      else next.add(dupKey(o.title));
+    }
+    setOrphanSel(next);
+    setOnlySelected(false);
+  }
   const showChecks = allOrphans.length > 1 || (hideActions && allOrphans.length > 0);
   const selectedOrphanOps = selectedOrphans.reduce((sum, item) => sum + item.count, 0);
-  const showBulk = orphanOnly && selectedOrphans.length >= (hideActions ? 1 : 2);
+  const showBulk = orphanOnly && selectedOrphans.length >= (hideActions || selectedOutside || onlySelected ? 1 : 2);
   function clearPayeeSelection() {
+    setOnlySelected(false);
     setOrphanSel(new Set());
   }
   useEscapeLayer(orphanOnly && orphanSel.size > 0 && !adopting, () => {
@@ -376,14 +403,35 @@ export function CounterpartyManager() {
 
   // При смене режима или запроса начинаем с первого результата. Запись
   // изменений, открытие карточки и смена выделения не двигают страницу.
-  function resetList(keepSelection = false) {
+  function resetList(mode: "clear" | "results" | "selected" = "clear") {
     anchor.current = null;
-    if (!keepSelection) setSelected(new Set());
-    setOrphanSel(new Set());
+    setOnlySelected(mode === "selected");
+    if (mode === "clear") {
+      setSelected(new Set());
+      setOrphanSel(new Set());
+    }
     const top = host.current?.getBoundingClientRect().top;
     const header = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--app-header-h")) || 0;
     if (top !== undefined && top < header) window.scrollBy({ top: top - header - 8, behavior: "instant" });
   }
+  function changeView(next: CounterpartyView) {
+    resetList();
+    setChoices(new Map());
+    setView(next);
+  }
+  function changeQuery(value: string) {
+    resetList("results");
+    setQuery(value);
+  }
+  const counts = {
+    all: found.length, unused: zeroRows.length, once: lists.once.length, stale: lists.stale.length,
+    recent: lists.recent.length, pending: lists.pending.length, orphans: foundPayees.length,
+    duplicates: matchingGroups.exact.length + matchingGroups.similar.length,
+  };
+  const search = results && !onlySelected ? {
+    ...results, counts, go: changeView, orphanOps: foundPayees.reduce((n, o) => n + o.count, 0),
+    clear: () => { changeQuery(""); host.current?.querySelector<HTMLInputElement>("[data-sticky-toolbar] input")?.focus(); },
+  } : null;
   function clearSelection() {
     anchor.current = null;
     setSelected(new Set());
@@ -392,7 +440,8 @@ export function CounterpartyManager() {
     if (!useDrillStore.getState().open) clearSelection();
   });
   const selectedOps = selectedRows.reduce((n, r) => n + r.count, 0);
-  const bulkTransferDisabled = selectedOps === 0 || changing || adopting || hasDrafts;
+  const selectedPlans = selectedRows.filter(row => row.hasPlan).length;
+  const bulkTransferDisabled = (!selectedOps && !selectedPlans) || changing || adopting || hasDrafts;
 
   function toggleAll() {
     anchor.current = null;
@@ -465,11 +514,10 @@ export function CounterpartyManager() {
       return;
     }
     // Для пустых записей повторяем проверку связей при отправке, как в «Без операций».
-    // У локальных правок свой порядок удаления, а планы требуют отдельного предупреждения.
     const cleanup: Record<string, string> = {};
     const removeIds: string[] = [];
     for (const row of picked) {
-      if (row.isNew || row.isRenamed || planned.has(row.id)) removeIds.push(row.id);
+      if (row.isNew || row.isRenamed) removeIds.push(row.id);
       else cleanup[row.id] = row.title;
     }
     void changeDirectory({ removeIds, cleanup }, "Удаление контрагентов без операций");
@@ -496,7 +544,21 @@ export function CounterpartyManager() {
       const targets = new Map(pairs.map(p => [p.id,p.survivorId]));
       const ids = new Set([...targets.keys(), ...changes.removeIds ?? [], ...Object.keys(changes.cleanup ?? {})]);
       const affected = allRows.filter(row => ids.has(row.id));
-      if (affected.some(row => row.isNew && (row.count || planned.has(row.id)))) {
+      const sources = new Set(targets.keys());
+      const mergePlans = planRefs(cache ?? {}, sources);
+      if (sources.size) {
+        const pending = pendingPlanSources(cache ?? {}, plans, Object.keys(await loadPlannedDeletions()), mergePlans);
+        if ([...sources].some(id => pending.has(id))) {
+          toast(PLAN_PENDING, { aboveModal: true });
+          return;
+        }
+      }
+      if ([...ids].some(id => !sources.has(id) && planned.has(id))) {
+        setModal(null);
+        toast(PLAN_BLOCK);
+        return;
+      }
+      if (affected.some(row => row.isNew && row.count)) {
         setModal(null);
         toast("Сначала отвяжите операции или смените контрагента в плане.");
         return;
@@ -506,8 +568,7 @@ export function CounterpartyManager() {
         local:row.isNew,rename:renames[row.id]}));
       const links = pairs.map(({id,survivorId}) => ({from:titlesById.get(id)!,to:targetTitle(survivorId),target:survivorId,ids:[]}));
       const related = relatedRules(affected.map(r => r.title),rules);
-      const withPlan = affected.filter(r => planned.has(r.id));
-      if (pairs.length || related.length || withPlan.length) {
+      if (pairs.length || related.length) {
         const groups = new Map<string, MergeGroup>();
         for (const id of new Set(targets.values())) {
           groups.set(id, { id, title: targetTitle(id), isNew: newTarget?.id === id, count: 0, sources: [] });
@@ -517,13 +578,13 @@ export function CounterpartyManager() {
           const group = groups.get(target ?? row.id);
           if (!group) continue;
           group.count += row.count;
-          if (target) group.sources.push(row);
+          if (target) group.sources.push({ ...row, plans: mergePlans[row.id] ? countPlans({[row.id]: mergePlans[row.id]}) : 0 });
         }
         if (!await confirm({
           title: bulk ? "Объединить одинаковые записи?" : pairs.length ? "Проверка объединения" : "Проверка перед удалением",
           fullWidthMessage: true,
           message: <CounterpartyChangeReview groups={[...groups.values()]} bulk={bulk} affected={affected}
-            removed={pairs.length} moved={count} ruleCount={related.length} planned={withPlan} />,
+            removed={pairs.length} moved={count} plans={countPlans(mergePlans)} ruleCount={related.length} />,
           confirmLabel: pairs.length ? "Объединить" : "Удалить",
           icon: pairs.length ? undefined : <Trash2 aria-hidden className="size-4" />,
           tone: pairs.length ? "warning" : "danger",
@@ -615,7 +676,8 @@ export function CounterpartyManager() {
           return;
         }
         const livePlans = plannedCounterparties(latest, planStore.actions);
-        if (affected.some(r => planned.has(r.id) !== livePlans.has(r.id)) ||
+        if ([...ids].some(id => !sources.has(id) && livePlans.has(id)) ||
+            !sameEntry(mergePlans, planRefs(latest, sources)) ||
             !sameEntry(related, relatedRules(affected.map(r => r.title), ruleStore.rules))) {
           toast("Изменились связанные планы или правила. Проверьте их и повторите действие.");
           return;
@@ -629,12 +691,13 @@ export function CounterpartyManager() {
             return;
           }
         }
-        await current.applyChanges(changes, current);
+        await current.applyChanges({ ...changes, mergePlans }, current);
         await history.record({label:summary,count,links,removed,additions:newTarget ? [newTarget] : [],serverLinks},
           mode === "off" ? "Справочник обновлён на этом устройстве." : "Правки справочника в очереди на отправку.");
         setSelected(new Set());
       });
-    } catch {
+    } catch (error) {
+      if (error instanceof Error && error.message === PLAN_PENDING) return toast(PLAN_PENDING);
       toast("Не удалось изменить справочник. Проверьте очередь правок.", { tone: "err" });
     } finally {
       setChanging(false);
@@ -642,7 +705,10 @@ export function CounterpartyManager() {
   }
 
   function mergeAllGroups(groups: MatchGroup<Row>[]) {
-    const pairs = groups.flatMap(({ rows }) => rows.slice(1).map(r => ({ id: r.id, survivorId: rows[0].id })));
+    const pairs = groups.flatMap(({ rows }) => {
+      const keep = rows[0];
+      return rows.filter(row => row !== keep).map(r => ({ id: r.id, survivorId: keep.id }));
+    });
     if (!pairs.length) return;
     void changeDirectory({ pairs }, `Объединение групп: ${formatNum(groups.length)}`, true);
   }
@@ -837,24 +903,17 @@ export function CounterpartyManager() {
     <div ref={host} className={clsx("relative space-y-3",
       // Запас прокрутки под плавающей панелью не меняет размер карточки.
       (selectedRows.length > 0 || showBulk) && "after:absolute after:top-full after:h-52 md:after:h-28 after:w-px after:pointer-events-none")}>
+      <CounterpartyPlanProvider>
       <StickyToolbar>
         <SearchInput
           value={query}
-          onChange={v => { resetList(true); setQuery(v); }}
-          placeholder={orphanOnly ? "Поиск получателя…" : "Поиск контрагента…"}
+          onChange={changeQuery}
+          placeholder="Поиск по всем разделам…"
           className="flex-1 min-w-0 max-sm:basis-full"
         />
 
         <CounterpartyViewMenu value={view} open={menuOpen} setOpen={setMenuOpen}
-          counts={{ all: allRows.length, duplicates: matchCount, orphans: allOrphans.length, unused: zeroRows.length,
-            stale:lists.stale.length, recent:lists.recent.length, once:lists.once.length,
-            pending:lists.pending.length }}
-          onChange={next => {
-            resetList();
-            setQuery("");
-            setChoices(new Map());
-            setView(next);
-          }} />
+          counts={counts} searching={!!term} onChange={changeView} />
         <button
           type="button"
           disabled={changing || adopting}
@@ -874,17 +933,17 @@ export function CounterpartyManager() {
             merge={{
               onClick: () => setModal({ kind: "merge", rows: selectedRows, similar: false }),
               disabled: bulkTransferDisabled || selectedRows.length < 2,
-              title: selectedRows.length < 2 ? "Выберите хотя бы двух контрагентов" : selectedOps === 0 ? "У выбранных контрагентов нет операций"
+              title: selectedRows.length < 2 ? "Выберите хотя бы двух контрагентов" : !selectedPlans && !selectedOps ? "У выбранных контрагентов нет операций"
                 : hasDrafts ? "Сначала отправьте новых контрагентов в Дзен-мани" : "Выберите, кого из отмеченных контрагентов оставить. К нему перейдут операции остальных.",
             }}
             transfer={{
               onClick: () => setModal({ kind: "transfer", rows: selectedRows }),
               disabled: bulkTransferDisabled,
-              title: selectedOps === 0 ? "Нет операций для переноса"
+              title: !selectedPlans && !selectedOps ? "Нет операций для переноса"
                 : hasDrafts ? "Сначала отправьте новых контрагентов в Дзен-мани" : "Перенести операции к другому контрагенту и удалить выбранные записи",
             }}
           />
-          <button disabled={changing || adopting} onClick={() => deleteRows(selectedRows)} className={clsx("btn-danger max-[380px]:w-[38px]", selectionButton)}>
+          <button disabled={!!selectedPlans || changing || adopting} title={selectedPlans ? PLAN_BLOCK : undefined} onClick={() => deleteRows(selectedRows)} className={clsx("btn-danger max-[380px]:w-[38px]", selectionButton)}>
             <Trash2 className="size-4 min-[380px]:max-[540px]:hidden" />
             <span className="max-[380px]:sr-only">Удалить</span>
           </button>
@@ -892,7 +951,7 @@ export function CounterpartyManager() {
       )}
 
       {dupOnly && (
-        <CounterpartyDuplicates matches={matches} query={query} busy={changing || adopting || saving}
+        <CounterpartyDuplicates matches={matchingGroups} search={search} busy={changing || adopting || saving}
           onMark={mark}
           onOpen={openOperations} onMergeAll={mergeAllGroups}
           onTransfer={rows => setModal({kind: "transfer", rows})}
@@ -906,7 +965,12 @@ export function CounterpartyManager() {
       {preview && <PayeeBindingModal preview={preview} />}
       {showBulk && !adopting && (
         <SelectionBar count={selectedOrphans.length} onClear={clearPayeeSelection}
-          countSuffix={<span className="sr-only"> {pluralRu(selectedOrphans.length, ["получатель", "получателя", "получателей"])}</span>}
+          countSuffix={<>
+            <span className="sr-only"> {pluralRu(selectedOrphans.length, ["получатель", "получателя", "получателей"])}</span>
+            {selectedOutside > 0 && <button className="ml-2 text-accent hover:underline" onClick={() => resetList("selected")}>
+              Вне поиска · {formatNum(selectedOutside)}
+            </button>}
+          </>}
           detail={`${formatNum(selectedOrphanOps)} ${pluralOps(selectedOrphanOps)}`}>
           <button type="button" className="btn-primary text-sm" disabled={changing}
             onClick={() => adoptPayees(selectedOrphans, { kind: "bulk" })}>
@@ -915,8 +979,10 @@ export function CounterpartyManager() {
         </SelectionBar>
       )}
       {orphanOnly && (
-        <CounterpartyList view="orphans" count={orphanPayees.length} operations={orphanCount}
-          actions={<CounterpartyLinkSettings busy={changing || adopting || pushing} />}
+        <CounterpartyList view="orphans" search={search} count={orphanPayees.length} operations={orphanCount}
+          actions={onlySelected
+            ? <button className="text-xs text-accent hover:underline" onClick={() => resetList("results")}>Вернуться к выдаче</button>
+            : <CounterpartyLinkSettings busy={changing || adopting || pushing} />}
           detail={binding?.stopWaiting && <>
             Ждём синхронизации.{" "}
             <button type="button" className="text-accent hover:underline" onClick={binding.stopWaiting}>Отменить привязку</button>
@@ -926,16 +992,9 @@ export function CounterpartyManager() {
               <span className="w-6 shrink-0 flex items-center justify-center">
                 {showChecks && <Checkbox
                   disabled={!orphanPayees.length}
-                  checked={
-                    orphanPayees.length > 0 && selectedOrphans.length === orphanPayees.length
-                  }
-                  onChange={() =>
-                    setOrphanSel((s) =>
-                      s.size === orphanPayees.length
-                        ? new Set()
-                        : new Set(orphanPayees.map((o) => dupKey(o.title)))
-                    )
-                  }
+                  checked={allPayeesChecked}
+                  indeterminate={selectedVisible > 0 && !allPayeesChecked}
+                  onChange={togglePayees}
                   label="Выделить все"
                 />}
               </span>
@@ -947,7 +1006,7 @@ export function CounterpartyManager() {
             {!orphanPayees.length && <SectionEmpty variant="compact">
               {allOrphans.length ? "Ничего не найдено." : "Нет получателей без привязки."}
             </SectionEmpty>}
-            <DirectoryRows items={orphanPayees} roomy>
+            <DirectoryRows items={orphanPayees} roomy withHint={orphanPayees.some(o => search?.hits.get(o))}>
               {(o) => {
                 const key = dupKey(o.title);
                 const target = assignments.get(o.title);
@@ -981,7 +1040,9 @@ export function CounterpartyManager() {
                         label={`Выбрать «${o.title}»`}
                       />}
                     </span>
-                    <span className={clsx("flex-1 min-w-0 truncate max-sm:text-xs max-sm:text-muted max-sm:self-end", !showChecks && "-ml-9 mr-9 max-sm:-ml-7 max-sm:mr-0")} title={o.title}>{o.title}</span>
+                    <span className={clsx("flex-1 min-w-0 truncate max-sm:text-xs max-sm:text-muted max-sm:self-end", !showChecks && "-ml-9 mr-9 max-sm:-ml-7 max-sm:mr-0")} title={o.title}>
+                      <SearchName title={o.title} query={search?.query} hint={search?.hits.get(o)}/>
+                    </span>
                     <div className={clsx("flex-1 min-w-0 max-sm:col-start-2 max-sm:row-start-2 max-sm:self-start", !showChecks && "max-sm:-ml-7")}>
                       {bindingTitle ? (
                         <div className="flex items-center gap-2 min-h-8 px-2 text-muted max-sm:px-0" aria-busy="true">
@@ -1018,14 +1079,14 @@ export function CounterpartyManager() {
         <SavedMatches saved={history.log.saved} query={query} titles={titlesById} forget={history.forget} />
       )}
       {view === "unused" && (
-        <CounterpartyUnused key={query} rows={filteredUnused} searching={!!query.trim()} busy={changing || adopting || pushing}
+        <CounterpartyUnused key={query} rows={unused} search={search} busy={changing || adopting || pushing}
           onRestore={id => void restoreCounterparty(id)}
           onDelete={cleanup => void changeDirectory({ cleanup },
             `Удаление контрагентов без операций: ${formatNum(Object.keys(cleanup).length)}`)} />
       )}
 
       {table && (
-      <CounterpartyList view={view} count={rows.length} operations={rows.reduce((sum, row) => sum + row.count, 0)}>
+      <CounterpartyList view={view} search={search} count={rows.length} operations={rows.reduce((sum, row) => sum + row.count, 0)}>
         <div style={{ fontSize: "var(--tbl-font)" }}>
           <div className="list-head sticky sticky-under-toolbar z-10 bg-panel flex items-center gap-3 px-3 py-2 max-sm:gap-1 max-sm:px-1.5">
             <span className="w-6 shrink-0 flex items-center justify-center">
@@ -1056,7 +1117,7 @@ export function CounterpartyManager() {
                 : "Ничего не найдено."}
             </SectionEmpty>
           ) : (
-            <DirectoryRows items={rows}>
+            <DirectoryRows items={rows} withHint={rows.some(row => search?.hits.get(row))}>
               {(row) => {
                 // A merged row is on its way out too — same struck-through
                 // treatment as a delete, but it says where the operations went.
@@ -1069,11 +1130,11 @@ export function CounterpartyManager() {
                     disabled: pushing || changing || adopting, run: () => void restoreCounterparty(row.id) },
                 ] : [
                   { label: "Переименовать контрагента", icon: Pencil, disabled: changing || adopting, run: () => setModal({ kind: "rename", row }) },
-                  { label: "Перенести операции на другого контрагента", icon: Combine, disabled: !row.count || blocked || row.isNew,
-                    hint: !row.count ? "Нет операций для переноса"
+                  { label: "Перенести операции на другого контрагента", icon: Combine, disabled: (!row.count && !row.hasPlan) || blocked || row.isNew,
+                    hint: row.hasPlan ? "Перенести операции и планы к другому контрагенту" : !row.count ? "Нет операций для переноса"
                       : row.isNew ? "Сначала отправьте нового контрагента в Дзен-мани" : "Перенести операции к другому контрагенту и удалить эту запись",
                     run: () => transferOne(row) },
-                  { label: "Удалить контрагента", icon: Trash2, danger: true, disabled: blocked, run: () => deleteRows([row]) },
+                  { label: "Удалить контрагента", icon: Trash2, danger: true, disabled: blocked || row.hasPlan, hint: row.hasPlan ? PLAN_BLOCK : undefined, run: () => deleteRows([row]) },
                 ];
                 const actions: RowAction[] = [
                   { label: "Показать операции", icon: List, disabled: !row.count, run: () => openOperations(row) },
@@ -1113,8 +1174,9 @@ export function CounterpartyManager() {
                         clearTimeout(cardTimer.current);
                         if (!gone && !changing && !adopting) setModal({kind:"rename",row});
                       }}>
-                      {row.title}
+                      <SearchName title={row.title} query={search?.query} hint={search?.hits.get(row)}/>
                     </button>
+                    {row.hasPlan && <CounterpartyPlanLink row={row} disabled={changing || adopting || saving} />}
                     {view === "pending" && !gone && !row.isNew && !locked && <Badge tone="neutral">
                       {row.isRenamed ? "Переименование" : "Правка операций"}</Badge>}
                     {row.isNew && !gone && (
@@ -1215,6 +1277,7 @@ export function CounterpartyManager() {
                 title: r.title,
                 count: r.count,
                 isNew: r.isNew,
+                hasPlan: planned.has(r.id),
               }))}
               options={transferTargets(picked)}
               onApply={destination => {
@@ -1234,6 +1297,7 @@ export function CounterpartyManager() {
             />
           );
         })()}
+      </CounterpartyPlanProvider>
     </div>
   );
 }

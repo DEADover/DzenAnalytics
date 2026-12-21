@@ -3,9 +3,51 @@ import { transferMatcher } from "./counterpartyMatches";
 import { allConditions, type CategoryRuleV2 } from "./ruleEngine";
 import { expenseDelta } from "./txKindStyle";
 
-export function directorySearch(query: string) {
-  const match = transferMatcher(query);
-  return (row: { title: string }) => match(row.title);
+type SearchRow = { title: string; txIds: readonly string[] };
+export type DirectoryHit = { label: "В выписке" | "Получатель"; text: string };
+
+export function literalIndex(text: string, query: string) {
+  const fold = (s: string) => s.toLowerCase().replace(/ё/g, "е");
+  return fold(text).indexOf(fold(query));
+}
+
+/** Одна строка на запись или получателя. Поиск не меняет состав её операций.
+ * Ссылки на строки общие для списка, фильтров и групп дублей. */
+export function directorySearch(
+  query: string, rows: SearchRow[],
+  transactions: ReadonlyMap<string, Pick<Transaction, "payee" | "payeeRaw">>,
+) {
+  const term = query.trim();
+  if (!term) return null;
+  const match = transferMatcher(term);
+  const hits = new Map<SearchRow, DirectoryHit | null>();
+  for (const row of rows) {
+    // Буквальное совпадение в выписке полезнее транслитерации названия.
+    if (literalIndex(row.title, term) >= 0) {
+      hits.set(row, null);
+      continue;
+    }
+    const titleMatches = match(row.title);
+    let hint: DirectoryHit | null = null;
+    const seen = new Set([row.title]);
+    operations: for (const id of row.txIds) {
+      const tx = transactions.get(id);
+      if (!tx) continue;
+      for (const field of ["payeeRaw", "payee"] as const) {
+        const text = tx[field]?.trim();
+        if (!text || seen.has(text)) continue;
+        seen.add(text);
+        const label = field === "payeeRaw" ? "В выписке" : "Получатель";
+        if (literalIndex(text, term) >= 0) {
+          hint = {label, text};
+          break operations;
+        }
+        if (!titleMatches && !hint && match(text)) hint = {label, text};
+      }
+    }
+    if (titleMatches || hint) hits.set(row, hint);
+  }
+  return {query: term, hits, matches: (row: SearchRow) => hits.has(row)};
 }
 
 export function relatedRules(names: string[], rules: CategoryRuleV2[]) {

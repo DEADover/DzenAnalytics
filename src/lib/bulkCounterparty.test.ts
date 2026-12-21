@@ -28,6 +28,7 @@ function fixture(names = ["TASTY COFFEE", "Маяк"]) {
 const edits = () => useEditsStore.getState().edits;
 const selected = Array.from({length:18}, (_, i) => "t"+i);
 beforeEach(() => {
+  vi.spyOn(db, "loadJSON").mockResolvedValue(null);
   vi.spyOn(db, "saveJSON").mockResolvedValue(undefined);
   vi.spyOn(memo, "getZenCache").mockResolvedValue(fixture());
   useDataStore.setState({ refresh: vi.fn().mockResolvedValue(undefined) });

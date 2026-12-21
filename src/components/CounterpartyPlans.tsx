@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { CalendarClock, Pencil } from "lucide-react";
+import { createContext, useContext, useState, type ReactNode } from "react";
+import { CalendarClock, ChevronRight, Pencil } from "lucide-react";
 import { usePlannedCache } from "../hooks/useZenPlanned";
 import { isDebtAccountType } from "../lib/accountType";
 import { formatDate, formatMoney } from "../lib/format";
@@ -14,11 +14,41 @@ import { usePlannedDeletionsStore } from "../store/usePlannedDeletionsStore";
 import { Combobox } from "./Combobox";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "./Modal";
 import { PlanEditModal } from "./operations/PlanEditModal";
+import { Badge } from "./Badge";
+import { PLAN_REASON } from "../lib/unusedCounterparties";
+
+type PlanRow = { id: string; title: string };
+const OpenPlan = createContext<((row: PlanRow) => void) | null>(null);
+
+// Окно живёт вне прокручиваемых строк и не передаёт Escape группе дублей.
+export function CounterpartyPlanProvider({ children }: { children: ReactNode }) {
+  const [row, setRow] = useState<PlanRow | null>(null);
+  return <OpenPlan.Provider value={setRow}>
+    {children}
+    {row && <CounterpartyPlans merchantId={row.id} title={row.title} onClose={() => setRow(null)} />}
+  </OpenPlan.Provider>;
+}
+
+export function CounterpartyPlanLink({ row, disabled }: {
+  row: PlanRow; disabled?: boolean;
+}) {
+  const open = useContext(OpenPlan);
+  return (
+    <button type="button" className="shrink-0 rounded-full hover:bg-accent/10 disabled:opacity-50"
+      aria-label={`Открыть план контрагента «${row.title}»`} aria-haspopup="dialog" disabled={disabled || !open}
+      title="Открыть и изменить план. Пока контрагент указан в плане, удалить его нельзя"
+      onClick={() => open?.(row)}>
+      <Badge icon={CalendarClock} tone="accent" className="max-sm:py-0">
+        {PLAN_REASON}<ChevronRight className="size-3" />
+      </Badge>
+    </button>
+  );
+}
 
 type Choice = { id: string; date: string; detail: string; amount: string; pending: boolean }
   & ({ op: PlannedOp } | { rule: ZenReminder });
 
-export function CounterpartyPlans({ merchantId, title, onClose }: {
+function CounterpartyPlans({ merchantId, title, onClose }: {
   merchantId: string; title: string; onClose: () => void;
 }) {
   const cache = usePlannedCache();

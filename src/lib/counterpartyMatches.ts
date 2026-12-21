@@ -7,6 +7,7 @@ export interface MatchRow {
   id: string;
   title: string;
   count: number;
+  hasPlan?: boolean;
   txIds: readonly string[];
   category?: string;
 }

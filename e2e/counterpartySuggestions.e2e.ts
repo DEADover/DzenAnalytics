@@ -151,7 +151,7 @@ test("подсказки, замена вручную и создание нед
   await expect(list(page).filter({hasText:"Терминал 15"})).toContainText("Повторяется в комментариях");
   await expect(list(page).filter({hasText:"Булочная"})).toContainText("Создадим по имени получателя");
   await shot(page,"cp-payees");
-  const search = page.getByPlaceholder("Поиск получателя…");
+  const search = page.getByPlaceholder("Поиск по всем разделам…");
   await search.fill("Завтрак");
   await expect(list(page)).toHaveCount(0);
   await search.fill("Терминал");

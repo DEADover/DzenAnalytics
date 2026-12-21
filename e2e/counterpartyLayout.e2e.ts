@@ -125,7 +125,7 @@ test("объединить все пропускает группы без оп�
   await expect(dialog(page)).toContainText("Кофейня");
   await expect(dialog(page)).not.toContainText("Аптека");
   await dialog(page).getByRole("button", {name:"Отмена",exact:true}).click();
-  await page.getByPlaceholder("Поиск контрагента…").fill("Аптека");
+  await page.getByPlaceholder("Поиск по всем разделам…").fill("Аптека");
   await expect(page.getByRole("button", {name:"Объединить найденные"})).toBeDisabled();
   expect(zen.pushStarts).toBe(0);
 });

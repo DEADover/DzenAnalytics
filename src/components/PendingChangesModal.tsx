@@ -34,6 +34,7 @@ import { useAccountEditsStore } from "../store/useAccountEditsStore";
 import { useNewCategoriesStore } from "../store/useNewCategoriesStore";
 import { useTagDeletionsStore } from "../store/useTagDeletionsStore";
 import { usePlannedDeletionsStore } from "../store/usePlannedDeletionsStore";
+import { plannedCounterparties } from "../lib/unusedCounterparties";
 import { usePlanActionsStore } from "../store/usePlanActionsStore";
 import { useBudgetEditsStore } from "../store/useBudgetEditsStore";
 import { reminderLabel } from "../lib/planSchedule";
@@ -485,12 +486,7 @@ function PendingChangesModal({ onClose, editId }: { onClose: () => void; editId?
     const out: DictItem[] = [];
     const linkedNames = new Set(Object.values(edits).map(e => e.brand?.trim()));
     const linkedIds = new Set(Object.values(drafts).map(t => t.merchant));
-    for (const plan of Object.values(planActions)) {
-      if (plan.kind === "create") {
-        linkedIds.add(plan.reminder.merchant ?? null);
-        for (const marker of plan.markers) linkedIds.add(marker.merchant ?? null);
-      } else if (plan.kind === "edit") linkedIds.add(plan.patch.merchant ?? null);
-    }
+    for (const id of plannedCounterparties({}, planActions)) linkedIds.add(id);
     const mergeTargets = new Set(Object.values(cpMerges));
     for (const c of cpCreated) {
       const linked = mergeTargets.has(c.id) || linkedIds.has(c.id) || linkedNames.has(c.title.trim());

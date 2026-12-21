@@ -82,7 +82,7 @@ describe("runPool", () => {
 // ли человек в тупике: одна непроходимая категория не должна утаскивать за
 // собой соседние по партии.
 
-vi.mock("./zenmoney", () => ({ pushDiff: vi.fn() }));
+vi.mock("./zenmoney", () => ({ pushDiff: vi.fn(), fetchDiff: vi.fn() }));
 vi.mock("./zenmoneyCache", () => ({ loadZenCache: vi.fn() }));
 vi.mock("./devLog", () => ({ devLog: vi.fn() }));
 
@@ -196,4 +196,22 @@ describe("cleanupDictionaries: сбои", () => {
     await cleanupDictionaries("токен", { tags: true, merchants: false });
     expect(order).toEqual(["ребёнок", "родитель"]);
   });
+});
+
+it("очистка справочников пропускает контрагентов с планами", async () => {
+  const { pushDiff, fetchDiff } = await import("./zenmoney");
+  const { loadZenCache } = await import("./zenmoneyCache");
+  const { cleanupDictionaries } = await import("./accountCleanup");
+  const { usePlanActionsStore } = await import("../store/usePlanActionsStore");
+  usePlanActionsStore.setState({ loaded: true, actions: {} });
+  vi.mocked(loadZenCache).mockResolvedValue({
+    merchants: ["free","linked","fresh"].map(tagOf), reminders:[{merchant:"linked"}],
+  } as never);
+  vi.mocked(fetchDiff).mockResolvedValue({reminder:[{merchant:"fresh"}]} as never);
+  vi.mocked(pushDiff).mockReset().mockResolvedValue({} as never);
+  const result = await cleanupDictionaries("тест", {tags:false, merchants:true});
+  expect(result.sentMerchants).toBe(1);
+  expect(result.protectedMerchants).toBe(2);
+  expect(result.rejected).toEqual([]);
+  expect(vi.mocked(pushDiff).mock.calls[0][2].deletion?.map(d => d.id)).toEqual(["free"]);
 });

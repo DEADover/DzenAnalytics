@@ -87,7 +87,8 @@ import {
   loadPlannedDeletions,
 } from "./usePlannedDeletionsStore";
 import { usePlanActionsStore, loadPlanActions } from "./usePlanActionsStore";
-import { unusedCounterparties } from "../lib/unusedCounterparties";
+import { planRefs, pendingPlanSources, planVerifier, movePlans, PLAN_PENDING, PLAN_CHANGED } from "../lib/merchantPlanMerge";
+import { PLAN_BLOCK, plannedCounterparties, unusedCounterparties } from "../lib/unusedCounterparties";
 import { buildPlanPush } from "../lib/planActions";
 import { useBudgetEditsStore, loadBudgetEdits } from "./useBudgetEditsStore";
 import { useDraftsStore, loadDrafts } from "./useDraftsStore";
@@ -1674,14 +1675,30 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       // Сверяем локальные поля со свежей версией даже при пустом diff:
       // предыдущая попытка уже могла обновить кэш, оставив конфликт в очереди.
       let verified = false;
+      // Изменение существующей даты может отсутствовать в обычном diff.
+      const directoryBeforeSync = await loadCounterpartyEdits();
+      const checkDirectory = directoryBeforeSync.deleted.length > 0 || Object.keys(directoryBeforeSync.merges).length > 0;
+      let plansVerified = true;
+      const readPlans = async (from: number) => {
+        try {
+          return await fetchPlansFrom(token)(from);
+        } catch (error) {
+          // applyDiffWithPlans сохраняет частичный ответ при rewindOnError.
+          // Для удаления контрагента таких данных недостаточно.
+          plansVerified = false;
+          throw error;
+        }
+      };
       try {
         // Изменение на втором устройстве могло попасть в ту же секунду.
         const removals = localRemovals();
         const overlap = Object.keys(useEditsStore.getState().edits).length || removals.length ? 1 : 0;
         const from = Math.max(0, cache.serverTimestamp - overlap);
-        const fresh = await retryTransient(() => fetchDiff(token, from));
+        const fresh = await retryTransient(() => fetchDiff(token, from, undefined,
+          checkDirectory ? ["reminder", "reminderMarker"] : undefined));
         // adopt fresh cloud truth — с дозапросом дат, если менялись планы (#127)
-        cache = await applyDiffWithPlans(cache, fresh, fetchPlansFrom(token), {
+        cache = await applyDiffWithPlans(cache, fresh, readPlans, {
+          replaceMarkers: checkDirectory && Array.isArray(fresh.reminderMarker),
           rewindOnError: true,
         });
         // Два одновременных запроса могут прочитать один и тот же оригинал.
@@ -1692,12 +1709,12 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
           await new Promise(resolve => setTimeout(resolve, 1000));
           const since = Math.max(0, cache.serverTimestamp - 1);
           const latest = await retryTransient(() => fetchDiff(token, since));
-          cache = await applyDiffWithPlans(cache, latest, fetchPlansFrom(token), { rewindOnError: true });
+          cache = await applyDiffWithPlans(cache, latest, readPlans, { rewindOnError: true });
         }
         await saveZenCache(cache);
         set({ serverTimestamp: cache.serverTimestamp });
         await db.saveJSON(TIMESTAMP_KEY, cache.serverTimestamp);
-        verified = true;
+        verified = plansVerified;
       } catch (error) {
         if (Object.keys(useEditsStore.getState().edits).length || localRemovals().length) throw error;
       }
@@ -1717,7 +1734,35 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         ? mapZenmoneyDiff({ ...cacheToDiffResponse(cache), transaction: changedRows }).transactions.map(t => [t.id, t])
         : []);
       const { edits, bases } = await queue.compareWithServer(id => cloud.get(id), false, missingEdits(cache.transactions));
-      const cpEdits = await loadCounterpartyEdits();
+      const queuedDirectory = await loadCounterpartyEdits();
+      const planActions = await loadPlanActions();
+      // За время ожидания мог появиться план. Исключаем весь перенос до
+      // построения операций. У очистки пустых записей своя отмена ниже.
+      const plannedQueue = Object.values(await loadPlannedDeletions());
+      const protectedIds = plannedCounterparties(cache, planActions);
+      const approved = queuedDirectory.mergePlans ?? {};
+      const currentRefs = planRefs(cache, new Set(Object.keys(queuedDirectory.merges)));
+      const pendingPlans = pendingPlanSources(cache, planActions, plannedQueue.map(p => p.id), approved);
+      const verifyPlans = planVerifier(cache);
+      const planSkips: {id: string; reason: string}[] = [];
+      const cpEdits = {
+        ...queuedDirectory,
+        deleted: queuedDirectory.deleted.filter(id => {
+          if (Object.hasOwn(queuedDirectory.cleanup, id) || !protectedIds.has(id)) return true;
+          planSkips.push({id, reason: PLAN_BLOCK});
+          return false;
+        }),
+        merges: Object.fromEntries(Object.entries(queuedDirectory.merges).filter(([id, target]) => {
+          const refs = approved[id];
+          const live = currentRefs[id];
+          const pending = pendingPlans.has(id);
+          if (!pending && (!refs || verifyPlans(refs, target, id)) &&
+              (!live || (refs && live.rules.every(key => refs.rules.includes(key)) &&
+                live.dates.every(([key]) => refs.dates.some(([k]) => k === key))))) return true;
+          planSkips.push({id, reason: pending ? PLAN_PENDING : PLAN_CHANGED});
+          return false;
+        })),
+      };
       const satisfied = verified ? confirmedDirectoryChanges(cache, cpEdits) : undefined;
       const draftsSent = await loadDrafts();
       const previous = get().pendingIssues;
@@ -1767,6 +1812,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         (r) => !conflicts.has(r.oldId) && !deletedSet.has(r.oldId) && available(r.oldId, r.tx)
       );
       const skipped: PushResult["skipped"] = [...built.skipped.filter(s => !conflicts.has(s.id)), ...conflictSkips];
+      skipped.push(...planSkips);
       // Locally-deleted transactions → cloud `deletion` entries. Only
       // ids still present in cache produce a deletion (see buildDeletions).
       // Recreated rows ALSO delete their OLD id in the same request — but not
@@ -1872,7 +1918,6 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       // generic deletions with object "merchant".
       const cpRename = buildMerchantRenamePush(cpEdits.renames, cache.merchants, cpStamp);
       const merchantUpserts = [...cpRename.merchants, ...cpNew];
-      const planActions = await loadPlanActions();
       // Удаление при очистке допустимо лишь после успешной сверки. Пока
       // правка ждала отправки, в том числе на другом устройстве, у записи
       // могла появиться операция. Обычное удаление подтверждается отдельно.
@@ -1932,7 +1977,6 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       const tagUpdates = tagPush.tags.filter((tag) => !deletedTagIds.has(String(tag.id)));
       // Просроченные запланированные операции, снятые вручную (issue #71):
       // у разового плана удаляется сам план, у повторяющегося — одна его дата.
-      const plannedQueue = Object.values(await loadPlannedDeletions());
       const plannedDel = buildPlannedDeletions(
         plannedQueue,
         cache.reminderMarkers ?? [],
@@ -1961,6 +2005,10 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         },
         planStamp
       );
+      const targetNames = new Map([...cache.merchants, ...cpNew].map(m => [m.id, cpEdits.renames[m.id] ?? m.title]));
+      const movedPlans = movePlans(cache, cpMerge.survivors, targetNames, planStamp);
+      planPush.reminders.push(...movedPlans.reminders);
+      planPush.markers.push(...movedPlans.markers);
       // Связь с существующей операцией — ссылка в самой операции. Если у неё
       // и так едет правка, ставим ссылку в неё: две записи одной операции в
       // одном запросе спорили бы, какая главнее.
@@ -2224,6 +2272,38 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       const conflictReason = "После HTTP 500 не удалось подтвердить правку. Сверьте операцию с Дзен-мани.";
       for (let index = 0; index < batches.length; index++) {
         const { payload: batch, planChangeIds, retryBase } = batches[index];
+        // Ответ на запись может не содержать принятых дат. Проверяем именно
+        // заново прочитанные записи сервера, а не локальную копию пакета.
+        if (mergeBatches.has(batches[index]) && batch.deletion?.some(d => approved[d.id])) {
+          try {
+            const fresh = await retryTransient(() => fetchDiff(token, nextCache.serverTimestamp, undefined,
+              ["reminder", "reminderMarker"]));
+            const confirmedPlans = planVerifier({reminders: fresh.reminder, reminderMarkers: fresh.reminderMarker});
+            nextCache = await applyDiffWithPlans(nextCache, fresh, readPlans, {
+              replaceMarkers: Array.isArray(fresh.reminderMarker),
+            });
+            await saveZenCache(nextCache);
+            set({ serverTimestamp: nextCache.serverTimestamp });
+            batch.deletion = batch.deletion.filter(({id}) => {
+              if (!approved[id] || confirmedPlans(approved[id], cpMerge.survivors.get(id)!)) return true;
+              skipped.push({id, reason: "Перенос планов не подтверждён. Контрагент не удалён."});
+              return false;
+            });
+          } catch (error) {
+            sendFailure = { error };
+            break;
+          }
+        }
+        // Между пакетами могли прийти новые планы или локальные правки.
+        if (batch.deletion?.some(d => d.object === "merchant")) {
+          const linked = plannedCounterparties(nextCache, await loadPlanActions());
+          batch.deletion = batch.deletion.filter(({ object, id }) => {
+            if (object !== "merchant" || (plansVerified && !linked.has(id))) return true;
+            skipped.push({ id, reason: plansVerified ? PLAN_BLOCK : "Не удалось проверить планы. Удаление отложено." });
+            return false;
+          });
+          if (!Object.values(batch).some(rows => rows.length)) continue;
+        }
         if (mergeBatches.has(batches[index])) {
           // Проверяем и операции, пришедшие с другого устройства уже в ответе
           // на отправку. Независимые группы можно завершить по отдельности.
@@ -2365,7 +2445,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
             reminder: [...(batch.reminder ?? []), ...(response.reminder ?? [])],
             deletion: [...(response.deletion ?? []), ...(batch.deletion ?? [])],
           },
-          fetchPlansFrom(token),
+          readPlans,
           { rewindOnError: true }
         );
         // Два клиента могут прочитать одну исходную версию и оба получить
@@ -2375,7 +2455,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
           checkable.has(row.id) && beforePush.has(row.id)).map(row => row.id));
         if (checkIds.size && !fullRead) {
           const latest = await retryTransient(() => fetchDiff(token, Math.max(0, beforeStamp - 1)));
-          nextCache = await applyDiffWithPlans(nextCache, latest, fetchPlansFrom(token), {
+          nextCache = await applyDiffWithPlans(nextCache, latest, readPlans, {
             rewindOnError: true,
           });
         }

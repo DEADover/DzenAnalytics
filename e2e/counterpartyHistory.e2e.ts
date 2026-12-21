@@ -12,13 +12,13 @@ const shot = async (page:Page,name:string,part = dialog(page)) => {
   if (process.env.E2E_SHOTS) await part.screenshot({path:process.env.E2E_SHOTS + "/" + name + ".png",animations:"disabled"});
 };
 
-async function setup(page:Page,zen:FakeZen) {
+async function setup(page:Page,zen:FakeZen, planned: string[] = []) {
   zen.patchFull = diff => {
     const sample = diff.transaction.find(t => t.payee === "Пятёрочка")!;
     const titles = ["ВкусВилл","VKUSVILL 3879","ВкусВилл 109","Аптека","Кофейня","Абонемент","Мастерская"];
     const pays = ["VKUSVILL MOSCOW","ВкусВилл №12","VKUSVILL CITY","VKUSVILL 3879","ВкусВилл 109","Фарма","Кофе","VKUSVILL 3879","Сервис 21"];
     return {...diff,merchant:titles.map((title,i) => ({id:"cp"+i,title,user:sample.user,changed:sample.changed})),
-      reminder:[{...REMINDERS[0],merchant:"cp5"},{...REMINDERS[0],id:"plan2",merchant:"cp1"}],
+      reminder:[{...REMINDERS[0],merchant:"cp5"},...planned.map(merchant => ({...REMINDERS[0],id:"plan-"+merchant,merchant}))],
       transaction:pays.map((payee,i) => ({...sample,id:"tx"+i,payee,originalPayee:payee,comment:i===5?"Поездка в деревню":"",
         merchant:["cp0","cp0","cp0","cp1","cp2","cp3","cp4",null,null][i],
         date:i === 6 ? "2023-08-15" : "2026-09-0"+(i+1),outcome:100*(i+1)}))};
@@ -42,7 +42,7 @@ async function newName(page:Page) {
   await expect(dialog(page)).toHaveCount(0);
 }
 
-test("поиск Яндекса учитывает только названия контрагентов, раскладку и транслитерацию", async ({page,zen}) => {
+test("поиск Яндекса учитывает названия и выписку, раскладку и транслитерацию", async ({page,zen}) => {
   const titles = ["Авито","Пекарня","Яндекс","Яндекс 360","Самокаты — Яндекс Go","Yandex Market"];
   zen.patchFull = diff => {
     const sample = diff.transaction.find(t => t.payee === "Пятёрочка")!;
@@ -54,12 +54,13 @@ test("поиск Яндекса учитывает только названия
     };
   };
   await connectZen(page,path);
-  const search = page.getByPlaceholder("Поиск контрагента…");
+  const search = page.getByPlaceholder("Поиск по всем разделам…");
   await expect(list(page)).toHaveCount(titles.length);
   for (const q of ["Яндекс"," YANDEX "]) {
     await search.fill(q);
-    await expect(list(page)).toHaveCount(4);
-    for (const title of titles.slice(2)) await expect(list(page).getByText(title,{exact:true})).toBeVisible();
+    await expect(list(page)).toHaveCount(5);
+    await expect(list(page).filter({hasText:"Пекарня"})).toContainText("В выписке · Яндекс Еда");
+    for (const title of titles.slice(2)) await expect(list(page).getByTitle("Открыть карточку «"+title+"»")).toBeVisible();
     if (q === "Яндекс") await shot(page,"directory-yandex",page.locator(".card-tray").filter({has:search}));
   }
   await search.fill("zyltrc");
@@ -70,12 +71,15 @@ test("поиск Яндекса учитывает только названия
   await expect(list(page)).toHaveCount(titles.length);
 });
 
-test("карточка, все фильтры, поиск по названию без комментариев и выписок",async ({page,zen}) => {
-  await setup(page,zen);
-  const search = page.getByPlaceholder("Поиск контрагента…");
-  for (const q of ["деревню","VKUSVILL CITY","Фарма"]) {
+test("карточка, все фильтры, поиск по названию и выписке без комментариев",async ({page,zen}) => {
+  await setup(page,zen,["cp1"]);
+  const search = page.getByPlaceholder("Поиск по всем разделам…");
+  await search.fill("деревню");
+  await expect(list(page)).toHaveCount(0);
+  for (const q of ["VKUSVILL CITY","Фарма"]) {
     await search.fill(q);
-    await expect(list(page)).toHaveCount(0);
+    await expect(list(page)).toHaveCount(1);
+    await expect(list(page)).toContainText("В выписке · " + q);
   }
   await search.fill("kofeynya");
   await expect(list(page)).toHaveCount(1);
@@ -181,7 +185,7 @@ async function cancelGroup(page:Page) {
   await expect(buttons).toHaveCount(before - 1);
 }
 
-test("проверка удаления показывает выбранные записи, правило и план без сообщений об отправке", async ({page,zen}) => {
+test("проверка удаления показывает выбранные записи, правило без сообщений об отправке", async ({page,zen}) => {
   await setup(page,zen);
   await check(page,"VKUSVILL 3879");
   await check(page,"ВкусВилл 109");
@@ -192,7 +196,6 @@ test("проверка удаления показывает выбранные 
   const preview = page.getByRole("dialog",{name:"Проверка перед удалением"});
   await expect(preview.getByRole("table").getByRole("row")).toHaveCount(3);
   await expect(preview).toContainText("Связанных правил: 1");
-  await expect(preview).toContainText("Есть запланированные операции");
   await expect(preview).not.toContainText(/На отмену|быстрая отмена|таймер|отправ|в очереди/i);
   await expect(preview.getByRole("button",{name:"Удалить",exact:true})).toBeEnabled();
   await shot(page,"delete-planned",preview);
@@ -203,7 +206,7 @@ test("проверка удаления показывает выбранные 
   expect(zen.pushStarts).toBe(0);
 });
 
-test("предпросмотр с планом и правилом, запоминание, откат группы после перезагрузки сохраняет другие правки",async ({page,zen}) => {
+test("предпросмотр с правилом, запоминание, откат группы после перезагрузки сохраняет другие правки",async ({page,zen}) => {
   await setup(page,zen);
   await newName(page);
   await check(page,"VKUSVILL 3879");
@@ -213,7 +216,6 @@ test("предпросмотр с планом и правилом, запоми
   await dialog(page).getByText("Перенести и объединить").click();
   const preview = dialog(page).filter({hasText:"Проверка объединения"});
   await expect(preview).toContainText("Связанных правил: 1");
-  await expect(preview).toContainText("Есть запланированные операции");
   await expect(preview.getByText("ВкусВилл", {exact:true})).toBeVisible();
   await expect(preview.getByRole("row", {name:/VKUSVILL 3879/})).toContainText("1 операция");
   await shot(page,"dir-preview",preview);
@@ -256,7 +258,7 @@ test("ручная привязка, сохранение выбора, отме
   await page.getByRole("button",{name:"Забыть Сервис 21"}).click();
   await expect(saved).toHaveCount(0);
   await showDirectoryView(page,"Ожидают отправки");
-  const search = page.getByPlaceholder("Поиск контрагента…");
+  const search = page.getByPlaceholder("Поиск по всем разделам…");
   await search.fill("Сервис 21");
   await expect(group(page)).toHaveCount(0);
   await search.fill("Кофейня");

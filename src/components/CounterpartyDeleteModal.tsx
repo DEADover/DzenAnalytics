@@ -21,7 +21,7 @@ export interface TransferTarget {
 
 interface Props {
   mode: "delete" | "transfer";
-  targets: { id: string; title: string; count: number; isNew: boolean }[];
+  targets: { id: string; title: string; count: number; isNew: boolean; hasPlan: boolean }[];
   options: TransferTarget[];
   onClose: () => void;
   onApply: (destination: TransferTarget | { newTitle: string } | null) => void;
@@ -35,6 +35,7 @@ export function CounterpartyDeleteModal({ mode, targets, options, onClose, onApp
   const [newSelected, setNewSelected] = useState(false);
   const newTitle = query.trim();
   const key = dupKey(newTitle);
+  const hasPlans = targets.some(t => t.hasPlan);
   const affected = targets.reduce((n, t) => n + t.count, 0);
   const draftsOnly = targets.every(t => t.isNew);
   const mixed = !draftsOnly && targets.some(t => t.isNew);
@@ -70,7 +71,7 @@ export function CounterpartyDeleteModal({ mode, targets, options, onClose, onApp
       <ModalHeader
         icon={moving ? Combine : Trash2}
         tone={moving ? "accent" : "expense"}
-        title={moving ? "Перенос операций" : <span className="block whitespace-normal"><DeletionTitle count={n} /></span>}
+        title={moving ? (hasPlans ? "Перенос операций и планов" : "Перенос операций") : <span className="block whitespace-normal"><DeletionTitle count={n} /></span>}
         subtitle={`${formatNum(n)} ${pluralRu(n, ["контрагент", "контрагента", "контрагентов"])} · ${formatNum(affected)} ${pluralOps(affected)}`}
       />
       <ModalBody scroll gap={3} className="max-sm:px-3">
@@ -147,7 +148,7 @@ export function CounterpartyDeleteModal({ mode, targets, options, onClose, onApp
         {draftsOnly && <p className="text-sm text-muted">Эти записи есть только на этом устройстве.</p>}
         {moving && <p className="text-sm text-muted break-words h-24 sm:h-[3.75rem] overflow-auto">
           {unchanged && !destination ? "Так уже называется одна из исходных записей. Измените написание или выберите другого контрагента."
-            : <>Все операции перейдут {creating ? <>к новому контрагенту <strong className="text-text">«{newTitle}»</strong></>
+            : <>Все операции{hasPlans && " и связанные планы"} перейдут {creating ? <>к новому контрагенту <strong className="text-text">«{newTitle}»</strong></>
               : destination ? <>к контрагенту <strong className="text-text">«{destination.title}»</strong></> : "к выбранному контрагенту"}.
               {n === 1 ? " Исходная запись будет удалена из справочника." : " Исходные записи будут удалены из справочника."}</>}
         </p>}

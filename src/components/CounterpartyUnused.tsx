@@ -1,13 +1,13 @@
 import { useState } from "react";
-import { CalendarClock, ChevronRight, LockKeyhole, Trash2, Undo2 } from "lucide-react";
+import { LockKeyhole, Trash2, Undo2 } from "lucide-react";
 import clsx from "clsx";
 import { useEscapeLayer } from "../lib/escapeStack";
 import { PLAN_REASON } from "../lib/unusedCounterparties";
 import { applyRangeToggle } from "../lib/rangeSelection";
 import { DirectoryRows } from "./DirectoryRows";
-import { CounterpartyPlans } from "./CounterpartyPlans";
-import { Badge } from "./Badge";
+import { CounterpartyPlanLink } from "./CounterpartyPlans";
 import { Checkbox } from "./Checkbox";
+import { SearchName, type DirectorySearch } from "./CounterpartySearch";
 import { CounterpartyList } from "./CounterpartyList";
 import { SelectionBar } from "./SelectionBar";
 import { SectionEmpty } from "./SectionEmpty";
@@ -21,15 +21,14 @@ interface Entry {
   isDeleted: boolean;
 }
 
-export function CounterpartyUnused({ rows, searching, busy, onDelete, onRestore }: {
+export function CounterpartyUnused({ rows, search, busy, onDelete, onRestore }: {
   rows: Entry[];
-  searching: boolean;
+  search: DirectorySearch | null;
   busy: boolean;
   onDelete: (cleanup: Record<string, string>) => void;
   onRestore: (id: string) => void;
 }) {
   const [ids, setIds] = useState(new Set<string>());
-  const [planRow, setPlanRow] = useState<Entry | null>(null);
   const [anchor, setAnchor] = useState<string | null>(null);
   const free = rows.filter(r => !r.reason);
   const picked = free.filter(r => ids.has(r.id));
@@ -39,7 +38,7 @@ export function CounterpartyUnused({ rows, searching, busy, onDelete, onRestore 
     setIds(new Set());
     setAnchor(null);
   }
-  useEscapeLayer(picked.length > 0 && !planRow, clearSelection);
+  useEscapeLayer(picked.length > 0, clearSelection);
 
   function remove(targets: Entry[]) {
     if (busy || !targets.length || targets.some(row => row.reason)) return;
@@ -65,14 +64,16 @@ export function CounterpartyUnused({ rows, searching, busy, onDelete, onRestore 
           </button>
         </SelectionBar>
       )}
-      <CounterpartyList view="unused" count={rows.length}>
-        <div role="table" aria-label="Контрагенты без операций" style={{ fontSize: "var(--tbl-font)" }}>
+      <CounterpartyList view="unused" search={search} count={rows.length}>
+        <div role="table" aria-label="Контрагенты без операций" style={{ fontSize: "var(--tbl-font)" }}
+          className={clsx(rows.some(row => row.hasPlan && row.reason !== PLAN_REASON) &&
+            "max-sm:[&_[data-directory-rows]]:[--row-h:64px]")}>
           <div role="row" className="list-head sticky sticky-under-toolbar z-10 bg-panel flex items-center gap-3 px-3 py-2 max-sm:gap-1 max-sm:px-1.5">
             <div role="columnheader" className="flex items-center flex-1 min-w-0 gap-3 max-sm:gap-1">
               <span className="w-6 shrink-0 flex justify-center">
                 <Checkbox checked={all} indeterminate={picked.length > 0 && !all}
                   disabled={!free.length || busy} onChange={toggleAll} label="Выделить все доступные"
-                  title={all ? "Снять выделение" : searching ? "Выбрать найденные" : "Выбрать все"} />
+                  title={all ? "Снять выделение" : search ? "Выбрать найденные" : "Выбрать все"} />
               </span>
               Контрагент
             </div>
@@ -81,7 +82,7 @@ export function CounterpartyUnused({ rows, searching, busy, onDelete, onRestore 
             </span>
           </div>
           {!rows.length && <SectionEmpty variant="compact">
-            {searching ? "По вашему запросу ничего не найдено." : "У всех контрагентов есть операции."}
+            У всех контрагентов есть операции.
           </SectionEmpty>}
           <DirectoryRows items={rows}>
             {row => {
@@ -99,28 +100,13 @@ export function CounterpartyUnused({ rows, searching, busy, onDelete, onRestore 
                             setAnchor(row.id);
                           }} />
                       </span>
-                      <span className="min-w-0 flex-1 flex items-center justify-between gap-2 max-sm:flex-col max-sm:items-start max-sm:gap-0">
-                        <span className="max-w-full truncate max-sm:leading-5" title={row.title}>{row.title}</span>
-                        {row.reason && (
-                          <span className={clsx("flex items-center gap-2 text-muted text-xs min-w-0 max-w-full sm:max-w-[55%]",
-                            row.hasPlan && row.reason !== PLAN_REASON && "max-[450px]:gap-1 max-[450px]:text-[11px] max-[450px]:[&_svg]:hidden")}>
-                            {row.hasPlan && (
-                              <button type="button" className="shrink-0 rounded-full hover:bg-accent/10 disabled:opacity-50"
-                                aria-label={`Открыть план контрагента «${row.title}»`} disabled={busy}
-                                title="Открыть и изменить план. Пока контрагент указан в плане, удалить его здесь нельзя"
-                                onClick={() => setPlanRow(row)}>
-                                <Badge icon={CalendarClock} tone="accent" className={clsx("max-sm:py-0",
-                                  row.reason !== PLAN_REASON && "max-[450px]:px-1 max-[450px]:text-[11px]")}>
-                                  Есть план<ChevronRight className="w-3 h-3" />
-                                </Badge>
-                              </button>
-                            )}
-                            {row.reason !== PLAN_REASON && (
-                              <span className="flex items-center gap-1.5 min-w-0" title={row.reason}>
-                                {!row.isDeleted && <LockKeyhole className="w-3.5 h-3.5 shrink-0" />}
-                                <span className="truncate">{row.reason}</span>
-                              </span>
-                            )}
+                      <span className="min-w-0 flex-1 flex items-center gap-2 max-sm:flex-wrap max-sm:gap-y-0">
+                        <span className="max-w-full truncate max-sm:leading-5" title={row.title}><SearchName title={row.title} query={search?.query}/></span>
+                        {row.hasPlan && <CounterpartyPlanLink row={row} disabled={busy} />}
+                        {row.reason && row.reason !== PLAN_REASON && (
+                          <span className="flex items-center gap-1.5 min-w-0 text-muted text-xs sm:ml-auto sm:max-w-[55%]" title={row.reason}>
+                            {!row.isDeleted && <LockKeyhole className="w-3.5 h-3.5 shrink-0" />}
+                            <span className="truncate">{row.reason}</span>
                           </span>
                         )}
                       </span>
@@ -142,7 +128,6 @@ export function CounterpartyUnused({ rows, searching, busy, onDelete, onRestore 
           </DirectoryRows>
         </div>
       </CounterpartyList>
-      {planRow && <CounterpartyPlans merchantId={planRow.id} title={planRow.title} onClose={() => setPlanRow(null)} />}
     </div>
   );
 }

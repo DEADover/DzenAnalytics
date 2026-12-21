@@ -1,9 +1,10 @@
+import { REMINDERS } from "./fixtures/zenAccount";
 import { showDirectoryView, viewButton } from "./directoryViews";
 import { test, expect, connectZen, preparePage, setPushMode, readMeta, horizontalOverflow, type FakeZen } from "./harness";
 import type { Locator, Page } from "@playwright/test";
 
 const path = "/settings?tab=operations&dictionary=counterparties";
-const search = (page: Page) => page.getByPlaceholder("Поиск контрагента…");
+const search = (page: Page) => page.getByPlaceholder("Поиск по всем разделам…");
 const dialog = (page: Page) => page.getByRole("dialog");
 const bulk = (page: Page) => page.getByRole("region", { name: "Массовые действия" });
 const select = (page: Page, title: string) => page.getByLabel("Выбрать " + title, { exact: true });
@@ -887,10 +888,21 @@ for (const single of [true, false]) {
     };
     await connectZen(page, path);
     await setPushMode(page, "manual");
+    await page.getByRole("button", {name:"Открыть план контрагента «Бассейн»"}).click();
+    await expect(dialog(page).getByText(single ? "Изменить запланированную операцию" : "Планы контрагента")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog(page)).toHaveCount(0);
     await showDirectoryView(page, "Без операций");
     await expect(select(page, "Бассейн")).toBeDisabled();
-    if (shots && single) await cleanup(page).screenshot({path: shots + "/cp-plan-button.png", animations:"disabled"});
-    await cleanup(page).getByRole("button", {name:/Открыть план контрагента «Бассейн»/}).click();
+    const planButton = cleanup(page).getByRole("button", {name:/Открыть план контрагента «Бассейн»/});
+    const nameBox = (await cleanup(page).getByTitle("Бассейн", {exact:true}).boundingBox())!;
+    const planBox = (await planButton.boundingBox())!;
+    const gap = planBox.x - nameBox.x - nameBox.width;
+    expect(gap).toBeGreaterThanOrEqual(0);
+    expect(gap).toBeLessThanOrEqual(12);
+    expect(Math.abs(planBox.y - nameBox.y)).toBeLessThan(5);
+    if (shots && single) await cleanup(page).screenshot({path: shots + "/cp-plan-next-to-name.png", animations:"disabled"});
+    await planButton.click();
     if (!single) {
       await expect(dialog(page).getByRole("button", {name:/Абонемент/})).toHaveCount(2);
       if (shots) await dialog(page).screenshot({path: shots + "/cp-plan-dates.png", animations:"disabled"});
@@ -958,11 +970,13 @@ test("без операций — все нулевые строки, защит
   await showDirectoryView(page, "Без операций");
   const list = cleanup(page);
   await expect(dialog(page)).toHaveCount(0);
-  await expect(search(page)).toHaveValue("");
+  await expect(search(page)).toHaveValue("Велосервис");
+  await expect(viewButton(page)).toHaveText(/Без операций\s*0/);
+  await search(page).clear();
   await expect(list.getByRole("checkbox", { name: /^Выбрать / })).toHaveCount(5);
   await expect(list).not.toContainText("Велосервис");
   await expect(select(page, "Абонемент")).toBeDisabled();
-  await expect(list.getByText("Есть план", {exact:true})).toHaveCount(1);
+  await expect(list.getByText("Связан с планом", {exact:true})).toHaveCount(1);
   await expect(list.locator("[data-directory-summary]")).toHaveText("5 контрагентов");
   if (shots) await list.screenshot({path: shots + "/cp-plan.png", animations: "disabled"});
   await expect(bulk(page)).toHaveCount(0);
@@ -989,6 +1003,8 @@ test("без операций — все нулевые строки, защит
   await expect(removal(page)).toHaveCount(0);
   await page.getByRole("button", {name: "Отменить", exact: true}).click();
   await expect(select(page, "Книжная лавка")).toBeEnabled();
+  await expect(viewButton(page)).toContainText("1");
+  await search(page).clear();
   await expect(viewButton(page)).toContainText("5");
   expect(zen.pushStarts).toBe(0);
 });
@@ -999,9 +1015,7 @@ test("все контрагенты — проверка плана и ново�
   await setPushMode(page, "manual");
   const trash = (name: string) => page.locator("[data-directory-rows] > div > div")
     .filter({has: select(page, name)}).getByRole("button", {name: "Удалить контрагента"});
-  await trash("Абонемент").click();
-  await expect(dialog(page)).toContainText("Есть запланированные операции");
-  await dialog(page).getByText("Отмена", {exact:true}).click();
+  await expect(trash("Абонемент")).toBeDisabled();
   await expect(dialog(page)).toHaveCount(0);
 
   await page.getByRole("button", {name: "Добавить", exact:true}).click();
@@ -1380,7 +1394,7 @@ test("длинный список без операций — удаление �
   await removePicked(page).click();
   await page.mouse.move(0, 0);
   await expect.poll(() => zen.pushes.flatMap(p => p.deletion ?? []).map(d => d.id), {timeout: 16000}).toEqual(["m-1499"]);
-  await expect(page.getByText("По вашему запросу ничего не найдено.")).toBeVisible();
+  await expect(page.getByText("Записей в этом разделе по запросу «1499» нет")).toBeVisible();
   await search(page).clear();
   await expect(viewButton(page)).toHaveText(/Без операций\s*1\s494/);
 });
@@ -1438,7 +1452,7 @@ test("у контрагента без операций видны и план, 
   await search(page).fill("бассейн");
   await page.setViewportSize({width:390,height:844});
   const list = cleanup(page);
-  await expect(list.getByText("Есть план",{exact:true})).toBeVisible();
+  await expect(list.getByText("Связан с планом",{exact:true})).toBeVisible();
   const status = list.getByText("Переименование",{exact:true});
   await expect(status).toBeVisible();
   expect(await status.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
@@ -1464,7 +1478,7 @@ for (const width of [1512, 320]) {
     for (const [view, text, file] of [
       ["Дубли", "При объединении остальные отмеченные записи будут удалены", "duplicates"],
       ["Без привязки", "В каждой строке собраны операции одного получателя.", "orphans"],
-      ["Без операций", "Есть план", "unused"],
+      ["Без операций", "Связан с планом", "unused"],
       ["С одной операцией", "ровно одна операция", "once"],
       ["Более года без операций", "больше года назад", "stale"],
       ["Недавно добавленные", "30 дней", "recent"],
@@ -1705,5 +1719,102 @@ test("создание из поиска при частичном совпад�
   await expect(input).toHaveValue("Новая лавка");
   expect(await merges(page)).toEqual({});
   expect((await readMeta<{created: unknown[]}>(page,"counterpartyEdits"))?.created ?? []).toEqual([]);
+  expect(zen.pushStarts).toBe(0);
+});
+
+for (const both of [false, true]) {
+  test("защита планов в дублях — " + (both ? "две связи" : "оставляем запись с операциями"), async ({page, zen}) => {
+    directory(zen, ["Кофейня", "КОФЕЙНЯ"], 1);
+    const original = zen.patchFull!;
+    zen.patchFull = diff => ({...original(diff), reminder: (both ? [0,1] : [1]).map(i => ({
+      ...REMINDERS[0], id: "plan-" + i, merchant: "m-" + i,
+    }))});
+    await connectZen(page, path);
+    await setPushMode(page, "manual");
+    await select(page, "Кофейня").check();
+    await select(page, "КОФЕЙНЯ").check();
+    await expect(bulk(page).getByRole("button",{name:"Удалить"})).toBeDisabled();
+    await expect(bulk(page).getByRole("button",{name:/Перенести/})).toBeEnabled();
+    await expect(bulk(page).getByRole("button",{name:"Объединить"})).toBeEnabled();
+    await page.keyboard.press("Escape");
+    await showDirectoryView(page, "Дубли");
+    const group = matchGroups(page);
+    await groupCheckbox(group).check();
+    await expect(group.getByText("Связан с планом")).toHaveCount(both ? 2 : 1);
+    await expect(group.getByRole("button",{name:/Перенести/})).toBeEnabled();
+    await expect(group.getByRole("button",{name:"Объединить",exact:true})).toBeEnabled();
+    const all = page.getByRole("button",{name:"Объединить все"});
+    await expect(all).toBeEnabled();
+    await expect(group.getByLabel("Оставить «Кофейня»",{exact:true})).toBeChecked();
+    await expect(group.getByLabel("Оставить «КОФЕЙНЯ»",{exact:true})).toBeEnabled();
+    if (!both) {
+      await group.getByText("Связан с планом").click();
+      await expect(dialog(page).getByLabel("Контрагент")).toHaveValue("КОФЕЙНЯ");
+      await page.keyboard.press("Escape");
+      await expect(dialog(page)).toHaveCount(0);
+      await expect(checkedRows(group)).toHaveCount(2);
+    }
+    await all.click();
+    await expect(dialog(page).getByText("1 план",{exact:true})).toHaveCount(2);
+    if (shots && both) await dialog(page).screenshot({path:shots+"/merge-plans.png",animations:"disabled"});
+    await dialog(page).getByRole("button",{name:"Объединить",exact:true}).click();
+    await expect.poll(() => merges(page),{timeout:12000}).toEqual({"m-1":"m-0"});
+    await page.reload();
+    await expect(select(page,"Кофейня")).toBeVisible();
+    const respond = zen.respond.bind(zen);
+    zen.respond = (body,token) => {
+      const result = respond(body,token);
+      if (body.forceFetch?.includes("reminder")) {
+        result.reminder = (both ? [0,1] : [1]).map(i => ({...REMINDERS[0],id:"plan-"+i,
+          merchant: i && !zen.pushes.length ? "m-1" : "m-0"}));
+      }
+      return result;
+    };
+    await sendDirectoryChanges(page);
+    expect(zen.pushes.flatMap(p => p.reminder ?? [])).toMatchObject([{id:"plan-1",merchant:"m-0"}]);
+    expect(zen.pushes.at(-1)?.deletion).toMatchObject([{object:"merchant",id:"m-1"}]);
+  });
+}
+
+test("планы с другого устройства блокируют удаление и перенос из очереди", async ({page,zen}) => {
+  directory(zen, ["Кофейня", "Кафе", "Пекарня", "Булочная"]);
+  await connectZen(page,path);
+  await setPushMode(page,"manual");
+  await page.evaluate(async () => {
+    type S = {useCounterpartyEditsStore:{getState:() => {applyChanges:(changes:unknown) => Promise<void>}}};
+    const {useCounterpartyEditsStore} = await (window as unknown as {__store:(s:string) => Promise<S>}).__store("useCounterpartyEditsStore");
+    await useCounterpartyEditsStore.getState().applyChanges({
+      pairs:[{id:"m-0",survivorId:"m-1"}], removeIds:["m-2","m-3"],
+    });
+  });
+  for (const merchant of ["m-0","m-2"]) zen.cloudReminders.push({...REMINDERS[0],id:"plan-"+merchant,merchant});
+  await sendDirectoryChanges(page);
+  expect(zen.pushes.flatMap(p => p.deletion ?? []).map(d => d.id)).toEqual(["m-3"]);
+  expect(zen.pushes.flatMap(p => p.transaction ?? [])).toEqual([]);
+  expect(await merges(page)).toEqual({"m-0":"m-1"});
+});
+
+test("план открывается поверх карточки и объединения без потери выбора", async ({page,zen}) => {
+  directory(zen, ["Маяк","Кафе"], 1);
+  const original = zen.patchFull!;
+  zen.patchFull = diff => ({...original(diff), reminder:[{...REMINDERS[0], id:"plan-cafe", merchant:"m-1"}]});
+  await connectZen(page,path);
+  await page.getByTitle("Открыть карточку «Кафе»").click();
+  async function checkPlan() {
+    await dialog(page).getByText("Связан с планом").click();
+    await expect(dialog(page).getByLabel("Контрагент",{exact:true})).toHaveValue("Кафе");
+    await page.keyboard.press("Escape");
+    await expect(dialog(page)).toHaveCount(1);
+  }
+  await checkPlan();
+  await expect(dialog(page)).toContainText("Кафе");
+  await page.keyboard.press("Escape");
+  await select(page,"Маяк").check();
+  await select(page,"Кафе").check();
+  await bulk(page).getByRole("button",{name:"Объединить"}).click();
+  await dialog(page).getByLabel("Оставить «Кафе»").check();
+  await checkPlan();
+  await expect(dialog(page).getByLabel("Оставить «Кафе»")).toBeChecked();
+  await expect(checkedRows(dialog(page))).toHaveCount(2);
   expect(zen.pushStarts).toBe(0);
 });

@@ -26,10 +26,11 @@ const views = [...directory, ...checks];
 
 export type CounterpartyView = typeof views[number]["id"];
 
-export function CounterpartyViewMenu({ value, counts, onChange, open, setOpen }: {
+export function CounterpartyViewMenu({ value, counts, searching, onChange, open, setOpen }: {
   open: boolean;
   setOpen: (open: boolean) => void;
   value: CounterpartyView;
+  searching: boolean;
   counts: Record<CounterpartyView, number>;
   onChange: (view: CounterpartyView) => void;
 }) {
@@ -71,7 +72,7 @@ export function CounterpartyViewMenu({ value, counts, onChange, open, setOpen }:
           <span className={compact ? "max-[480px]:sr-only" : undefined}>{current.label}</span>
           {compact && <span aria-hidden className="min-[480px]:hidden">{compact}</span>}
         </span>
-        {value !== "all" && <span className="tabular-nums">{formatNum(counts[value])}</span>}
+        {(searching || value !== "all") && <span className="tabular-nums">{formatNum(counts[value])}</span>}
         <ChevronDown className={clsx("w-4 h-4 shrink-0 transition-transform motion-reduce:transition-none", open && "rotate-180")} />
       </button>
       <Popover open={open} onClose={close} anchorRef={trigger} align="right" fitResizableContent
@@ -89,7 +90,7 @@ export function CounterpartyViewMenu({ value, counts, onChange, open, setOpen }:
           {sections.map(({title, items}) => (
             <div key={title} role="group" aria-label={title}
               className="mt-1 pt-1 border-t border-border first:mt-0 first:pt-0 first:border-0">
-              <div aria-hidden className="px-3 py-1.5 text-xs font-medium text-muted">{title}</div>
+              <div aria-hidden className="px-3 py-1.5 text-xs font-medium text-muted">{title}{searching && items === directory && " · по запросу"}</div>
               {items.map(({ id, label, icon: ItemIcon }) => (
                 <button type="button" key={id} role="menuitemradio" aria-checked={value === id}
                   tabIndex={-1}

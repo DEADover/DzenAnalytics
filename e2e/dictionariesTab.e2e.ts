@@ -352,7 +352,7 @@ test("из аналитики в справочник контрагентов, 
     expect(width - icon.x - icon.width).toBeLessThan(40);
   }
   await link.click();
-  const search = page.getByPlaceholder("Поиск контрагента…");
+  const search = page.getByPlaceholder("Поиск по всем разделам…");
   await search.fill("Кофе");
   const help = page.locator("[data-directory-summary]").getByRole("button", { name: "Как это работает" });
   await help.click();
@@ -383,7 +383,7 @@ test("из аналитики в справочник контрагентов, 
 
 test("иконка в категориях открывает справочник категорий", async ({ page }) => {
   await connectZen(page, "/settings?tab=operations&dictionary=counterparties");
-  await expect(page.getByPlaceholder("Поиск контрагента…")).toBeVisible();
+  await expect(page.getByPlaceholder("Поиск по всем разделам…")).toBeVisible();
   await page.goto("/categories");
   const link = page.getByTitle("Справочник категорий", { exact: true });
   await expect(link).toBeVisible();

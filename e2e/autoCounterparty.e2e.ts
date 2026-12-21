@@ -252,13 +252,20 @@ test("из подсказки справочника открывается сх
   await expect(unlinked.locator("text")).toContainText(["пусто", "0 операций", "пусто", "из payee"]);
   await expect(linked.locator("text")).toContainText(["m-42", "1 операция", "brand", "Кофейня", "из brand"]);
   const topics = article.locator("summary");
-  await expect(topics).toHaveCount(6);
+  await expect(topics).toHaveCount(7);
+  const searchHelp = topics.filter({hasText:"Поиск по всем разделам"}).locator("..");
+  await expect(searchHelp).toContainText("Показать получателей");
+  await expect(searchHelp).toContainText("Запрос сохранится");
   const bulkHelp = topics.filter({hasText:"Несколько получателей"}).locator("..");
   await expect(bulkHelp.locator("li strong")).toHaveText(["«К одному»", "«Из таблицы»"]);
   await expect(bulkHelp).toContainText("Снять выбор");
+  await expect(bulkHelp).toContainText("Вне поиска");
   if (process.env.E2E_SHOTS) {
     await page.setViewportSize({ width: 1280, height: 1640 });
     await article.screenshot({path: process.env.E2E_SHOTS + "/counterparty-directory.png", animations: "disabled"});
+    await searchHelp.locator("summary").click();
+    await searchHelp.screenshot({path: process.env.E2E_SHOTS + "/search-help.png", animations:"disabled"});
+    await searchHelp.locator("summary").click();
   }
   for (const summary of await topics.all()) {
     await summary.click();

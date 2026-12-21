@@ -1,3 +1,4 @@
+import { CounterpartyPlanLink } from "./CounterpartyPlans";
 import { List, Pencil, Store } from "lucide-react";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "./Modal";
 import { MainCategory } from "./CounterpartyColumns";
@@ -35,7 +36,7 @@ export function CounterpartyCard({row, transactions, matches, rules, planned, on
         <section className="space-y-3 pb-4">
           <div className="flex items-center justify-between">
             <span className="font-medium">{count(row)}</span>
-            {planned && <span className="text-xs text-muted">Связан с планом</span>}
+            {planned && <CounterpartyPlanLink row={row} />}
           </div>
           {stats.last && <>
             <div className="grid grid-cols-2 gap-3 tabular-nums">

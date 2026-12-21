@@ -160,3 +160,16 @@ it("создание цели и перенос всех записей неде
   expect(store().created).toEqual([newTarget]);
   expect(store().merges).toEqual({a:"n",b:"n"});
 });
+
+it("защищает планы, активные даты и локальные правки до записи всей группы", async () => {
+  disk.set("zenmoneyCache", {reminders:[{merchant:"a"}], reminderMarkers:[{merchant:"b",state:"planned"}]});
+  disk.set("planActions", {local:{kind:"edit",patch:{merchant:"c"}}});
+  for (const id of ["a","b","c"]) {
+    await expect(store().remove(id)).rejects.toThrow("плане");
+    await expect(store().mergeMany([{id:"free",survivorId:"main"},{id,survivorId:"main"}])).rejects.toThrow(/план/);
+    await expect(store().applyChanges({cleanup:{[id]:"Кафе"}})).rejects.toThrow("плане");
+  }
+  expect(writes.count).toBe(0);
+  await store().merge("free","a");
+  expect(store().merges).toEqual({free:"a"});
+});

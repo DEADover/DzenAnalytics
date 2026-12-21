@@ -11,10 +11,27 @@
 // Everything is persisted to IDB and flushed through the normal Push flow, then
 // cleared per-id on success (the rows come back from the cloud on next sync).
 
+import { type MergePlans, planRefs, pendingPlanSources, PLAN_PENDING, PLAN_CHANGED } from "../lib/merchantPlanMerge";
+import { loadPlannedDeletions } from "./usePlannedDeletionsStore";
+import { plannedCounterparties, PLAN_BLOCK } from "../lib/unusedCounterparties";
+import { loadZenCache } from "../lib/zenmoneyCache";
+import { loadPlanActions } from "./usePlanActionsStore";
 import { create } from "zustand";
 import * as db from "../lib/db";
 import { serialQueue } from "../lib/serialQueue";
 import { sameEntry, unchangedSince } from "../lib/pushQueue";
+
+async function checkPlans(ids: string[], sources: string[] = [], approved?: MergePlans) {
+  if (!ids.length && !sources.length) return;
+  const [cache, actions] = await Promise.all([loadZenCache(), loadPlanActions()]);
+  const linked = plannedCounterparties(cache ?? {}, actions);
+  if (ids.some(id => linked.has(id))) throw new Error(PLAN_BLOCK);
+  if (!sources.length) return;
+  const refs = planRefs(cache ?? {}, new Set(sources));
+  if (!sameEntry(refs, approved ?? {})) throw new Error(PLAN_CHANGED);
+  const pending = pendingPlanSources(cache ?? {}, actions, Object.keys(await loadPlannedDeletions()), refs);
+  if (sources.some(id => pending.has(id))) throw new Error(PLAN_PENDING);
+}
 
 export interface NewCounterparty {
   /** Fresh client-minted uuid — becomes the Zenmoney merchant id on push. */
@@ -23,6 +40,7 @@ export interface NewCounterparty {
 }
 
 interface Persisted {
+  mergePlans?: MergePlans;
   renames: Record<string, string>;
   created: NewCounterparty[];
   deleted: string[];
@@ -35,6 +53,7 @@ interface Persisted {
 const KEY = "counterpartyEdits";
 
 export interface CounterpartyChanges {
+  mergePlans?: MergePlans;
   /** Создание и все переносы к новой записи сохраняются одной правкой очереди. */
   newTarget?: NewCounterparty;
   pairs?: { id: string; survivorId: string }[];
@@ -89,8 +108,11 @@ const queue = serialQueue();
 
 export const useCounterpartyEditsStore = create<State>((set, get) => {
   async function persist(next: Persisted) {
+    const refs = Object.entries(next.mergePlans ?? {}).filter(([id]) => next.merges[id]);
+    if (refs.length) next.mergePlans = Object.fromEntries(refs);
+    else delete next.mergePlans;
     await db.saveJSON(KEY, next);
-    set(next);
+    set({ ...next, mergePlans: next.mergePlans });
   }
   function snapshot(): Persisted {
     const s = get();
@@ -100,6 +122,7 @@ export const useCounterpartyEditsStore = create<State>((set, get) => {
       deleted: s.deleted,
       cleanup: s.cleanup,
       merges: s.merges,
+      mergePlans: s.mergePlans,
     };
   }
 
@@ -115,6 +138,7 @@ export const useCounterpartyEditsStore = create<State>((set, get) => {
         cleanup: data?.cleanup ?? {},
       deleted: Array.isArray(data?.deleted) ? data.deleted : [],
         merges: data?.merges ?? {},
+        mergePlans: data?.mergePlans,
         loaded: true,
       });
     }),
@@ -146,6 +170,7 @@ export const useCounterpartyEditsStore = create<State>((set, get) => {
       if (Object.values(s.merges).some(id => drop.has(id))) throw new Error("Сначала отмените перенос операций");
       const created = s.created.filter((c) => !drop.has(c.id));
       if (created.length === s.created.length) return;
+      await checkPlans(s.created.filter(c => drop.has(c.id)).map(c => c.id));
       const renames = { ...s.renames };
       for (const id of drop) delete renames[id];
       await persist({ ...s, renames, created });
@@ -172,7 +197,8 @@ export const useCounterpartyEditsStore = create<State>((set, get) => {
 
     // Проверяем всю пачку перед единственной записью. Нельзя удалить цель
     // предыдущего объединения или построить цепочку, которую отвергнет push.
-    applyChanges: ({ pairs = [], removeIds = [], cleanup = {}, newTarget }, expected) => queue(async () => {
+    applyChanges: ({ pairs = [], removeIds = [], cleanup = {}, newTarget, mergePlans }, expected) => queue(async () => {
+      await checkPlans([...removeIds, ...Object.keys(cleanup)], pairs.map(p => p.id), mergePlans);
       if (expected && get() !== expected) throw new Error("Справочник изменился");
       const removed = new Set([...removeIds, ...Object.keys(cleanup)]);
       if (!pairs.length && !removed.size && !newTarget) return;
@@ -204,6 +230,7 @@ export const useCounterpartyEditsStore = create<State>((set, get) => {
       }
       const created = removed.size ? s.created.filter(c => !removed.has(c.id)) : s.created;
       await persist({
+        mergePlans: { ...s.mergePlans, ...mergePlans },
         renames, merges, deleted: [...deleted], cleanup: { ...s.cleanup, ...cleanup },
         created: newTarget ? [...created, newTarget] : created,
       });
@@ -232,6 +259,7 @@ export const useCounterpartyEditsStore = create<State>((set, get) => {
       for (const id of deletedDrop) delete cleanup[id];
       await persist({
         renames,
+        mergePlans: s.mergePlans,
         merges,
         created: s.created.filter((c) => !createdDrop.has(c.id) || (sentCreated && !sameEntry(c, sentCreated.get(c.id)))),
         cleanup,
@@ -266,6 +294,7 @@ export async function loadCounterpartyEdits(): Promise<Persisted> {
       deleted: s.deleted,
       cleanup: s.cleanup,
       merges: s.merges,
+      mergePlans: s.mergePlans,
     };
   const disk = await db.loadJSON<Partial<Persisted>>(KEY);
   return {
@@ -274,5 +303,6 @@ export async function loadCounterpartyEdits(): Promise<Persisted> {
     cleanup: disk?.cleanup ?? {},
     deleted: Array.isArray(disk?.deleted) ? disk.deleted : [],
     merges: disk?.merges ?? {},
+    mergePlans: disk?.mergePlans,
   };
 }

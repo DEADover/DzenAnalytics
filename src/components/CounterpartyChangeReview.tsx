@@ -1,9 +1,9 @@
-import { CalendarClock, ListFilter, UserCheck, UserPlus } from "lucide-react";
+import { ListFilter, UserCheck, UserPlus } from "lucide-react";
 import { useLazyList } from "../hooks/useLazyList";
 import { formatNum } from "../lib/format";
 import { pluralOps, pluralRu } from "../lib/plural";
 
-type Source = { id: string; title: string; count: number };
+type Source = { id: string; title: string; count: number; plans?: number };
 export type MergeGroup = Source & { isNew: boolean; sources: Source[] };
 
 function operations(count: number) {
@@ -38,7 +38,9 @@ function MergeTable({ group }: { group: MergeGroup }) {
           {group.sources.map(source => (
             <tr key={source.id}>
               <td className="px-3 py-2">{source.title}</td>
-              <td className="px-3 py-2 text-right tabular-nums whitespace-nowrap">{operations(source.count)}</td>
+              <td className="px-3 py-2 text-right tabular-nums whitespace-nowrap">{operations(source.count)}
+                {!!source.plans && <div className="text-xs text-accent">{formatNum(source.plans)} {pluralRu(source.plans, ["план", "плана", "планов"])}</div>}
+              </td>
             </tr>
           ))}
         </tbody>
@@ -85,17 +87,17 @@ interface ReviewProps {
   bulk: boolean;
   removed: number;
   moved: number;
+  plans: number;
   affected: Source[];
   ruleCount: number;
-  planned: Source[];
 }
 
-export function CounterpartyChangeReview({ groups, bulk, removed, moved, affected, ruleCount, planned }: ReviewProps) {
+export function CounterpartyChangeReview({ groups, bulk, removed, moved, plans, affected, ruleCount }: ReviewProps) {
   return (
     <div className="space-y-3">
       {!groups.length && <DeletionTable rows={affected} />}
       {bulk && <p className="text-muted">
-        В каждой группе оставим запись с наибольшим числом операций. Пропустим похожие названия и группы без операций.
+        В каждой группе оставим запись с наибольшим числом операций. Пропустим похожие названия и группы без операций и планов.
       </p>}
       {groups.length > 0 && (bulk || removed > 1) && (
         <div className="flex flex-wrap gap-x-4 gap-y-1 font-medium tabular-nums">
@@ -104,17 +106,17 @@ export function CounterpartyChangeReview({ groups, bulk, removed, moved, affecte
           <span>Перенесём {operations(moved)}</span>
         </div>
       )}
+      {plans > 0 && <p className="text-sm">
+        Перенесём <strong>{formatNum(plans)} {pluralRu(plans, ["план", "плана", "планов"])}</strong>.
+        Изменим только связанные правила и открытые даты. Перед удалением проверим результат в Дзен-мани.
+      </p>}
       {groups.map(group => <MergeTable key={group.id} group={group} />)}
-      {(ruleCount > 0 || planned.length > 0) && (
+      {ruleCount > 0 && (
         <div className="space-y-2 bg-warn/10 rounded-xl p-3 text-xs leading-relaxed">
-          {ruleCount > 0 && <div className="flex gap-2">
+          <div className="flex gap-2">
             <ListFilter aria-hidden className="size-4 mt-0.5 shrink-0 text-warn" />
             <p><strong className="font-semibold">Связанных правил: {formatNum(ruleCount)}.</strong> Проверьте условия и действия. В них могут остаться прежние названия.</p>
-          </div>}
-          {planned.length > 0 && <div className="flex gap-2">
-            <CalendarClock aria-hidden className="size-4 mt-0.5 shrink-0 text-warn" />
-            <p><strong className="font-semibold">Есть запланированные операции.</strong> Проверьте планы для {planned.map(row => "«" + row.title + "»").join(", ")}.</p>
-          </div>}
+          </div>
         </div>
       )}
     </div>

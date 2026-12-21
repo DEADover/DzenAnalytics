@@ -1,3 +1,4 @@
+import { planVerifier } from "./merchantPlanMerge";
 import type { EditsSnapshot, TransactionEdit } from "../store/useEditsStore";
 import type { ZenTransaction } from "./zenmoney";
 import type { ZenCache } from "./zenmoneyCache";
@@ -5,6 +6,7 @@ import type { NewCounterparty } from "../store/useCounterpartyEditsStore";
 
 
 export type DirectoryQueue = {
+  mergePlans?: import("./merchantPlanMerge").MergePlans;
   deleted: string[]; merges: Record<string,string>; cleanup: Record<string,string>;
   created: NewCounterparty[]; renames: Record<string,string>;
 };
@@ -53,12 +55,13 @@ export function saveAliases(log:DirectoryLog, event:DirectoryEvent) {
 type Local = {queue:DirectoryQueue; edits: Record<string,TransactionEdit>; drafts: Record<string,ZenTransaction>};
 export function directoryIndex(cache:ZenCache) {
   return {
+    plansMatch: planVerifier(cache),
     names: new Map(cache.merchants.map(m => [m.id,m.title])),
     ops: new Map(cache.transactions.map(t => [t.id,t.merchant])),
   };
 }
 
-export function directoryStatus(e:DirectoryEvent, {queue:q,edits,drafts}: Local, {names,ops}:ReturnType<typeof directoryIndex>) {
+export function directoryStatus(e:DirectoryEvent, {queue:q,edits,drafts}: Local, {names,ops,plansMatch}:ReturnType<typeof directoryIndex>) {
   if (e.cancelled) return "Отменено";
   if (e.superseded) return "Изменено позже";
   const created = new Map(q.created.map(r => [r.id,r.title]));
@@ -72,7 +75,10 @@ export function directoryStatus(e:DirectoryEvent, {queue:q,edits,drafts}: Local,
     e.links.every(link => link.ids.every(id => Object.hasOwn(e.priorDrafts ?? {},id)
       ? drafts[id]?.merchant === link.target : edits[id]?.brand === link.to));
   if (queued) {
-    if (e.serverLinks?.some(([id,source]) => ops.get(id) !== source) ||
+    if (e.removed.some(({id}) => {
+      const refs = q.mergePlans?.[id];
+      return refs && !plansMatch(refs, id);
+    }) || e.serverLinks?.some(([id,source]) => ops.get(id) !== source) ||
       e.removed.some(r => !r.local && !names.has(r.id)) ||
       e.additions.some(a => names.has(a.id)) ||
       e.links.some(l => l.ids.some(id => ops.get(id) === l.target))) return "Данные изменились после синхронизации";
@@ -105,6 +111,7 @@ export function undoEvent(e:DirectoryEvent, cache:ZenCache, local:Local, meta:Ed
   q.created = q.created.filter(r => !fresh.has(r.id));
   for (const r of e.removed) {
     delete q.merges[r.id];
+    if (q.mergePlans) delete q.mergePlans[r.id];
     delete q.cleanup[r.id];
     if (r.rename) q.renames[r.id] = r.rename;
     if (r.local) q.created.push({id:r.id,title:r.title});

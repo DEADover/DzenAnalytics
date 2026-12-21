@@ -3,6 +3,7 @@ import type { ZenTransaction } from "./zenmoney";
 import type { PlanAction } from "./planActions";
 import type { TransactionEdit } from "../store/useEditsStore";
 
+export const PLAN_BLOCK = "Сначала смените контрагента в плане.";
 export const PLAN_REASON = "Связан с планом";
 
 // Проверяем полную историю и несохранённые ссылки. Фильтры аналитики
@@ -40,7 +41,7 @@ export function unusedCounterparties(...args: Parameters<typeof counterpartyUsag
   return new Map(args[0].merchants.filter(m => !usage.has(m.id)).map(m => [m.id, m.title]));
 }
 
-export function plannedCounterparties(cache: ZenCache, plans: Record<string,PlanAction>) {
+export function plannedCounterparties(cache: Pick<ZenCache, "reminders" | "reminderMarkers">, plans: Record<string,PlanAction>) {
   const ids = new Set<string>();
   const inPlan = (item: {merchant?: string | null}) => {
     if (item.merchant) ids.add(item.merchant);

@@ -9,11 +9,12 @@ const pending = (page: Page) => readMeta<{merges: Record<string, string>; rename
 const cache = (page: Page) => readMeta<ZenCache>(page, "zenmoneyCache");
 const deletions = (zen: FakeZen) => zen.pushes.flatMap(p => p.deletion ?? []).map(d => d.id);
 
-async function setup(page: Page, zen: FakeZen, count = 2) {
+async function setup(page: Page, zen: FakeZen, count = 2, withPlan = false) {
   zen.patchFull = diff => {
     const sample = diff.transaction.find(t => t.payee === "Пятёрочка")!;
     return {
       ...diff,
+      ...(withPlan && {reminder: [{...REMINDERS[0], merchant: "m0"}], reminderMarker: []}),
       merchant: ["Магазин", "Универмаг", "Кафе"].map((title, i) => ({
         id: "m" + i, title, user: sample.user, changed: sample.changed,
       })),
@@ -33,6 +34,10 @@ function change(page: Page, action = "merge") {
     const {useCounterpartyEditsStore} = await (window as unknown as {__store: (n: string) => Promise<Store>})
       .__store("useCounterpartyEditsStore");
     const q = useCounterpartyEditsStore.getState();
+    if (action === "planned") await q.applyChanges({
+      pairs: [{id: "m0", survivorId: "m1"}],
+      mergePlans: {m0: {rules: ["rem-advance"], dates: []}},
+    });
     if (action === "merge") await q.merge("m0", "m1");
     if (action === "delete") await q.remove("m2");
     if (action === "rename") await q.rename("m2", "Бистро");
@@ -581,4 +586,41 @@ test("новая цель переноса — сверка недоступна
   expect(zen.pushes.flatMap(p=>p.merchant ?? [])).toHaveLength(1);
   expect((await cache(page))?.transactions.map(t=>t.merchant)).toEqual(["new","new"]);
   expect(await pending(page)).toMatchObject({created:[],merges:{}});
+});
+
+test("план появился между переносом операций и удалением дубля", async ({page, zen}) => {
+  await setup(page, zen);
+  await change(page);
+  const respond = zen.respond.bind(zen);
+  zen.respond = (body, token) => {
+    const result = respond(body, token);
+    if (body.transaction?.length) result.reminder = [{...REMINDERS[0], id:"later", merchant:"m0"}];
+    return result;
+  };
+  const result = await send(page);
+  expect(zen.pushes[0].transaction?.length).toBe(2);
+  expect(deletions(zen)).toEqual([]);
+  expect(result.skipped.map(s => s.id)).toContain("m0");
+  expect((await pending(page))?.merges).toEqual({m0:"m1"});
+});
+
+test("план остался у источника при повторной сверке — удаление запрещено", async ({page, zen}) => {
+  await setup(page, zen, 0, true);
+  await change(page, "planned");
+  const respond = zen.respond.bind(zen);
+  let reads = 0;
+  zen.respond = (body, token) => {
+    const result = respond(body, token);
+    if (body.forceFetch?.includes("reminder")) {
+      reads++;
+      result.reminder = [{...REMINDERS[0], merchant: "m0"}];
+      result.reminderMarker = [];
+    }
+    return result;
+  };
+  await send(page);
+  expect(reads).toBeGreaterThanOrEqual(2);
+  expect(zen.pushes.flatMap(p => p.reminder ?? [])).toContainEqual(expect.objectContaining({merchant:"m1"}));
+  expect(deletions(zen)).toEqual([]);
+  expect(await pending(page)).toMatchObject({merges: {m0: "m1"}});
 });

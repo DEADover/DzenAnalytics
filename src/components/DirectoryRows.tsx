@@ -3,8 +3,9 @@ import { useLayoutEffect, useRef, useState, type ReactElement } from "react";
 // Сохраняем полную высоту списка и обычную прокрутку страницы. Новые строки
 // рисуем блоками с запасом в обе стороны, а не заново на каждом пикселе.
 const BLOCK = 24;
-export function DirectoryRows<T>({ items, children, roomy }: {
+export function DirectoryRows<T>({ items, children, roomy, withHint }: {
   roomy?: boolean;
+  withHint?: boolean;
   items: T[];
   children: (item: T) => ReactElement;
 }) {
@@ -41,13 +42,14 @@ export function DirectoryRows<T>({ items, children, roomy }: {
       window.removeEventListener("resize", update);
       cancelAnimationFrame(frame);
     };
-  }, [items.length]);
+  }, [items.length, withHint]);
 
   return (
     <div ref={ref} data-directory-rows={items.length}
       className={roomy ? "relative [overflow-anchor:none] [--row-h:max(54px,calc(var(--tbl-font)*1.5+32px))] max-sm:[--row-h:max(74px,calc(var(--tbl-font)*1.5+52px))]"
         : "relative [overflow-anchor:none] [--row-h:max(41px,calc(var(--tbl-font)*1.5+14px))]"}
-      style={{ height: `calc(var(--row-h) * ${items.length})` }}>
+      style={{ height: `calc(var(--row-h) * ${items.length})`, ...(withHint && { "--row-h": roomy
+        ? "max(70px, calc(var(--tbl-font) * 1.5 + 60px))" : "max(54px, calc(var(--tbl-font) * 1.5 + 32px))" }) }}>
       <div className="absolute inset-x-0 [&>div]:h-[var(--row-h)] [&>div]:border-b [&>div]:border-border/60"
         style={{ top: `calc(var(--row-h) * ${range.start})` }}>
         {items.slice(range.start, range.end).map(children)}

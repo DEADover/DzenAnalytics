@@ -44,7 +44,9 @@
  * непроходимой остаётся ровно одна строка, а не пять.
  */
 
-import { pushDiff, type ZenDeletion } from "./zenmoney";
+import { fetchDiff, pushDiff, type ZenDeletion } from "./zenmoney";
+import { plannedCounterparties } from "./unusedCounterparties";
+import { loadPlanActions } from "../store/usePlanActionsStore";
 import { loadZenCache } from "./zenmoneyCache";
 import { devLog } from "./devLog";
 
@@ -72,6 +74,7 @@ export interface CleanupResult {
   /** Отправлено без ошибки. Не «удалено»: это знает только облако. */
   sentTags: number;
   sentMerchants: number;
+  protectedMerchants: number;
   /** Строки, которые сервер отказался удалять даже поштучно. */
   rejected: { kind: "tag" | "merchant"; id: string; reason: string }[];
 }
@@ -128,7 +131,7 @@ export async function cleanupDictionaries(
   if (!cache) throw new Error("Нет данных Дзен-мани — сначала синхронизируйтесь");
 
   const stamp = Math.floor(Date.now() / 1000);
-  const result: CleanupResult = { sentTags: 0, sentMerchants: 0, rejected: [] };
+  const result: CleanupResult = { sentTags: 0, sentMerchants: 0, protectedMerchants: 0, rejected: [] };
   // Указатель времени НЕ трогаем и в кэш ничего не пишем: сдвинутый указатель
   // заставил бы следующую инкрементальную синхронизацию пропустить всё, что
   // случилось в этом промежутке.
@@ -205,10 +208,20 @@ export async function cleanupDictionaries(
     result.sentTags = await run("tag", [children, parents], TAG_BATCH, "tags");
   }
 
-  if (opts.merchants) {
+  if (opts.merchants && cache.merchants.length) {
+    // Очистка категорий может занять несколько минут. Перед удалением
+    // контрагентов повторно проверяем планы, не сдвигая метку синхронизации.
+    const fresh = await fetchDiff(token, serverTs, signal, ["reminder", "reminderMarker"]);
+    const linked = plannedCounterparties(cache, await loadPlanActions());
+    for (const id of plannedCounterparties({reminders: fresh.reminder, reminderMarkers: fresh.reminderMarker}, {})) linked.add(id);
+    const removable = cache.merchants.filter(({ id }) => {
+      if (!linked.has(id)) return true;
+      result.protectedMerchants++;
+      return false;
+    });
     result.sentMerchants = await run(
       "merchant",
-      [cache.merchants.map((m) => ({ id: m.id, object: "merchant", user: m.user, stamp }))],
+      [removable.map((m) => ({ id: m.id, object: "merchant", user: m.user, stamp }))],
       MERCHANT_BATCH,
       "merchants"
     );

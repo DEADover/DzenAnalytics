@@ -438,6 +438,7 @@ function DictionariesStep({
   result: import("../lib/accountCleanup").CleanupResult | null;
 }) {
   const rejected = result?.rejected.length ?? 0;
+  const protectedCount = result?.protectedMerchants ?? 0;
   const tags = preflight?.blockers.find((b) => b.kind === "leftoverTags")?.count ?? 0;
   const merchants =
     preflight?.blockers.find((b) => b.kind === "leftoverMerchants")?.count ?? 0;
@@ -476,6 +477,11 @@ function DictionariesStep({
         полсотни уходит до пяти минут. Контрагенты удаляются быстро. Не
         перезагружайте страницу, пока идёт удаление.
       </p>
+      {protectedCount > 0 && (
+        <p className="text-xs text-warn">
+          Пропущено контрагентов с планами — {formatNum(protectedCount)}. Сначала смените контрагента в этих планах.
+        </p>
+      )}
       {rejected > 0 && (
         <p className="text-xs text-warn">
           Дзен-мани отказался удалить {formatNum(rejected)}{" "}
@@ -487,11 +493,11 @@ function DictionariesStep({
           задача. Поэтому после уборки мы синхронизируемся и считаем заново, и
           если что-то осталось, это надо сказать прямо: иначе человек видит те
           же числа, что и до нажатия, и не понимает, сработало или нет. */}
-      {result && !progress && tags + merchants > 0 && (
+      {result && !progress && tags + merchants > protectedCount + rejected && (
         <p className="text-xs text-warn">
-          Запросы ушли без ошибки, но после проверки осталось{" "}
-          {formatNum(tags + merchants)}{" "}
-          {pluralRu(tags + merchants, ["запись", "записи", "записей"])}: Дзен-мани
+          После проверки осталось ещё{" "}
+          {formatNum(tags + merchants - protectedCount - rejected)}{" "}
+          {pluralRu(tags + merchants - protectedCount - rejected, ["запись", "записи", "записей"])}: Дзен-мани
           иногда принимает удаление и не выполняет его. Нажмите «Удалить» ещё раз
           — попробуем повторно удалить оставшиеся записи.
         </p>

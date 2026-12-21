@@ -175,7 +175,7 @@ test("массовая правка из дублей сразу меняет с
   await expect(page.getByRole("button", {name: "Операции «MAYAK»: 3 операции"})).toBeEnabled();
   if (process.env.E2E_SHOTS) {
     await page.mouse.move(0, 0);
-    await page.locator(".card-tray").filter({has: page.getByPlaceholder("Поиск контрагента…")})
+    await page.locator(".card-tray").filter({has: page.getByPlaceholder("Поиск по всем разделам…")})
       .screenshot({path: process.env.E2E_SHOTS + "/cp-drawer-counts.png", animations: "disabled"});
   }
   await showDirectoryView(page, "Без операций");
@@ -412,7 +412,7 @@ test("объединение и его отмена пересчитывают �
   await expect(count(page, "MAYAK")).toHaveText("2");
   await expect(count(page, "Маяк")).toHaveCount(0);
   if (process.env.E2E_SHOTS) {
-    await page.locator(".card-tray").filter({has: page.getByPlaceholder("Поиск контрагента…")})
+    await page.locator(".card-tray").filter({has: page.getByPlaceholder("Поиск по всем разделам…")})
       .screenshot({path: process.env.E2E_SHOTS + "/cp-merge-counts.png", animations: "disabled"});
   }
   await count(page, "MAYAK").click();
@@ -862,7 +862,7 @@ test("на 1500 контрагентах и 12000 операциях правк�
   };
   await connectZen(page, path);
   await setPushMode(page, "manual");
-  const input = page.getByPlaceholder("Поиск контрагента…");
+  const input = page.getByPlaceholder("Поиск по всем разделам…");
   await input.fill("Магазин 149");
   await expect(count(page, "Магазин 1499")).toHaveText("8");
   await count(page, "Магазин 1499").click();

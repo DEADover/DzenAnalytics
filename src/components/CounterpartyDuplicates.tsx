@@ -1,10 +1,11 @@
+import { CounterpartyPlanLink } from "./CounterpartyPlans";
 import clsx from "clsx";
 import { MainCategory } from "./CounterpartyColumns";
 import { useId, useMemo, useState } from "react";
 import { Combine, Undo2, Unlink } from "lucide-react";
 import { formatNum } from "../lib/format";
 import { pluralOps, pluralRu } from "../lib/plural";
-import { directorySearch } from "../lib/counterpartyDetails";
+import { SearchName, type DirectorySearch } from "./CounterpartySearch";
 import { confidenceLabels, type CounterpartyPair, type MatchGroup, type MatchRow } from "../lib/counterpartyMatches";
 import { applyRangeToggle } from "../lib/rangeSelection";
 import { useEscapeLayer } from "../lib/escapeStack";
@@ -56,10 +57,10 @@ function useExclusionSelection(groups: MatchGroup<MatchRow>[]) {
 }
 
 export function CounterpartyDuplicates<T extends MatchRow>({
-  matches, query, busy, onMerge, onTransfer, onMergeAll, onOpen, onMark,
+  matches: filtered, search, busy, onMerge, onTransfer, onMergeAll, onOpen, onMark,
 }: {
   matches: Record<Kind, MatchGroup<T>[]>;
-  query: string;
+  search: DirectorySearch | null;
   busy: boolean;
   onMerge: (keep: T, sources: T[]) => void;
   onTransfer: (rows: T[]) => void;
@@ -67,17 +68,17 @@ export function CounterpartyDuplicates<T extends MatchRow>({
   onOpen: (row: T) => void;
   onMark: (pairs: CounterpartyPair[], different: boolean) => void;
 }) {
-  const match = useMemo(() => directorySearch(query), [query]);
-  const filtered = useMemo(() => {
-    const filter = (g: MatchGroup<T>) => g.rows.some(match);
-    return {
-      exact: matches.exact.filter(filter), similar: matches.similar.filter(filter),
-      excluded: matches.excluded.filter(filter),
-    };
-  }, [matches, match]);
-  const mergeable = filtered.exact.filter(group => group.total > 0);
-  const [kind, setKind] = useState<Kind>(() => filtered.exact.length ? "exact"
-    : filtered.similar.length || !filtered.excluded.length ? "similar" : "excluded");
+  const query = search?.query ?? "";
+  const mergeable = filtered.exact.filter(group => group.total > 0 || group.rows.some(row => row.hasPlan));
+  const initialKind = filtered.exact.length ? "exact"
+    : filtered.similar.length || !filtered.excluded.length ? "similar" : "excluded";
+  const [kind, setKind] = useState<Kind>(initialKind);
+  const [previousQuery, setPreviousQuery] = useState(query);
+  // Пока печатают, не оставляем человека на пустой вкладке при совпадении в соседней.
+  if (previousQuery !== query) {
+    setPreviousQuery(query);
+    if (!filtered[kind].length && filtered[initialKind].length) setKind(initialKind);
+  }
   const [choosing, setChoosing] = useState<MatchGroup<T> | null>(null);
   const groups = filtered[kind];
   const selection = useExclusionSelection(kind === "excluded" ? groups : []);
@@ -101,13 +102,14 @@ export function CounterpartyDuplicates<T extends MatchRow>({
   );
 
   const list = (
-    <CounterpartyList view="duplicates" tabs={tabs} count={filtered.exact.length + filtered.similar.length}
+    <CounterpartyList view="duplicates" search={search} tabs={tabs} count={filtered.exact.length + filtered.similar.length}
+      hasResults={!!(filtered.exact.length || filtered.similar.length || filtered.excluded.length)}
       detail={filtered.excluded.length > 0 && formatNum(filtered.excluded.length) + " " +
         pluralRu(filtered.excluded.length, ["исключение", "исключения", "исключений"])}
       actions={
         kind === "exact" && (
           <button onClick={() => onMergeAll(mergeable)} disabled={busy || !mergeable.length}
-            title={mergeable.length ? "Объединить одинаковые записи в группах с операциями" : "Нет групп с операциями для объединения"}
+            title={mergeable.length ? "Объединить одинаковые записи в группах с операциями или планами" : "Нет доступных групп для объединения"}
             className="btn-primary text-xs px-2.5 py-1.5 max-sm:p-1.5 disabled:opacity-40 disabled:cursor-not-allowed">
             <Combine className="w-4 h-4" />
             <span className="max-sm:sr-only">{query.trim() ? "Объединить найденные" : "Объединить все"}</span>
@@ -133,17 +135,17 @@ export function CounterpartyDuplicates<T extends MatchRow>({
           : query.trim() ? "По вашему запросу совпадений нет." : "В этой группе совпадений больше нет."}
       </SectionEmpty>}
       {visible.map(g => {
-        const first = g.rows.find(match);
+        const first = search && g.rows.find(search.matches);
         const rows = first && first !== g.rows[0] ? [first, ...g.rows.filter(r => r !== first)] : g.rows;
         const id = groupKey(g);
-        return <MatchSection key={kind + id}
+        return <MatchSection key={kind + id} search={search}
           group={g} rows={rows} kind={kind} busy={busy} onOpen={onOpen} onMerge={onMerge} onTransfer={onTransfer}
           checked={selection.ids.has(id)} onToggle={shift => selection.toggle(id, shift)}
           onRestore={() => onMark([pairOf(g)], false)}
           onExclude={() => g.rows.length === 2 ? onMark([pairOf(g)], true) : setChoosing(g)} />;
       })}
       {hasMore && <div ref={attachSentinel} className="h-1" />}
-      {choosing && matches[kind].includes(choosing) && (
+      {choosing && filtered[kind].includes(choosing) && (
         <DifferentCounterparties rows={choosing.rows} onClose={() => setChoosing(null)}
           onChoose={(a, b) => { setChoosing(null); onMark([[a, b]], true); }} />
       )}
@@ -201,7 +203,8 @@ function useMergeSelection<T extends MatchRow>(rows: T[], initial: boolean) {
   return {ids, picked, keep, sources, moving, allSelected, clear, toggleAll, toggle, choose};
 }
 
-function MatchSection<T extends MatchRow>({group, rows, kind, busy, onOpen, onMerge, onTransfer, onExclude, onRestore, checked, onToggle}: {
+function MatchSection<T extends MatchRow>({group, rows, search, kind, busy, onOpen, onMerge, onTransfer, onExclude, onRestore, checked, onToggle}: {
+  search: DirectorySearch | null;
   group: MatchGroup<T>; rows: T[]; kind: Kind; busy: boolean;
   onOpen: (row: T) => void; onMerge: (keep: T, sources: T[]) => void;
   onTransfer: (rows: T[]) => void;
@@ -212,8 +215,9 @@ function MatchSection<T extends MatchRow>({group, rows, kind, busy, onOpen, onMe
   const excluded = kind === "excluded";
   const {ids, picked, keep, sources, moving, allSelected, clear, toggleAll, toggle, choose} = useMergeSelection(group.rows, false);
   const total = picked.reduce((sum, row) => sum + row.count, 0);
-  const actionsDisabled = busy || total === 0;
-  const emptySelectionHint = picked.length && !total ? "У выбранных контрагентов нет операций" : undefined;
+  const empty = !total && !picked.some(r => r.hasPlan);
+  const actionsDisabled = busy || empty;
+  const emptySelectionHint = picked.length && empty ? "У выбранных контрагентов нет операций" : undefined;
   const level = group.confidence ?? "medium";
   return (
     <section data-match-group={kind} onKeyDown={event => {
@@ -253,11 +257,14 @@ function MatchSection<T extends MatchRow>({group, rows, kind, busy, onOpen, onMe
           <div key={row.id} className={clsx("flex items-center sm:gap-4 py-2 text-sm border-t max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto] first:border-0 border-border/60",
             !excluded && "px-3",
             ids.has(row.id) ? "bg-accent/5" : "hover:bg-panel2/40")}>
-            <label className="flex items-center gap-2.5 flex-1 min-w-0">
-              {!excluded && <Checkbox checked={ids.has(row.id)} disabled={busy}
-                onChange={on => toggle(row.id, on)} label={`Объединить «${row.title}»`} />}
-              <span className="break-words min-w-0">{row.title}</span>
-            </label>
+            <div className="flex flex-1 min-w-0 items-center gap-2 max-sm:flex-wrap max-sm:gap-y-1">
+              <label className="flex items-center gap-2.5 min-w-0">
+                {!excluded && <Checkbox checked={ids.has(row.id)} disabled={busy}
+                  onChange={on => toggle(row.id, on)} label={`Объединить «${row.title}»`} />}
+                <span className="break-words min-w-0"><SearchName title={row.title} query={search?.query} hint={search?.hits.get(row)}/></span>
+              </label>
+              {row.hasPlan && <CounterpartyPlanLink row={row} disabled={busy} />}
+            </div>
             <span className="hidden md:block w-[34%] min-w-0 text-muted"><MainCategory name={row.category} /></span>
             <button disabled={!row.count} onClick={() => onOpen(row)}
               title={row.count ? "Показать операции контрагента" : "У контрагента нет операций"} aria-label={`Операции «${row.title}»: ${formatNum(row.count)} ${pluralOps(row.count)}`}
@@ -280,8 +287,8 @@ function MatchSection<T extends MatchRow>({group, rows, kind, busy, onOpen, onMe
         </button>
       </div> : <div className="flex items-center justify-between gap-3 max-lg:flex-col">
         <div className="flex items-center gap-4 text-sm tabular-nums max-sm:gap-2 max-sm:text-xs" aria-live="polite">
-          <span>Выбрано: <strong>{formatNum(picked.length)}</strong> из {formatNum(rows.length)}</span>
-          <span className="text-muted border-l border-border pl-4 max-sm:pl-2">{formatNum(total)} {pluralOps(total)}</span>
+            <span>Выбрано: <strong>{formatNum(picked.length)}</strong> из {formatNum(rows.length)}</span>
+            <span className="text-muted border-l border-border pl-4 max-sm:pl-2">{formatNum(total)} {pluralOps(total)}</span>
         </div>
         <div className="flex gap-2 max-md:w-full max-md:max-w-md max-md:grid max-md:grid-cols-2">
           <CounterpartySelectionActions
@@ -345,7 +352,7 @@ export function CounterpartyMergeModal<T extends MatchRow>({ rows, similar, onCl
   onMerge: (keep: T, sources: T[]) => void;
 }) {
   const {ids, picked, keep, sources, moving, allSelected, toggleAll, toggle, choose} = useMergeSelection(rows, !similar);
-  const hasOperations = picked.some(r => r.count > 0);
+  const hasOperations = picked.some(r => r.count > 0 || r.hasPlan);
 
   return (
     <Modal onClose={onClose} width="xl">
@@ -367,11 +374,14 @@ export function CounterpartyMergeModal<T extends MatchRow>({ rows, similar, onCl
         </div>
         {rows.map(row => (
           <div key={row.id} className="flex items-center gap-2 py-2 border-t border-border text-sm">
-            <label className="flex-1 min-w-0 flex gap-2 items-center cursor-pointer">
-              <Checkbox checked={ids.has(row.id)} label={`Объединить «${row.title}»`}
-                onChange={on => toggle(row.id, on)} />
-              <span className="min-w-0 break-words">{row.title}</span>
-            </label>
+            <div className="flex flex-1 min-w-0 items-center gap-2 max-sm:flex-wrap max-sm:gap-y-1">
+              <label className="min-w-0 flex gap-2 items-center cursor-pointer">
+                <Checkbox checked={ids.has(row.id)} label={`Объединить «${row.title}»`}
+                  onChange={on => toggle(row.id, on)} />
+                <span className="min-w-0 break-words">{row.title}</span>
+              </label>
+              {row.hasPlan && <CounterpartyPlanLink row={row} />}
+            </div>
             <span className="tabular-nums text-muted">{formatNum(row.count)}</span>
             <label className="flex justify-center w-20 cursor-pointer py-1">
               <input type="radio" name="keep-merchant" className="w-4 h-4 accent-accent"
