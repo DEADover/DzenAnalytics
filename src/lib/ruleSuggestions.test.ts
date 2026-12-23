@@ -34,6 +34,15 @@ const fix = (p: Partial<Correction>): Correction => ({
 });
 
 describe("correctionsOf", () => {
+  it("учитывает части категории из карточки и массовой правки, включая снятие подкатегории", () => {
+    const t = tx({ category: "Транспорт", subcategory: "Такси", categoryFull: "Транспорт / Такси" });
+    expect(correctionsOf(t, { category: "Дом", subcategory: null }, 1)).toMatchObject([{ to: "Дом" }]);
+    expect(correctionsOf(t, { subcategory: "Метро" }, 1)).toMatchObject([{ to: "Транспорт / Метро" }]);
+    expect(correctionsOf(t, { subcategory: null }, 1)).toMatchObject([{ to: "Транспорт" }]);
+    const edited = { ...t, subcategory: "Метро" };
+    expect(correctionsOf(edited, { subcategory: "Метро" }, 2)).toEqual([]);
+    expect(correctionsOf(edited, { subcategory: "Такси" }, 2)).toMatchObject([{ to: "Транспорт / Такси" }]);
+  });
   it("смена категории — исправление по имени контрагента", () => {
     const t = tx();
     expect(correctionsOf(t, { category: "Уход за собой", categoryFull: "Уход за собой" }, 5)).toEqual([

@@ -13,7 +13,7 @@ import { applyRangeToggle } from "../lib/rangeSelection";
 import { Checkbox } from "./Checkbox";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { CounterpartyChangeReview, type MergeGroup } from "./CounterpartyChangeReview";
-import { CounterpartyDuplicates, CounterpartyMergeModal } from "./CounterpartyDuplicates";
+import { CounterpartyDuplicates, CounterpartyMergeModal, type MergeSelection } from "./CounterpartyDuplicates";
 import { CounterpartyLinkSettings } from "../pages/settings/CounterpartyLinkSettings";
 import { CounterpartySuggestion, type CounterpartyChoice, type CounterpartyAssignment } from "./CounterpartySuggestion";
 import { dupKey, pendingNames, applyCounterpartyExclusions, findCounterpartyMatches, suggestPayees, type PayeeSuggestion, type MatchRow, type MatchGroup } from "../lib/counterpartyMatches";
@@ -529,7 +529,7 @@ export function CounterpartyManager() {
 
   // Сохраняем состав операций и справочника до открытия подтверждения.
   // Пока видна отмена, ни одна часть действия не попадает в очередь.
-  async function changeDirectory(changes: CounterpartyChanges, summary: string, bulk = false) {
+  async function changeDirectory(changes: CounterpartyChanges, summary: string, bulk?: "exact" | "similar") {
     if (changing || adopting) return;
     if (!plans || !useCategoryRulesStore.getState().loaded) {
       toast("Загружаем планы и правила. Повторите действие через несколько секунд.", { aboveModal: true });
@@ -581,7 +581,7 @@ export function CounterpartyManager() {
           if (target) group.sources.push({ ...row, plans: mergePlans[row.id] ? countPlans({[row.id]: mergePlans[row.id]}) : 0 });
         }
         if (!await confirm({
-          title: bulk ? "Объединить одинаковые записи?" : pairs.length ? "Проверка объединения" : "Проверка перед удалением",
+          title: bulk === "similar" ? "Объединить похожие записи?" : bulk ? "Объединить одинаковые записи?" : pairs.length ? "Проверка объединения" : "Проверка перед удалением",
           fullWidthMessage: true,
           message: <CounterpartyChangeReview groups={[...groups.values()]} bulk={bulk} affected={affected}
             removed={pairs.length} moved={count} plans={countPlans(mergePlans)} ruleCount={related.length} />,
@@ -704,13 +704,16 @@ export function CounterpartyManager() {
     }
   }
 
-  function mergeAllGroups(groups: MatchGroup<Row>[]) {
-    const pairs = groups.flatMap(({ rows }) => {
-      const keep = rows[0];
-      return rows.filter(row => row !== keep).map(r => ({ id: r.id, survivorId: keep.id }));
-    });
+  function mergeAllGroups(groups: MergeSelection<Row>[], kind: "exact" | "similar") {
+    const rows = groups.flatMap(({keep, sources}) => [keep, ...sources]);
+    if (new Set(rows.map(r => r.id)).size !== rows.length || !rows.every(stillAvailable)) {
+      toast("Состав групп изменился. Проверьте записи перед объединением.");
+      return;
+    }
+    const pairs = groups.flatMap(({keep, sources}) =>
+      sources.map(r => ({ id: r.id, survivorId: keep.id })));
     if (!pairs.length) return;
-    void changeDirectory({ pairs }, `Объединение групп: ${formatNum(groups.length)}`, true);
+    void changeDirectory({ pairs }, `Объединение групп: ${formatNum(groups.length)}`, kind);
   }
 
   /**
@@ -951,7 +954,7 @@ export function CounterpartyManager() {
       )}
 
       {dupOnly && (
-        <CounterpartyDuplicates matches={matchingGroups} search={search} busy={changing || adopting || saving}
+        <CounterpartyDuplicates matches={matchingGroups} allSimilar={matches.similar} search={search} busy={changing || adopting || saving}
           onMark={mark}
           onOpen={openOperations} onMergeAll={mergeAllGroups}
           onTransfer={rows => setModal({kind: "transfer", rows})}

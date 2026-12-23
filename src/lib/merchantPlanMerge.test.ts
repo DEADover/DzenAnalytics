@@ -18,7 +18,7 @@ test("серия и её открытая дата считаются один �
   const moved = movePlans(cache, new Map([["a", "b"]]), new Map([["b", "Цель"]]), 123);
   const fields = {merchant: "b", payee: "Цель", changed: 123};
   expect(moved.reminders).toEqual([{...cache.reminders[0], ...fields}]);
-  expect(moved.markers).toEqual([{...cache.reminderMarkers[0], ...fields}]);
+  expect(moved.markers).toEqual([{...cache.reminderMarkers[0], ...fields}, {...cache.reminderMarkers[1], changed: 123}]);
   expect(pendingPlanSources(cache, {}, [MARKERS[1].id], refs).has("a")).toBe(true);
 });
 
@@ -29,8 +29,30 @@ test("при частичной отправке разрешён повтор, 
   expect(check(refs.a, "b")).toBe(false);
   expect(planVerifier({reminders, reminderMarkers: []})(refs.a, "b", "a")).toBe(false);
   const verify = (merchant: string) => planVerifier({
-    reminders, reminderMarkers: [{...MARKERS[0], merchant}],
+    reminders, reminderMarkers: [{...MARKERS[0], merchant}, cache.reminderMarkers[1]],
   });
   expect(verify("other")(refs.a, "b", "a")).toBe(false);
   expect(verify("b")(refs.a, "b")).toBe(true);
+});
+
+test("перед удалением проверяем также дату со своим контрагентом", () => {
+  const moved = movePlans(cache, new Map([["a", "b"]]), new Map([["b", "Цель"]]), 123);
+  const verify = (markers: typeof moved.markers) =>
+    planVerifier({reminders: moved.reminders, reminderMarkers: markers})(refs.a, "b");
+  expect(verify(moved.markers)).toBe(true);
+  expect(verify(moved.markers.slice(0, 1))).toBe(false);
+  expect(verify(moved.markers.map(m => ({...m, merchant: "b"})))).toBe(false);
+});
+
+test("дата без привязки остаётся в серии, отдельно переносимая дата не дублируется", () => {
+  const data = {...cache, reminderMarkers: [...cache.reminderMarkers,
+    {...MARKERS[2], id: "free", merchant: null, outcome: 27}, {...MARKERS[3], merchant: "other2"}]};
+  const targets = new Map([["a","b"],["other","c"]]);
+  const moved = movePlans(data, targets, new Map([["b","Б"],["c","В"]]), 123);
+  expect(moved.markers.map(m => m.merchant)).toEqual(["b","c",null]);
+  expect(moved.markers[2].outcome).toBe(27);
+  const approved = planRefs(data, new Set(targets.keys()));
+  const check = planVerifier({ reminders: moved.reminders, reminderMarkers: moved.markers }, targets);
+  expect(check(approved.a, "b")).toBe(true);
+  expect(check(approved.other, "c")).toBe(true);
 });

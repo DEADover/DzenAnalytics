@@ -15,7 +15,7 @@
 import type { Transaction } from "../types";
 import type { TransactionEdit } from "../store/useEditsStore";
 import type { RulePrefill } from "./ruleFromTransaction";
-import { allConditions, type CategoryRuleV2 } from "./ruleEngine";
+import { allConditions, joinCategoryFull, type CategoryRuleV2 } from "./ruleEngine";
 import { displayPayee } from "./format";
 import { NO_CATEGORY, isServiceCategory } from "./zenmoneyMap";
 
@@ -71,14 +71,18 @@ export function correctionsOf(before: Transaction, patch: TransactionEdit, at: n
     }
   }
 
-  if (patch.categoryFull !== undefined) {
-    const to = (patch.categoryFull ?? "").trim();
+  if (patch.categoryFull !== undefined || patch.category !== undefined || patch.subcategory !== undefined) {
+    // Карточка и массовая правка передают только изменённые части категории.
+    // В предыдущей локальной правке categoryFull тоже может остаться от исходной операции.
+    const from = joinCategoryFull(before.category, before.subcategory);
+    const sub = patch.subcategory === undefined ? before.subcategory : patch.subcategory;
+    const to = (patch.categoryFull ?? joinCategoryFull(patch.category ?? before.category, sub)).trim();
     const name = (patch.brand !== undefined ? (patch.brand ?? "").trim() : "") || oldName;
     if (
       to &&
       to !== NO_CATEGORY &&
       !isServiceCategory(to) &&
-      to !== (before.categoryFull ?? "") &&
+      to !== from &&
       name
     ) {
       out.push({ field: "category", key: name, statement, to, txId: before.id, at });

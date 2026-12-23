@@ -150,7 +150,7 @@ test("похожие без автовыбора, ручной выбор осн
   await showDirectoryView(page, "Дубли");
   await page.getByRole("button", { name: /^Похожие/ }).click();
   await expect(page.getByText("Совпадает основная часть названия")).toBeVisible();
-  await expect(page.getByText("Объединить все")).toHaveCount(0);
+  await expect(page.getByRole("button", {name: "Объединить все"})).toBeEnabled();
   const header = page.locator("[data-directory-summary]");
   await expect(header.getByRole("button", {pressed:true})).toHaveText(/^Похожие/);
   await expect(header).not.toContainText("На отмену");
@@ -212,6 +212,82 @@ test("проверка объединения разделяет итог и п�
   await page.keyboard.press("Escape");
   await expect(review).toHaveCount(0);
   expect(await merges(page)).toEqual({});
+  expect(zen.pushStarts).toBe(0);
+});
+
+test("похожие массово — поиск, исключение пары и перенос плана без операций", async ({page, zen}) => {
+  directory(zen, ["Перекрёсток", "Перекрёстк", "Маяк", "Маяк № 123", ...shops.slice(0, 2)], 5);
+  const original = zen.patchFull!;
+  const plan = {...REMINDERS[0], id: "plan-shop", merchant: "m-5"};
+  zen.patchFull = diff => ({...original(diff), reminder: [plan]});
+  await connectZen(page, path);
+  await setPushMode(page, "manual");
+  await showDirectoryView(page, "Дубли");
+  const groups = matchGroups(page);
+  await expect(groups).toHaveCount(3);
+  await groups.filter({hasText: "Маяк"}).getByRole("button", {name: /^Не объединять/}).click();
+  await expect(groups).toHaveCount(2);
+  await search(page).fill("PYATEROCHKA");
+  await page.getByRole("button", {name: "Объединить найденные"}).click();
+  await expect(dialog(page).getByRole("table")).toHaveCount(1);
+  await expect(dialog(page)).not.toContainText("Перекрёсток");
+  await page.keyboard.press("Escape");
+  await search(page).clear();
+  await expect(groups).toHaveCount(2);
+  if (shots) {
+    await expect(page.locator("[data-toast]")).toHaveCount(0);
+    await page.locator("[data-directory-summary]").locator("..").screenshot({path: shots + "/similar.png", animations:"disabled"});
+  }
+  await page.getByRole("button", {name: "Объединить все"}).click();
+  const review = dialog(page);
+  await expect(review).toContainText("2 группы");
+  await expect(review.getByRole("table")).toHaveCount(2);
+  await expect(review).not.toContainText("Маяк");
+  await expect(review).toContainText("Перенесём 1 операцию");
+  await expect(review.getByRole("table", {name: /Пятёрочка/})).toContainText("1 план");
+  if (shots) await review.screenshot({path:shots + "/similar-review.png", animations:"disabled"});
+  await review.getByRole("button", {name: "Объединить", exact:true}).click();
+  await page.mouse.move(0,0);
+  await expect.poll(() => merges(page), {timeout:12000}).toEqual({"m-1":"m-0","m-5":"m-4"});
+  const respond = zen.respond.bind(zen);
+  zen.respond = (body,token) => {
+    const result = respond(body,token);
+    if (body.forceFetch?.includes("reminder")) {
+      result.reminder = [{...plan, merchant: zen.pushes.length ? "m-4" : "m-5"}];
+    }
+    return result;
+  };
+  await sendDirectoryChanges(page);
+  expect(zen.pushes.flatMap(p => p.reminder ?? [])).toMatchObject([{id:plan.id,merchant:"m-4"}]);
+  expect(zen.pushes.flatMap(p => p.transaction ?? [])).toContainEqual(expect.objectContaining({id:"t-1", merchant:"m-0"}));
+});
+
+test("похожие массово — учитываем галочки и ручной выбор после смены вкладки", async ({page, zen}) => {
+  directory(zen, [...shops.slice(0, 3), "Перекрёсток", "Перекрёстк"]);
+  await connectZen(page, path);
+  await setPushMode(page, "manual");
+  await showDirectoryView(page, "Дубли");
+  const box = matchGroups(page).filter({hasText: shops[0]});
+  await box.getByLabel("Объединить «Пятёрочка»").check();
+  const selected = page.getByRole("button", {name:"Объединить выбранные"});
+  await expect(selected).toBeDisabled();
+  await box.getByLabel("Оставить «PYATEROCHKA 123»").check();
+  await page.getByRole("button", {name:/^Исключения/}).click();
+  await page.getByRole("button", {name:/^Похожие/}).click();
+  await expect(box.getByLabel("Оставить «PYATEROCHKA 123»")).toBeChecked();
+  await selected.click();
+  const review = dialog(page);
+  await expect(review.getByRole("table",{name:/PYATEROCHKA/})).toContainText("Пятёрочка");
+  await expect(review).not.toContainText("456");
+  await expect(review).not.toContainText("Перекрёсток");
+  await review.getByRole("button",{name:"Отмена"}).click();
+  expect(await merges(page)).toEqual({});
+  await groupCheckbox(matchGroups(page).filter({hasText:"Перекрёсток"})).check();
+  await selected.click();
+  await expect(review).toContainText("2 группы");
+  await review.getByRole("button",{name:"Объединить",exact:true}).click();
+  await page.mouse.move(0,0);
+  await expect.poll(() => merges(page),{timeout:12000}).toEqual({"m-0":"m-1","m-4":"m-3"});
   expect(zen.pushStarts).toBe(0);
 });
 
@@ -1284,6 +1360,12 @@ test("исключение одной пары в большой группе н
   const groups = matchGroups(page);
   await expect(groups.filter({ hasText: shops[0] })).not.toContainText(shops[1]);
   await expect(groups.filter({ hasText: shops[2] })).toHaveCount(2);
+  await expect(groups.getByText(/Есть общие записи/)).toHaveCount(2);
+  await expect(page.getByRole("button", {name:"Объединить все"})).toBeDisabled();
+  await search(page).fill("123");
+  await expect(groups).toHaveCount(1);
+  await expect(page.getByRole("button", {name:"Объединить найденные"})).toBeDisabled();
+  await search(page).clear();
   await page.getByRole("button", {name: /^Исключения/}).click();
   await page.getByRole("button", { name: "Снять отметку" }).click();
   await page.getByRole("button", {name: /^Похожие/}).click();
@@ -1750,6 +1832,7 @@ for (const both of [false, true]) {
     if (!both) {
       await group.getByText("Связан с планом").click();
       await expect(dialog(page).getByLabel("Контрагент")).toHaveValue("КОФЕЙНЯ");
+      await expect(dialog(page)).toBeFocused();
       await page.keyboard.press("Escape");
       await expect(dialog(page)).toHaveCount(0);
       await expect(checkedRows(group)).toHaveCount(2);

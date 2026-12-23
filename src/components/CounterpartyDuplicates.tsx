@@ -19,6 +19,7 @@ import { Modal, ModalBody, ModalFooter, ModalHeader } from "./Modal";
 import { useLazyList } from "../hooks/useLazyList";
 
 type Kind = "exact" | "similar" | "excluded";
+export type MergeSelection<T> = { keep: T; sources: T[] };
 
 // При поиске порядок строк может меняться, но ключ группы остаётся прежним.
 function groupKey({rows}: MatchGroup<MatchRow>) {
@@ -57,19 +58,30 @@ function useExclusionSelection(groups: MatchGroup<MatchRow>[]) {
 }
 
 export function CounterpartyDuplicates<T extends MatchRow>({
-  matches: filtered, search, busy, onMerge, onTransfer, onMergeAll, onOpen, onMark,
+  matches: filtered, allSimilar, search, busy, onMerge, onTransfer, onMergeAll, onOpen, onMark,
 }: {
   matches: Record<Kind, MatchGroup<T>[]>;
+  allSimilar: MatchGroup<T>[];
   search: DirectorySearch | null;
   busy: boolean;
   onMerge: (keep: T, sources: T[]) => void;
   onTransfer: (rows: T[]) => void;
-  onMergeAll: (groups: MatchGroup<T>[]) => void;
+  onMergeAll: (groups: MergeSelection<T>[], kind: "similar" | "exact") => void;
   onOpen: (row: T) => void;
   onMark: (pairs: CounterpartyPair[], different: boolean) => void;
 }) {
   const query = search?.query ?? "";
-  const mergeable = filtered.exact.filter(group => group.total > 0 || group.rows.some(row => row.hasPlan));
+  // Поиск и ленивая отрисовка не должны менять ни выбор, ни состав конфликтов.
+  const [choices, setChoices] = useState(new Map<string, MergeChoice>());
+  const conflicts = useMemo(() => {
+    const seen = new Set<string>();
+    const repeated = new Set<string>();
+    for (const group of allSimilar) for (const {id} of group.rows) {
+      if (seen.has(id)) repeated.add(id);
+      seen.add(id);
+    }
+    return new Set(allSimilar.filter(g => g.rows.some(r => repeated.has(r.id))));
+  }, [allSimilar]);
   const initialKind = filtered.exact.length ? "exact"
     : filtered.similar.length || !filtered.excluded.length ? "similar" : "excluded";
   const [kind, setKind] = useState<Kind>(initialKind);
@@ -81,6 +93,21 @@ export function CounterpartyDuplicates<T extends MatchRow>({
   }
   const [choosing, setChoosing] = useState<MatchGroup<T> | null>(null);
   const groups = filtered[kind];
+  const selectedOnly = kind === "similar" && choices.size > 0 && groups.some(g => choices.has(groupKey(g)));
+  const mergeable = useMemo(() => {
+    const result: MergeSelection<T>[] = [];
+    if (kind === "excluded") return result;
+    for (const group of groups) {
+      if (kind === "similar" && conflicts.has(group)) continue;
+      const choice = selectedOnly ? choices.get(groupKey(group)) : initialChoice(group.rows);
+      if (!choice) continue;
+      const {keep, sources, picked} = mergeRows(group.rows, choice);
+      if (keep && sources.length && picked.some(row => row.count || row.hasPlan)) {
+        result.push({keep, sources});
+      }
+    }
+    return result;
+  }, [groups, kind, conflicts, choices, selectedOnly]);
   const selection = useExclusionSelection(kind === "excluded" ? groups : []);
   const selectedCount = selection.picked.length;
   // При объединении и автоотправке не размонтируем уже открытые группы ниже первой страницы.
@@ -107,12 +134,13 @@ export function CounterpartyDuplicates<T extends MatchRow>({
       detail={filtered.excluded.length > 0 && formatNum(filtered.excluded.length) + " " +
         pluralRu(filtered.excluded.length, ["исключение", "исключения", "исключений"])}
       actions={
-        kind === "exact" && (
-          <button onClick={() => onMergeAll(mergeable)} disabled={busy || !mergeable.length}
-            title={mergeable.length ? "Объединить одинаковые записи в группах с операциями или планами" : "Нет доступных групп для объединения"}
-            className="btn-primary text-xs px-2.5 py-1.5 max-sm:p-1.5 disabled:opacity-40 disabled:cursor-not-allowed">
+        kind !== "excluded" && (
+          <button onClick={() => onMergeAll(mergeable, kind)} disabled={busy || !mergeable.length}
+            title={mergeable.length ? `Проверить объединение групп (${mergeable.length})` : "Нет доступных групп для объединения"}
+            className={clsx("btn-primary text-xs px-2.5 py-1.5 max-sm:p-1.5 disabled:opacity-40 disabled:cursor-not-allowed",
+              kind === "similar" && "md:min-w-48 max-md:p-1.5")}>
             <Combine className="w-4 h-4" />
-            <span className="max-sm:sr-only">{query.trim() ? "Объединить найденные" : "Объединить все"}</span>
+            <span className={kind === "similar" ? "max-md:sr-only" : "max-sm:sr-only"}>{selectedOnly ? "Объединить выбранные" : query.trim() ? "Объединить найденные" : "Объединить все"}</span>
           </button>
         )
       }>
@@ -139,6 +167,14 @@ export function CounterpartyDuplicates<T extends MatchRow>({
         const rows = first && first !== g.rows[0] ? [first, ...g.rows.filter(r => r !== first)] : g.rows;
         const id = groupKey(g);
         return <MatchSection key={kind + id} search={search}
+          conflict={kind === "similar" && conflicts.has(g)}
+          choice={kind === "similar" ? choices.get(id) : undefined}
+          onChoice={kind === "similar" ? choice => setChoices(previous => {
+            const next = new Map(previous);
+            if (choice.ids.size) next.set(id, choice);
+            else next.delete(id);
+            return next;
+          }) : undefined}
           group={g} rows={rows} kind={kind} busy={busy} onOpen={onOpen} onMerge={onMerge} onTransfer={onTransfer}
           checked={selection.ids.has(id)} onToggle={shift => selection.toggle(id, shift)}
           onRestore={() => onMark([pairOf(g)], false)}
@@ -168,9 +204,13 @@ export function CounterpartyDuplicates<T extends MatchRow>({
   );
 }
 
-function useMergeSelection<T extends MatchRow>(rows: T[], initial: boolean) {
-  const [ids, setIds] = useState(() => new Set(initial ? rows.map(r => r.id) : []));
-  const [manualId, setManualId] = useState<string | null>(null);
+type MergeChoice = { ids: Set<string>; manualId: string | null };
+
+function initialChoice(rows: MatchRow[]): MergeChoice {
+  return { ids: new Set(rows.map(r => r.id)), manualId: null };
+}
+
+function mergeRows<T extends MatchRow>(rows: T[], {ids, manualId}: MergeChoice) {
   const picked = rows.filter(r => ids.has(r.id));
   const primary = manualId ?? ids.values().next().value;
   let keep = picked.find(r => r.id === primary) ?? picked[0];
@@ -179,32 +219,42 @@ function useMergeSelection<T extends MatchRow>(rows: T[], initial: boolean) {
     keep = picked.reduce((best, row) => row.count > best.count ? row : best, keep);
   }
   const sources = picked.filter(r => r !== keep);
+  return {keep, picked, sources};
+}
+
+function useMergeSelection<T extends MatchRow>(rows: T[], initial: boolean, choice?: MergeChoice,
+  onChoice?: (next: MergeChoice) => void) {
+  const [local, setLocal] = useState(() => initialChoice(initial ? rows : []));
+  const state = choice ?? local;
+  const update = onChoice ?? setLocal;
+  const {ids, manualId} = state;
+  const {keep, picked, sources} = mergeRows(rows, state);
   const moving = sources.reduce((n, r) => n + r.count, 0);
   const allSelected = picked.length === rows.length;
   function clear() {
-    setIds(new Set());
-    setManualId(null);
+    update(initialChoice([]));
   }
   function toggleAll() {
     if (allSelected) clear();
-    else setIds(new Set([...ids, ...rows.map(r => r.id)]));
+    else update({ ids: new Set([...ids, ...rows.map(r => r.id)]), manualId });
   }
   function toggle(id: string, on: boolean) {
     const next = new Set(ids);
     if (on) next.add(id);
     else next.delete(id);
-    setIds(next);
-    if (!on && manualId === id) setManualId(null);
+    update({ ids: next, manualId: !on && manualId === id ? null : manualId });
   }
   function choose(id: string) {
-    setManualId(id);
-    setIds(new Set(ids).add(id));
+    update({ ids: new Set(ids).add(id), manualId: id });
   }
   return {ids, picked, keep, sources, moving, allSelected, clear, toggleAll, toggle, choose};
 }
 
-function MatchSection<T extends MatchRow>({group, rows, search, kind, busy, onOpen, onMerge, onTransfer, onExclude, onRestore, checked, onToggle}: {
+function MatchSection<T extends MatchRow>({group, rows, search, kind, busy, choice, onChoice, conflict, onOpen, onMerge, onTransfer, onExclude, onRestore, checked, onToggle}: {
   search: DirectorySearch | null;
+  conflict: boolean;
+  choice?: MergeChoice;
+  onChoice?: (next: MergeChoice) => void;
   group: MatchGroup<T>; rows: T[]; kind: Kind; busy: boolean;
   onOpen: (row: T) => void; onMerge: (keep: T, sources: T[]) => void;
   onTransfer: (rows: T[]) => void;
@@ -213,7 +263,7 @@ function MatchSection<T extends MatchRow>({group, rows, search, kind, busy, onOp
 }) {
   const radio = useId();
   const excluded = kind === "excluded";
-  const {ids, picked, keep, sources, moving, allSelected, clear, toggleAll, toggle, choose} = useMergeSelection(group.rows, false);
+  const {ids, picked, keep, sources, moving, allSelected, clear, toggleAll, toggle, choose} = useMergeSelection(group.rows, false, choice, onChoice);
   const total = picked.reduce((sum, row) => sum + row.count, 0);
   const empty = !total && !picked.some(r => r.hasPlan);
   const actionsDisabled = busy || empty;
@@ -239,6 +289,7 @@ function MatchSection<T extends MatchRow>({group, rows, search, kind, busy, onOp
           <span className="size-1.5 rounded-full bg-current" />{confidenceLabels[level]} уверенность
         </span>
         <span className="break-words">{group.reason}</span>
+        {conflict && <span className="text-warn">Есть общие записи с другой группой. Объедините отдельно.</span>}
         {group.support && <span className="text-muted">{group.support}</span>}
       </div>}
       <div className={excluded ? "flex-1 min-w-0" : "rounded-lg border border-border overflow-hidden"}>

@@ -27,7 +27,8 @@ import { operationError, operationStatus, savedOperationsText } from "./noticeTe
 import { formatNum } from "./format";
 import { useDisplayStore } from "../store/useDisplayStore";
 import { useZenmoneyStore } from "../store/useZenmoneyStore";
-import { toast } from "../store/useToastStore";
+import { toast, useToastStore } from "../store/useToastStore";
+import { beginRuleHintCheck } from "../store/useRuleHintsStore";
 import { pluralOps, pluralRu } from "./plural";
 import { snapshotStores } from "./storeSnapshot";
 import { useTagEditsStore } from "../store/useTagEditsStore";
@@ -263,6 +264,8 @@ async function saveEdits(ids: string[], patch: TransactionEdit, commentAppend?: 
   }
   const patchIds = Object.keys(patches);
   const saved = edits.snapshot(patchIds);
+  const checkHints = patchIds.length && (patch.brand || patch.category || patch.categoryFull || patch.subcategory !== undefined)
+    ? beginRuleHintCheck() : null;
   const restore = async () => {
     if (patchIds.length) await edits.restore(saved);
     if (before.length) await addMany(before);
@@ -276,9 +279,11 @@ async function saveEdits(ids: string[], patch: TransactionEdit, commentAppend?: 
     if (added || before.length) await restore();
     throw error;
   }
+  const hints = checkHints?.();
   const undo = async () => {
     if (added || before.length) await zenExclusive(restore);
     else await restore();
+    await hints?.undo().catch(() => { /* Операция уже восстановлена. */ });
     await useDataStore.getState().refresh();
   };
 
@@ -288,6 +293,14 @@ async function saveEdits(ids: string[], patch: TransactionEdit, commentAppend?: 
     detail: operationDetail(), undo,
     undoMessage: seen ? "Отметка о просмотре снята" : n === 1 ? "Изменение отменено" : "Изменения отменены",
   });
+  if (hints) {
+    const notice = useToastStore.getState().toast;
+    void hints.suggestion().then(rule => {
+      if (rule && notice && notice === useToastStore.getState().toast) {
+        useToastStore.setState({ toast: { ...notice, rule, duration: notice.undo ? notice.duration : 8000 } });
+      }
+    }).catch(() => { /* Ошибка чтения подсказок не мешает сохранению операции. */ });
+  }
   await useDataStore.getState().refresh();
   return true;
 }

@@ -16,7 +16,7 @@ async function fixCategory(page: import("@playwright/test").Page, payee: string,
       const { useEditsStore } = (await store("useEditsStore")) as { useEditsStore: Edits };
       const ids = useDataStore.getState().transactions.filter((t) => t.payee === payee).slice(0, count).map((t) => t.id);
       for (const id of ids) {
-        await useEditsStore.getState().setEdit(id, { category: to, subcategory: null, categoryFull: to });
+        await useEditsStore.getState().setEdit(id, { category: to, subcategory: null });
       }
     },
     { payee, count, to }
@@ -72,4 +72,68 @@ test("подсказку можно скрыть и вернуть «Отмен�
   await page.reload();
   await expect(page.getByRole("button", { name: "Добавить", exact: true })).toBeVisible();
   await expect(card).toHaveCount(0);
+});
+
+async function openRides(page: import("@playwright/test").Page) {
+  await connectZen(page, "/transactions");
+  await setPushMode(page, "manual");
+  await page.getByRole("button", { name: "Всё", exact: true }).click();
+  const search = page.getByRole("combobox", { name: /Фильтр: получатель/ });
+  await search.fill("Яндекс Go");
+  await search.press("Enter");
+  const rides = page.getByText("Яндекс Go", { exact: true });
+  await expect(rides.nth(2)).toBeVisible();
+
+  return async (i: number) => {
+    const row = rides.nth(i).locator("xpath=ancestor::*[.//button[@aria-label='Изменить операцию']][1]");
+    await row.hover();
+    await row.getByRole("button", { name: "Изменить операцию" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByText(/Такси/).first().click();
+    await page.getByPlaceholder("Поиск категории").fill("Дом");
+    await page.getByRole("option").filter({ hasText: /^Дом$/ }).first().click();
+    await dialog.getByRole("button", { name: "Сохранить", exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(row).toContainText("Дом");
+    return row;
+  };
+}
+
+test("три сохранения в карточках открывают подсказку с черновиком правила", async ({ page }) => {
+  const change = await openRides(page);
+  for (let i = 0; i < 3; i++) await change(i);
+  const notice = page.locator("[data-toast]");
+  await expect(notice).toContainText("Яндекс Go → Дом");
+  await expect(notice.getByRole("button", { name: "Отменить" })).toBeVisible();
+  if (process.env.E2E_SHOTS) await notice.screenshot({ path: process.env.E2E_SHOTS + "/rule-toast.png" });
+  await notice.getByRole("button", { name: "Создать правило" }).click();
+  await expect(page).toHaveURL(/\/rules$/);
+  const editor = page.getByRole("dialog");
+  await expect(editor.locator('input[value="Яндекс Go"]').first()).toBeVisible();
+  await expect(editor.getByText("Дом").first()).toBeVisible();
+  await page.reload();
+  const card = page.locator("[data-rule-suggestions]");
+  await expect(card).toContainText("Контрагент: Яндекс Go → Категория: Дом");
+  await expect(card).toContainText("Исправляли вручную: 3 раза");
+  if (process.env.E2E_SHOTS) await card.screenshot({ path: process.env.E2E_SHOTS + "/card-hints.png" });
+});
+
+test("отмена убирает третью правку из журнала, четвёртая не дублирует предложение", async ({ page }) => {
+  const change = await openRides(page);
+  const notice = page.locator("[data-toast]");
+  const offer = notice.getByRole("button", { name: "Создать правило" });
+  await change(0);
+  await change(1);
+  await expect(offer).toHaveCount(0);
+  const third = await change(2);
+  await expect(offer).toBeVisible();
+  await notice.getByRole("button", { name: "Отменить" }).click();
+  await expect(third).toContainText("Такси");
+  await change(2);
+  await expect(offer).toBeVisible();
+  await change(3);
+  await expect(notice).toContainText("Операция изменена");
+  await expect(offer).toHaveCount(0);
+  await page.goto("/rules");
+  await expect(page.locator("[data-rule-suggestions]")).toContainText("Исправляли вручную: 4 раза");
 });

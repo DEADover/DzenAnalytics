@@ -1,3 +1,4 @@
+import type { RuleSuggestion } from "../lib/ruleSuggestions";
 import { create } from "zustand";
 import { useDisplayStore } from "./useDisplayStore";
 import { holdPush, releasePush } from "../lib/pushHold";
@@ -20,6 +21,7 @@ export interface Toast {
   /** Что именно вернулось после нажатия «Отменить». */
   undoMessage?: string;
   detail?: string;
+  rule?: RuleSuggestion;
   /** Для возврата уже отменённых правок кнопка называется «Восстановить». */
   restoreMessage?: string;
   /** Отложенная запись разрешена только после закрытия плашки без отмены. */

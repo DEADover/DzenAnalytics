@@ -84,7 +84,7 @@ export function DeletionTable({ rows }: { rows: Source[] }) {
 
 interface ReviewProps {
   groups: MergeGroup[];
-  bulk: boolean;
+  bulk?: "exact" | "similar";
   removed: number;
   moved: number;
   plans: number;
@@ -96,14 +96,17 @@ export function CounterpartyChangeReview({ groups, bulk, removed, moved, plans, 
   return (
     <div className="space-y-3">
       {!groups.length && <DeletionTable rows={affected} />}
-      {bulk && <p className="text-muted">
+      {bulk === "similar" && <p className="text-muted">
+        Проверьте, что записи в каждой группе относятся к одному контрагенту.
+      </p>}
+      {bulk === "exact" && <p className="text-muted">
         В каждой группе оставим запись с наибольшим числом операций. Пропустим похожие названия и группы без операций и планов.
       </p>}
       {groups.length > 0 && (bulk || removed > 1) && (
         <div className="flex flex-wrap gap-x-4 gap-y-1 font-medium tabular-nums">
           {bulk && <span>{formatNum(groups.length)} {pluralRu(groups.length, ["группа", "группы", "групп"])}</span>}
           <span>Удалим {formatNum(removed)} {pluralRu(removed, ["запись", "записи", "записей"])}</span>
-          <span>Перенесём {operations(moved)}</span>
+          <span>Перенесём {formatNum(moved)} {pluralRu(moved, ["операцию", "операции", "операций"])}</span>
         </div>
       )}
       {plans > 0 && <p className="text-sm">

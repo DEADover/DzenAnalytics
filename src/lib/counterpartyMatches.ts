@@ -1,8 +1,7 @@
 import type { Transaction } from "../types";
 import { queryMatcher } from "./keyboardLayout";
 
-/** Поиск предлагает группы. Только совпадения исходных названий допустимы
- * для массового объединения, остальные всегда требуют выбора человеком. */
+/** Поиск предлагает группы. Группы похожих записей могут пересекаться после исключений. */
 export interface MatchRow {
   id: string;
   title: string;

@@ -1,7 +1,8 @@
 import { create } from "zustand";
 import * as db from "../lib/db";
 import { serialQueue } from "../lib/serialQueue";
-import { appendCorrections, type Correction } from "../lib/ruleSuggestions";
+import { migrateRule, type StoredRule } from "../lib/ruleEngine";
+import { appendCorrections, buildRuleSuggestions, SUGGEST_MIN_COUNT, type Correction } from "../lib/ruleSuggestions";
 
 /**
  * Журнал ручных исправлений категории и контрагента — для подсказок правил
@@ -81,3 +82,39 @@ export const useRuleHintsStore = create<State>((set, get) => ({
       set({ dismissed });
     }),
 }));
+
+// Поставить снимок в очередь до записи правок и второй сразу после неё.
+// Даже при массовом изменении сравниваем только два итоговых состояния.
+export function beginRuleHintCheck() {
+  const snapshot = () => queue(async () => {
+    const state = useRuleHintsStore.getState();
+    return state.loaded ? state.log : parse(await db.loadJSON(KEY)).log;
+  }).catch(() => null);
+  const before = snapshot();
+  return () => {
+    const after = snapshot();
+    return {
+      async suggestion() {
+        const [prev, next] = await Promise.all([before, after]);
+        if (!prev || !next || prev === next || next.length < SUGGEST_MIN_COUNT) return;
+        const hidden = new Set(useRuleHintsStore.getState().dismissed);
+        // Для уведомления статистика по всей базе операций не нужна.
+        const existing = new Set(buildRuleSuggestions(prev, [], [], hidden).map(s => s.id));
+        const candidates = buildRuleSuggestions(next, [], [], hidden).filter(s => !existing.has(s.id));
+        if (!candidates.length) return;
+        const rules = (await db.loadJSON<StoredRule[]>("categoryRules") ?? []).map(migrateRule);
+        return buildRuleSuggestions(next, rules, [], hidden).find(s => !existing.has(s.id));
+      },
+      async undo() {
+        const [prev, next] = await Promise.all([before, after]);
+        if (!prev || !next || prev === next) return;
+        await queue(async () => {
+          const state = useRuleHintsStore.getState();
+          if (state.log !== next) return;
+          await db.saveJSON(KEY, { log: prev, dismissed: state.dismissed });
+          useRuleHintsStore.setState({ log: prev });
+        });
+      },
+    };
+  };
+}

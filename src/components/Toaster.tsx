@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, Check, Undo2, X } from "lucide-react";
+import { AlertTriangle, Check, Lightbulb, Undo2, X } from "lucide-react";
+import { pluralRu } from "../lib/plural";
+import { useSmoothNavigate } from "../hooks/useSmoothNavigate";
+import { setPendingRulePrefill } from "../lib/ruleFromTransaction";
 import { useToastStore, type Toast } from "../store/useToastStore";
 import { popSurfaceProps, usePresence } from "../hooks/usePresence";
 
@@ -23,6 +26,7 @@ const TICK_MS = 100;
  * ⌘Z (Ctrl+Z) вне полей ввода — то же «Отменить».
  */
 export function Toaster() {
+  const navigate = useSmoothNavigate();
   const current = useToastStore((s) => s.toast);
   const undoing = useToastStore((s) => s.undoing);
   const dismiss = useToastStore((s) => s.dismiss);
@@ -36,9 +40,9 @@ export function Toaster() {
   const [left, setLeft] = useState(current?.duration ?? 0);
   if (current && current !== shown) {
     setShown(current);
-    setLeft(current.duration);
+    if (current.id !== shown?.id || !current.undo) setLeft(current.duration);
     // Прежняя плашка снята из-под курсора — «уход мыши» она уже не получит.
-    setHover(false);
+    if (current.id !== shown?.id) setHover(false);
   }
   const { mounted, closing } = usePresence(!!current);
 
@@ -90,49 +94,71 @@ export function Toaster() {
           if (event.pointerType === "mouse" && !hover) setHover(true);
         }}
         onPointerLeave={() => setHover(false)}
-        className="pointer-events-auto flex items-center gap-3 rounded-xl border border-border bg-panel shadow-xl pl-3 pr-1.5 py-1.5 text-sm text-text max-w-[min(30rem,100%)]"
+        className="pointer-events-auto rounded-xl border border-border bg-panel shadow-xl pl-3 pr-1.5 py-1.5 text-sm text-text max-w-[min(30rem,100%)]"
       >
-        {shown.undo && <Countdown left={Math.max(0, left)} total={shown.duration} paused={hover} />}
-        {/* Итог — значком тона, как прежде у плашки синхронизации в шапке. */}
-        {!shown.undo && shown.tone === "ok" && (
-          <Check className="w-4 h-4 shrink-0 text-income" aria-hidden />
-        )}
-        {!shown.undo && shown.tone === "err" && (
-          <AlertTriangle className="w-4 h-4 shrink-0 text-expense" aria-hidden />
-        )}
-        <span className={`min-w-0 [overflow-wrap:anywhere] py-1 ${shown.undo || shown.tone ? "" : "pl-0.5"}`}>
-          {shown.text}
-          {shown.detail && <span className="block text-xs text-muted">{shown.detail}</span>}
-        </span>
-        {shown.action && (
-          <button type="button" className="btn-ghost text-sm text-accent shrink-0"
-            onClick={() => {
-              dismiss(shown.id);
-              shown.action?.run();
-            }}>
-            {shown.action.label}
-          </button>
-        )}
-        {shown.undo && (
-          <button
+        <div className="flex items-center gap-3">
+          {shown.undo && <Countdown left={Math.max(0, left)} total={shown.duration} paused={hover} />}
+          {/* Итог — значком тона, как прежде у плашки синхронизации в шапке. */}
+          {!shown.undo && shown.tone === "ok" && (
+            <Check className="w-4 h-4 shrink-0 text-income" aria-hidden />
+          )}
+          {!shown.undo && shown.tone === "err" && (
+            <AlertTriangle className="w-4 h-4 shrink-0 text-expense" aria-hidden />
+          )}
+          <span className={`min-w-0 [overflow-wrap:anywhere] py-1 ${shown.undo || shown.tone ? "" : "pl-0.5"}`}>
+            {shown.text}
+            {shown.detail && <span className="block text-xs text-muted">{shown.detail}</span>}
+          </span>
+          {shown.action && (
+            <button type="button" className="btn-ghost text-sm text-accent shrink-0"
+              onClick={() => {
+                dismiss(shown.id);
+                shown.action?.run();
+              }}>
+              {shown.action.label}
+            </button>
+          )}
+          {shown.undo && (
+            <button
+              type="button"
+              className="btn-ghost text-sm shrink-0"
+              onClick={() => void runUndo()}
+              disabled={undoing}
+              title={`${undoLabel} (⌘Z или Ctrl+Z)`}
+            >
+              <Undo2 className="w-3.5 h-3.5" aria-hidden />
+              {undoLabel}
+            </button>
+          )}
+          {!shown.onDismiss && <button
             type="button"
-            className="btn-ghost text-sm shrink-0"
-            onClick={() => void runUndo()}
-            disabled={undoing}
-            title={`${undoLabel} (⌘Z или Ctrl+Z)`}
+            className="btn-icon btn-icon-sm shrink-0"
+            onClick={() => dismiss(shown.id)}
+            aria-label="Закрыть"
           >
-            <Undo2 className="w-3.5 h-3.5" aria-hidden />
-            {undoLabel}
-          </button>
+            <X className="w-3.5 h-3.5" aria-hidden />
+          </button>}
+        </div>
+        {shown.rule && (
+          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-border pt-2 pb-1 pr-1.5">
+            <div className="flex min-w-0 flex-1 basis-36 items-center gap-2">
+              <Lightbulb className="size-4 shrink-0 text-accent" aria-hidden />
+              <div className="min-w-0">
+                <div className="text-xs text-muted">{shown.rule.field === "category" ? "Меняли категорию" : "Меняли имя"} {shown.rule.count} {pluralRu(shown.rule.count, ["раз", "раза", "раз"])}</div>
+                <div className="line-clamp-2 [overflow-wrap:anywhere]">{shown.rule.matchValue} → {shown.rule.to}</div>
+              </div>
+            </div>
+            <button type="button" className="btn-primary text-sm ml-auto" disabled={!current || undoing}
+              onClick={() => {
+                if (!shown.rule || useToastStore.getState().toast !== shown) return;
+                setPendingRulePrefill(shown.rule.draft);
+                dismiss(shown.id);
+                navigate("/rules");
+              }}>
+              Создать правило
+            </button>
+          </div>
         )}
-        {!shown.onDismiss && <button
-          type="button"
-          className="btn-icon btn-icon-sm shrink-0"
-          onClick={() => dismiss(shown.id)}
-          aria-label="Закрыть"
-        >
-          <X className="w-3.5 h-3.5" aria-hidden />
-        </button>}
       </div>
     </div>
   );

@@ -1743,7 +1743,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       const approved = queuedDirectory.mergePlans ?? {};
       const currentRefs = planRefs(cache, new Set(Object.keys(queuedDirectory.merges)));
       const pendingPlans = pendingPlanSources(cache, planActions, plannedQueue.map(p => p.id), approved);
-      const verifyPlans = planVerifier(cache);
+      const verifyPlans = planVerifier(cache, new Map(Object.entries(queuedDirectory.merges)));
       const planSkips: {id: string; reason: string}[] = [];
       const cpEdits = {
         ...queuedDirectory,
@@ -1756,7 +1756,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
           const refs = approved[id];
           const live = currentRefs[id];
           const pending = pendingPlans.has(id);
-          if (!pending && (!refs || verifyPlans(refs, target, id)) &&
+          if (verified && !pending && (!refs || verifyPlans(refs, target, id)) &&
               (!live || (refs && live.rules.every(key => refs.rules.includes(key)) &&
                 live.dates.every(([key]) => refs.dates.some(([k]) => k === key))))) return true;
           planSkips.push({id, reason: pending ? PLAN_PENDING : PLAN_CHANGED});
@@ -2278,7 +2278,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
           try {
             const fresh = await retryTransient(() => fetchDiff(token, nextCache.serverTimestamp, undefined,
               ["reminder", "reminderMarker"]));
-            const confirmedPlans = planVerifier({reminders: fresh.reminder, reminderMarkers: fresh.reminderMarker});
+            const confirmedPlans = planVerifier({reminders: fresh.reminder, reminderMarkers: fresh.reminderMarker}, cpMerge.survivors);
             nextCache = await applyDiffWithPlans(nextCache, fresh, readPlans, {
               replaceMarkers: Array.isArray(fresh.reminderMarker),
             });
