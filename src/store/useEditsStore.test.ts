@@ -34,6 +34,50 @@ describe("useEditsStore: подтверждение отправки", () => {
   beforeEach(() => setEditBaseSource(() => () => original));
   afterEach(() => setEditBaseSource(() => () => undefined));
 
+  it("смена привязки между тёзками в облаке требует нового выбора даже после разрешения конфликта", async () => {
+    const first = { ...original, brand: "Кафе", originalMerchantId: "m1" };
+    setEditBaseSource(() => () => first);
+    await state().setEditEach({ x: { brand: "Лавка" } }, "user", "target");
+    const other = { ...first, originalMerchantId: "m2" };
+    await state().compareWithServer(() => other, true);
+    const conflict = state().bases.x.conflict;
+    expect(conflict?.fields).toContain("brand");
+    await state().resolveConflict("x", "local", conflict!, state().edits.x);
+    await state().hydrate();
+    await state().compareWithServer(() => other, true);
+    expect(state().bases.x.conflict).toBeUndefined();
+    await state().compareWithServer(() => first, false);
+    expect(state().bases.x.conflict?.fields).toContain("brand");
+  });
+
+  it.each(["Кафе", "Лавка"])("при ответе на отправку оставляет новый выбор ID для «%s»", async brand => {
+    await state().setEditEach({ x: { brand: "Кафе" } }, "user", "m1");
+    const sent = state();
+    await state().setEditEach({ x: { brand } }, "user", "m2");
+    await state().acknowledge(["x"], sent.edits, sent.bases);
+    await state().hydrate();
+    const server = { ...original, brand: "Кафе", originalMerchantId: "m1" };
+    await state().compareWithServer(() => server, true);
+    expect(state().edits.x).toEqual({ brand });
+    expect(state().bases.x.brand?.selectedMerchantId).toBe("m2");
+    expect(state().bases.x.conflict).toBeUndefined();
+  });
+
+  it("при совпадении имён проверяет ID и сохраняет выбор после разрешения конфликта", async () => {
+    await state().setEditEach({x: {brand: "Кафе"}}, "user", "m2");
+    const other = { ...original, brand: "Кафе", originalMerchantId: "other" };
+    await state().compareWithServer(() => other, true);
+    expect(state().edits.x).toEqual({brand: "Кафе"});
+    const conflict = state().bases.x.conflict!;
+    expect(conflict.cloud.brand).toBe("Кафе");
+    await state().resolveConflict("x", "local", conflict, state().edits.x);
+    await state().compareWithServer(() => other, true);
+    expect(state().bases.x.brand?.selectedMerchantId).toBe("m2");
+    expect(state().bases.x.conflict).toBeUndefined();
+    await state().compareWithServer(() => ({...other, originalMerchantId: "m2"}), true);
+    expect(state().edits).toEqual({});
+  });
+
   it("после перезагрузки различает собственную отправку и следующую правку с телефона", async () => {
     await state().setEdit("x", { comment: "Первая", amount: 12 }, "rule");
     const sent = state().edits;

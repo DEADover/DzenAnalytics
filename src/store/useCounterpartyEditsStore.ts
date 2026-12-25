@@ -15,6 +15,10 @@ import { type MergePlans, planRefs, pendingPlanSources, PLAN_PENDING, PLAN_CHANG
 import { loadPlannedDeletions } from "./usePlannedDeletionsStore";
 import { plannedCounterparties, PLAN_BLOCK } from "../lib/unusedCounterparties";
 import { loadZenCache } from "../lib/zenmoneyCache";
+import { loadDrafts } from "./useDraftsStore";
+import { loadDeletedPayloads } from "./useDeletedPayloadsStore";
+import { EDIT_STORE_KEYS, type TransactionEdit } from "./useEditsStore";
+import type { EditBases } from "../lib/editBases";
 import { loadPlanActions } from "./usePlanActionsStore";
 import { create } from "zustand";
 import * as db from "../lib/db";
@@ -37,6 +41,23 @@ export interface NewCounterparty {
   /** Fresh client-minted uuid — becomes the Zenmoney merchant id on push. */
   id: string;
   title: string;
+}
+
+// Цель могла понадобиться отдельной операции или плану уже после объединения.
+async function hasPendingLinks(target: NewCounterparty) {
+  const [drafts, deleted, plans, edits, bases] = await Promise.all([
+    loadDrafts(), loadDeletedPayloads(), loadPlanActions(),
+    db.loadJSON<Record<string, TransactionEdit>>(EDIT_STORE_KEYS[0]),
+    db.loadJSON<EditBases>(EDIT_STORE_KEYS[2]),
+  ]);
+  return Object.values(drafts).some(t => t.merchant === target.id) ||
+    Object.values(deleted).some(t => t.merchant === target.id) ||
+    plannedCounterparties({}, plans).has(target.id) ||
+    Object.entries(edits ?? {}).some(([id, edit]) => {
+      const brand = bases?.[id]?.brand;
+      const pin = brand?.selectedMerchantId ?? brand?.exactMerchantId;
+      return pin ? pin === target.id : edit.brand?.trim() === target.title.trim();
+    });
 }
 
 interface Persisted {
@@ -186,6 +207,10 @@ export const useCounterpartyEditsStore = create<State>((set, get) => {
       if (!s.deleted.includes(id) && !wasMerged) return;
       const cleanup = { ...s.cleanup };
       delete cleanup[id];
+      const target = s.created.find(c => c.id === s.merges[id]);
+      if (target && !Object.values(merges).includes(target.id) && !await hasPendingLinks(target)) {
+        s.created = s.created.filter(c => c.id !== target.id);
+      }
       await persist({ ...s, merges, cleanup, deleted: s.deleted.filter((d) => d !== id) });
     }),
 

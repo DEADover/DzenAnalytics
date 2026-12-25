@@ -5,6 +5,8 @@
 // backup/restore JSON path.
 
 import { localToday } from "../lib/period";
+import { isDemoToken } from "../lib/demo/demoServer";
+import { updateDemoBalances } from "../lib/demo/demoAccount";
 import { create } from "zustand";
 import { sentNotice, sentOperationsText } from "../lib/noticeText";
 import { toast, useToastStore } from "./useToastStore";
@@ -13,6 +15,7 @@ import { pluralRu } from "../lib/plural";
 import { changedFields, sameEntry, unchangedSince, pendingVersion, type PendingIssue } from "../lib/pushQueue";
 import { zenExclusive } from "../lib/zenLock";
 import { exactLink, exactMerchantIndex, type ExactLink } from "../lib/exactCounterparties";
+import { dupKey } from "../lib/counterpartyMatches";
 import { pushHoldLeft } from "../lib/pushHold";
 import { autoSyncDue, canSkipEmptySync, isSyncBusy, pushGate, settleFailure, syncCounts, syncSummary } from "../lib/syncDecisions";
 import * as db from "../lib/db";
@@ -87,7 +90,7 @@ import {
   loadPlannedDeletions,
 } from "./usePlannedDeletionsStore";
 import { usePlanActionsStore, loadPlanActions } from "./usePlanActionsStore";
-import { planRefs, pendingPlanSources, planVerifier, movePlans, PLAN_PENDING, PLAN_CHANGED } from "../lib/merchantPlanMerge";
+import { planRefs, pendingPlanSources, deferredPlanIds, planVerifier, movePlans, PLAN_PENDING, PLAN_CHANGED } from "../lib/merchantPlanMerge";
 import { PLAN_BLOCK, plannedCounterparties, unusedCounterparties } from "../lib/unusedCounterparties";
 import { buildPlanPush } from "../lib/planActions";
 import { useBudgetEditsStore, loadBudgetEdits } from "./useBudgetEditsStore";
@@ -99,7 +102,7 @@ import {
   DAILY_WINDOW_MS,
 } from "../lib/cloudSnapshots";
 import { retryTransient } from "../lib/zenRetry";
-import { CONFLICT_REASON, pendingConflictIds } from "../lib/editBases";
+import { CONFLICT_REASON, pendingConflictIds, pinnedMerchantId } from "../lib/editBases";
 import { useDataStore } from "./useDataStore";
 import { useCalibrationStore } from "./useCalibrationStore";
 import { useOffBalanceStore } from "./useOffBalanceStore";
@@ -1692,7 +1695,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       try {
         // Изменение на втором устройстве могло попасть в ту же секунду.
         const removals = localRemovals();
-        const overlap = Object.keys(useEditsStore.getState().edits).length || removals.length ? 1 : 0;
+        const overlap = checkDirectory || Object.keys(useEditsStore.getState().edits).length || removals.length ? 1 : 0;
         const from = Math.max(0, cache.serverTimestamp - overlap);
         const fresh = await retryTransient(() => fetchDiff(token, from, undefined,
           checkDirectory ? ["reminder", "reminderMarker"] : undefined));
@@ -1744,25 +1747,59 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       const currentRefs = planRefs(cache, new Set(Object.keys(queuedDirectory.merges)));
       const pendingPlans = pendingPlanSources(cache, planActions, plannedQueue.map(p => p.id), approved);
       const verifyPlans = planVerifier(cache, new Map(Object.entries(queuedDirectory.merges)));
-      const planSkips: {id: string; reason: string}[] = [];
+      const directorySkips: {id: string; reason: string}[] = [];
+      const mergeTargets = new Set(Object.values(queuedDirectory.merges));
+      const merchantNames = new Map(cache.merchants.map(m => [m.id, m.title]));
       const cpEdits = {
         ...queuedDirectory,
         deleted: queuedDirectory.deleted.filter(id => {
           if (Object.hasOwn(queuedDirectory.cleanup, id) || !protectedIds.has(id)) return true;
-          planSkips.push({id, reason: PLAN_BLOCK});
+          directorySkips.push({id, reason: PLAN_BLOCK});
           return false;
         }),
         merges: Object.fromEntries(Object.entries(queuedDirectory.merges).filter(([id, target]) => {
+          // Без сверки нельзя судить об изменении планов. Причину отложенного
+          // объединения добавляем ниже вместе с остальными правками справочника.
+          if (!verified) return false;
           const refs = approved[id];
           const live = currentRefs[id];
           const pending = pendingPlans.has(id);
-          if (verified && !pending && (!refs || verifyPlans(refs, target, id)) &&
+          if (!pending && (!refs || verifyPlans(refs, target, id)) &&
               (!live || (refs && live.rules.every(key => refs.rules.includes(key)) &&
                 live.dates.every(([key]) => refs.dates.some(([k]) => k === key))))) return true;
-          planSkips.push({id, reason: pending ? PLAN_PENDING : PLAN_CHANGED});
+          directorySkips.push({id, reason: pending ? PLAN_PENDING : PLAN_CHANGED});
           return false;
         })),
       };
+      // Одноимённый источник освободит имя только при переносе. Если его
+      // заблокировал план, оставляем в очереди и остальные переносы в эту цель.
+      const blockedCreations = new Map<string, string>();
+      const proposed = new Map<string, string>();
+      for (const { id, title } of queuedDirectory.created) {
+        if (merchantNames.has(id)) {
+          // После потери ответа повторный upsert затёр бы чужое переименование.
+          if (merchantNames.get(id) !== title.trim()) {
+            blockedCreations.set(id, "Название созданного контрагента изменилось в Дзен-мани. Проверьте запись перед повторной отправкой.");
+          }
+        } else if (verified) {
+          proposed.set(dupKey(title), id);
+        }
+      }
+      if (proposed.size) for (const m of cache.merchants) {
+        const target = proposed.get(dupKey(queuedDirectory.renames[m.id] ?? m.title));
+        if (target && cpEdits.merges[m.id] !== target) {
+          blockedCreations.set(target, "Контрагент с таким названием уже есть. Проверьте новую запись и выберите получателя объединения заново.");
+        }
+      }
+      for (const [id, target] of Object.entries(cpEdits.merges)) {
+        const reason = blockedCreations.get(target);
+        if (!reason) continue;
+        directorySkips.push({id, reason});
+        delete cpEdits.merges[id];
+      }
+      for (const [id, reason] of blockedCreations) {
+        if (!mergeTargets.has(id)) directorySkips.push({id, reason});
+      }
       const satisfied = verified ? confirmedDirectoryChanges(cache, cpEdits) : undefined;
       const draftsSent = await loadDrafts();
       const previous = get().pendingIssues;
@@ -1783,6 +1820,33 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         set({ pendingIssues: issues });
         await db.saveJSON(ISSUES_KEY, issues).catch(() => {});
       };
+      // Новые контрагенты собираются ДО операций: операция может ссылаться на
+      // запись, которой в кэше ещё нет, и проверка черновиков обязана знать её
+      // id — иначе она придержала бы законную операцию.
+      const cpStamp = Math.floor(Date.now() / 1000);
+      // Номер пользователя берём откуда угодно из кэша: у пустого справочника
+      // контрагентов и тегов он всё равно есть у счетов и у самого профиля.
+      // Раньше при пустых merchants и tags запись справочника молча не
+      // собиралась, и операция уезжала со ссылкой в никуда.
+      const cpUser =
+        cache.merchants[0]?.user ??
+        cache.tags[0]?.user ??
+        cache.accounts[0]?.user ??
+        cache.user[0]?.id;
+      const existing = new Set(satisfied?.createdIds);
+      // Новая цель нужна, только если хотя бы один источник остался после
+      // сверки. Обычные создания и другие группы отправляются независимо.
+      const readyTargets = new Set(Object.entries(cpEdits.merges)
+        .filter(([id]) => merchantNames.has(id)).map(([, target]) => target));
+      const cpNew =
+        cpEdits.created.length > 0 && cpUser != null
+          ? buildNewMerchantsPush(cpEdits.created.filter(m =>
+              !blockedCreations.has(m.id) && !merchantNames.has(m.id) && (!mergeTargets.has(m.id) || readyTargets.has(m.id))), cpUser, cpStamp)
+          : [];
+      const newIds = new Set(cpNew.map(m => m.id));
+      const waiting = cpEdits.created.filter(m => !newIds.has(m.id) && !existing.has(m.id));
+      const deferred = new Set(waiting.map(m => m.id));
+      const deferredNames = new Set(waiting.map(m => m.title.trim()));
       const built = buildPushItems(
         edits,
         cache,
@@ -1790,7 +1854,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         undefined,
         cpEdits.created,
         cpEdits.renames,
-        { bases, deleted: cpEdits.deleted, merges: cpEdits.merges }
+        { bases, deleted: cpEdits.deleted, merges: cpEdits.merges, deferredNames, deferredIds: deferred }
       );
       const deletedIds = useDeletedStore.getState().deletedIds;
       const deletedSet = new Set(deletedIds);
@@ -1812,7 +1876,6 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         (r) => !conflicts.has(r.oldId) && !deletedSet.has(r.oldId) && available(r.oldId, r.tx)
       );
       const skipped: PushResult["skipped"] = [...built.skipped.filter(s => !conflicts.has(s.id)), ...conflictSkips];
-      skipped.push(...planSkips);
       // Locally-deleted transactions → cloud `deletion` entries. Only
       // ids still present in cache produce a deletion (see buildDeletions).
       // Recreated rows ALSO delete their OLD id in the same request — but not
@@ -1834,27 +1897,6 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         cache,
         Math.floor(Date.now() / 1000)
       );
-      // Новые контрагенты собираются ДО операций: операция может ссылаться на
-      // запись, которой в кэше ещё нет, и проверка черновиков обязана знать её
-      // id — иначе она придержала бы законную операцию.
-      const cpStamp = Math.floor(Date.now() / 1000);
-      // Номер пользователя берём откуда угодно из кэша: у пустого справочника
-      // контрагентов и тегов он всё равно есть у счетов и у самого профиля.
-      // Раньше при пустых merchants и tags запись справочника молча не
-      // собиралась, и операция уезжала со ссылкой в никуда.
-      const cpUser =
-        cache.merchants[0]?.user ??
-        cache.tags[0]?.user ??
-        cache.accounts[0]?.user ??
-        cache.user[0]?.id;
-      const existing = new Set(satisfied?.createdIds);
-      // Без сверки откладываем и переносы, и создание их новых получателей.
-      const mergeTargets = new Set(Object.values(cpEdits.merges));
-      const cpNew =
-        cpEdits.created.length > 0 && cpUser != null
-          ? buildNewMerchantsPush(cpEdits.created.filter(m =>
-              !existing.has(m.id) && (verified || !mergeTargets.has(m.id))), cpUser, cpStamp)
-          : [];
       // Locally-created drafts (new operations not yet in the cloud). Each
       // is a complete ZenTransaction; validate references against the fresh
       // cache and re-stamp `changed`. They ride along in the same request.
@@ -1865,9 +1907,18 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         cache,
         Math.floor(Date.now() / 1000),
         cpNew.map((m) => String(m.id)),
-        useDraftsStore.getState().resend
+        useDraftsStore.getState().resend,
+        deferred
       );
-      const draftTxs = draftPush.ready.filter((tx) => available(tx.id, tx));
+      const actions = Object.values(planActions);
+      const waitingPlans = deferredPlanIds(cache, actions, deferred, draftsSent);
+      const draftTxs = draftPush.ready.filter(tx => {
+        if (tx.reminderMarker && waitingPlans.has(tx.reminderMarker)) {
+          draftPush.skipped.push({id: tx.id, reason: "Сначала нужно подтвердить контрагента плана."});
+          return false;
+        }
+        return available(tx.id, tx);
+      });
       // При потере ответа свежая синхронизация может уже принести операцию.
       // Помеченные на повтор черновики содержат более новую локальную версию.
       const liveTxIds = new Set(cache.transactions.filter((t) => !t.deleted).map((t) => String(t.id)));
@@ -1922,9 +1973,11 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       // правка ждала отправки, в том числе на другом устройстве, у записи
       // могла появиться операция. Обычное удаление подтверждается отдельно.
       const cleanupIds = Object.keys(cpEdits.cleanup);
+      // Пропуски по контрагентам не должны становиться ошибками операций.
+      skipped.push(...directorySkips);
       let removalIds = verified ? cpEdits.deleted : [];
       if (!verified) {
-        for (const id of [...cpEdits.deleted, ...Object.keys(cpEdits.merges)]) skipped.push({
+        for (const id of [...cpEdits.deleted, ...Object.keys(queuedDirectory.merges)]) skipped.push({
           id, reason: "Не удалось проверить операции. Изменение справочника отложено до следующей отправки.",
         });
       } else if (cleanupIds.length) {
@@ -1957,10 +2010,9 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       );
       skipped.push(...cpMerge.skipped);
       if (verified && Object.keys(cpEdits.merges).length) {
-        const known = new Set(cache.merchants.map(m => m.id));
         const resolved = new Set(satisfied?.mergedIds);
         for (const id of Object.keys(cpEdits.merges)) {
-          if (!known.has(id) && !resolved.has(id)) skipped.push({
+          if (!merchantNames.has(id) && !resolved.has(id)) skipped.push({
             id, reason: "Исходная запись отсутствует. Проверьте контрагентов и связанные операции.",
           });
         }
@@ -1977,8 +2029,11 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       const tagUpdates = tagPush.tags.filter((tag) => !deletedTagIds.has(String(tag.id)));
       // Просроченные запланированные операции, снятые вручную (issue #71):
       // у разового плана удаляется сам план, у повторяющегося — одна его дата.
+      // Без сверки отсутствие даты в локальном кэше не подтверждает её удаление.
+      const cachedDates = verified ? undefined : new Set(cache.reminderMarkers?.map(m => m.id));
+      const readyDeletions = plannedQueue.filter(p => !waitingPlans.has(p.id) && (!cachedDates || cachedDates.has(p.id)));
       const plannedDel = buildPlannedDeletions(
-        plannedQueue,
+        readyDeletions,
         cache.reminderMarkers ?? [],
         Math.floor(Date.now() / 1000)
       );
@@ -1986,14 +2041,19 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       // в кэше уже нет, удалена и без нас — намерение исполнено. Иначе такая
       // запись висела бы в списке изменений вечно. Список фиксируем здесь, до
       // отправки, чтобы не потерять то, что человек добавит по ходу.
-      const plannedDoneIds = plannedQueue.map((p) => p.id);
+      const plannedDoneIds = readyDeletions.map((p) => p.id);
       // Действия с планами из ленты: «Сохранить как факт», «Связать»,
       // «Изменить». Дата плана закрывается тем же запросом, что уносит её
       // факт, — иначе в облаке был бы миг, когда плана нет, а факта ещё нет.
       const planStamp = Math.floor(Date.now() / 1000);
       const accInstrument = new Map(cache.accounts.map((a) => [a.id, a.instrument]));
+      const readyActions = actions.filter(action => {
+        if (!waitingPlans.has(action.markerId)) return true;
+        skipped.push({id: action.markerId, reason: "Сначала нужно подтвердить контрагента плана."});
+        return false;
+      });
       const planPush = buildPlanPush(
-        Object.values(planActions),
+        readyActions,
         cache.reminderMarkers ?? [],
         cache.reminders ?? [],
         {
@@ -2001,7 +2061,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
           readyDraftIds: new Set(draftTxs.map((t) => String(t.id))),
           pendingDraftIds: new Set(Object.keys(await loadDrafts())),
           instrumentOf: (id) => accInstrument.get(id),
-          deletedMarkers: new Map(plannedQueue.map((p) => [p.id, p.wholePlan])),
+          deletedMarkers: new Map(readyDeletions.map((p) => [p.id, p.wholePlan])),
         },
         planStamp
       );
@@ -2081,8 +2141,8 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
           ...satisfied, renamedIds: cpRename.satisfied,
         }, cpEdits);
         const goneIds = built.gone.filter((id) => !(id in draftsSent) && !bases[id]?.conflict);
-        const settled = [...goneIds, ...recoveredEdits];
-        if (settled.length) await useEditsStore.getState().clearMany(settled, edits);
+        if (goneIds.length) await useEditsStore.getState().clearMany(goneIds, edits);
+        if (recoveredEdits.length) await useEditsStore.getState().acknowledge(recoveredEdits, edits, bases);
         await useTagEditsStore.getState().clearMany(tagPush.satisfied, tagEdits);
         await useAccountEditsStore.getState().clearMany(accPush.satisfied, accEdits);
       };
@@ -2105,7 +2165,10 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         planPush.deletions.length === 0 &&
         linkTxs.length === 0 &&
         budgetPush.budgets.length === 0;
-      if (nothingToSend && alreadySent === 0 && !conflictSkips.length) {
+      // После потери ответа сохраняем обновлённую ленту до снятия объединений
+      // с очереди, даже если серверу уже нечего отправлять.
+      const recoveredMerges = satisfied?.mergedIds.length ?? 0;
+      if (nothingToSend && alreadySent === 0 && !recoveredMerges && !conflictSkips.length) {
         const result: PushResult = { pushed: 0, created: 0, alreadySent, skipped, snapshotId };
         set({
           pushStatus: "ok",
@@ -2143,6 +2206,9 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         // Действия с планами, которым отправлять нечего (дату уже закрыли или
         // правка ничего не меняет), тоже не должны висеть в очереди.
         await usePlanActionsStore.getState().clearPushed(planPush.doneIds);
+        if (verified && plannedDoneIds.length) {
+          await usePlannedDeletionsStore.getState().clearPushed(plannedDoneIds);
+        }
         await settleSatisfied();
         await saveIssues();
         await settlePushFailureIfQueueEmpty(cache);
@@ -2187,11 +2253,6 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       };
       // Отдельно проверяем новые записи перед отправкой зависящих от них
       // операций. Иначе после частичного ответа останется ссылка в никуда.
-      const newIds = new Set(cpNew.map(m => m.id));
-      // Очередь может содержать и независимую правку со ссылкой на новую цель.
-      // Если создание отложено, такую ссылку тоже нельзя отправлять.
-      const deferred = new Set(cpEdits.created.filter(m =>
-        mergeTargets.has(m.id) && !newIds.has(m.id) && !existing.has(m.id)).map(m => m.id));
       const usesDeferred = (t: {merchant?: string | null}) => !!t.merchant && deferred.has(t.merchant);
       if (deferred.size && (payload.transaction?.some(usesDeferred) ||
           payload.reminder?.some(usesDeferred) || payload.reminderMarker?.some(usesDeferred))) {
@@ -2208,10 +2269,14 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       const mergeBatches = new Set(cpMerge.deletions.length
         ? splitZenPush({ deletion: cpMerge.deletions }, dependencies) : []);
       batches.push(...mergeBatches);
+      const beforePush = new Map(changedRows.map(row => [row.id, row]));
       const sourceByTx = new Map<string, string>();
       if (cpMerge.survivors.size) {
         for (const t of cache.transactions) {
-          if (!t.deleted && t.merchant && cpMerge.survivors.has(t.merchant)) sourceByTx.set(t.id, t.merchant);
+          if (!t.deleted && t.merchant && cpMerge.survivors.has(t.merchant)) {
+            sourceByTx.set(t.id, t.merchant);
+            beforePush.set(t.id, t);
+          }
         }
       }
       const unconfirmed = new Set<string>();
@@ -2222,7 +2287,11 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       const sentDeletions = new Set<string>();
       const sentPlans = new Set<string>();
       const editedIds = new Set(toPush.map((row) => row.id));
-      const beforePush = new Map(changedRows.map(row => [row.id, row]));
+      const editUnchanged = (id: string) => {
+        const current = useEditsStore.getState();
+        return sameEntry(edits[id], current.edits[id]) &&
+          pinnedMerchantId(bases[id]) === pinnedMerchantId(current.bases[id]);
+      };
       const recreatedIds = new Map(recreates.map((row) => [String(row.tx.id), row.oldId]));
       let sentBudgetCount = 0;
       let nextCache = cache;
@@ -2262,7 +2331,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
           const patch = changedFields(edits[oldId], editsNow[oldId]);
           return Object.keys(patch).length > 0 ? [{ id, patch }] : [];
         });
-        await useEditsStore.getState().acknowledge(sentEdits, edits);
+        await useEditsStore.getState().acknowledge(sentEdits, edits, bases);
         await useEditsStore.getState().clearMany(sentRecreates.map((r) => r.oldId));
         for (const { id, patch } of carried) await useEditsStore.getState().setEdit(id, patch);
       };
@@ -2318,13 +2387,20 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         }
         // Контрольное чтение прошлого пакета могло принести чужую
         // правку для ещё не отправленной строки. Не затираем её старой копией.
-        if (index && !retryBase && batch.transaction?.some(row => checkable.has(row.id) && editedIds.has(row.id))) {
+        if (index && !retryBase && batch.transaction?.some(row =>
+          sourceByTx.has(row.id) || (checkable.has(row.id) && editedIds.has(row.id)))) {
           const live = new Map(nextCache.transactions.map(row => [row.id, row]));
-          const pendingNow = useEditsStore.getState().edits;
+          // Связанные переносы и удаления образуют одну группу. Если после
+          // создания получателя исходные данные изменились, собираем её заново.
+          if (batch.transaction.some(({id}) => sourceByTx.has(id) &&
+              !sameTransaction(beforePush.get(id)!, live.get(id), true))) {
+            sendFailure = {error: new Error("Операция изменилась во время объединения. Проверьте очередь перед повторной отправкой.")};
+            break;
+          }
           const deletedNow = new Set(useDeletedStore.getState().deletedIds);
           batch.transaction = batch.transaction.filter(({ id }) => {
             if (!checkable.has(id) || !editedIds.has(id)) return true;
-            if (deletedNow.has(id) || !sameEntry(edits[id], pendingNow[id])) return false;
+            if (deletedNow.has(id) || !editUnchanged(id)) return false;
             const base = beforePush.get(id);
             if (base && sameTransaction(base, live.get(id), true)) return true;
             reject(id, "Операция изменилась во время отправки. Синхронизируйте данные и проверьте очередь.", false);
@@ -2366,7 +2442,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
           // Пока отправляли соседние строки, могли прийти изменения с телефона
           // или пользователь мог поправить / отменить эту строку в панели.
           const id = retryBase.id;
-          if (!sameEntry(edits[id], useEditsStore.getState().edits[id]) ||
+          if (!editUnchanged(id) ||
               useDeletedStore.getState().deletedIds.includes(id)) continue;
           if (!sameTransaction(retryBase, nextCache.transactions.find((t) => t.id === id))) {
             reject(id, conflictReason, false);
@@ -2378,13 +2454,28 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         let fullRead = false;
         try {
           const ids = sentRows.filter(row => editedIds.has(row.id)).map(row => row.id);
-          response = await sendPush(token, beforeStamp, batch, checkBatch || !!retryBase, ids.length || guardedDeletes.size ? {
+          const guardDirectory = cpMerge.survivors.size || batch.merchant?.length;
+          response = await sendPush(token, beforeStamp, batch, checkBatch || !!retryBase, ids.length || guardedDeletes.size || guardDirectory ? {
             originals: new Map([...guardedDeletes, ...ids.map(id => [id, beforePush.get(id)!] as const)]),
-            stillPending: () => {
-              const pending = useEditsStore.getState().edits;
+            stillPending: async fresh => {
+              if (guardDirectory && !sameEntry(queuedDirectory, await loadCounterpartyEdits())) return false;
+              if (cpMerge.survivors.size) {
+                // На повторе любого этапа сверяем и сами переносы. Иначе можно
+                // затереть новую сумму или удалить запись с новой операцией.
+                const live = new Map(nextCache.transactions.map(t => [t.id, t]));
+                const targets = new Set(cpMerge.survivors.values());
+                if (fresh.transaction?.some(t => (sourceByTx.has(t.id) ||
+                    (t.merchant && cpMerge.survivors.has(t.merchant))) && !sameTransaction(t, live.get(t.id), true)) ||
+                    fresh.deletion?.some(d => d.object === "transaction" ? sourceByTx.has(d.id) :
+                      d.object === "merchant" && (cpMerge.survivors.has(d.id) || targets.has(d.id)))) return false;
+                const linked = plannedCounterparties({
+                  reminders: fresh.reminder, reminderMarkers: fresh.reminderMarker,
+                }, await loadPlanActions());
+                if ([...cpMerge.survivors.keys()].some(id => linked.has(id))) return false;
+              }
               const deleted = new Set(useDeletedStore.getState().deletedIds);
               return [...guardedDeletes.keys()].every(id => deleted.has(id)) &&
-                ids.every(id => sameEntry(edits[id], pending[id]) && !deleted.has(id));
+                ids.every(id => editUnchanged(id) && !deleted.has(id));
             },
           } : undefined);
           failedSingles = 0;
@@ -2435,6 +2526,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
         }
 
         stage = "push-apply";
+        const beforeTransactions = nextCache.transactions;
         // Удаления сервер не возвращает. Свои даты и правила плана тоже
         // вносим сразу, отдавая приоритет данным из ответа.
         nextCache = await applyDiffWithPlans(
@@ -2448,6 +2540,10 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
           readPlans,
           { rewindOnError: true }
         );
+        if (isDemoToken(token) && !fullRead && (response.transaction?.length ||
+            batch.deletion?.some(d => d.object === "transaction"))) {
+          nextCache.accounts = updateDemoBalances(nextCache.accounts, beforeTransactions, nextCache.transactions);
+        }
         // Два клиента могут прочитать одну исходную версию и оба получить
         // успешный ответ. Перед снятием правок читаем итог с перекрытием
         // в одну секунду: метки сервера имеют секундную точность.
@@ -2491,7 +2587,7 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
               skipped.push(skip);
               continue;
             }
-            if (!sameEntry(edits[id], current.edits[id]) || useDeletedStore.getState().deletedIds.includes(id)) continue;
+            if (!editUnchanged(id) || useDeletedStore.getState().deletedIds.includes(id)) continue;
             const latest = latestRows.get(id)!;
             const merged = !retryBase && !rebased.has(id) && rows.has(id) &&
               mergeConcurrentChanges(beforePush.get(id)!, sentRows.find(row => row.id === id)!, latest);
@@ -2633,8 +2729,8 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
           parts.push(`Контрагентов обновлено: ${formatNum(sentMerchants.size)}`);
         if (removedMerchants.length > 0)
           parts.push(`Контрагентов удалено: ${formatNum(removedMerchants.length)}`);
-        if (mergedMerchants.length > 0)
-          parts.push(`Контрагентов объединено: ${formatNum(mergedMerchants.length)}`);
+        if (mergedMerchants.length + recoveredMerges > 0)
+          parts.push(`Контрагентов объединено: ${formatNum(mergedMerchants.length + recoveredMerges)}`);
         if (tagDel.deletions.length > 0)
           parts.push(`Категорий удалено: ${formatNum(tagDel.deletions.length)}`);
         // A merge / category deletion silently rewrites operations — the widest

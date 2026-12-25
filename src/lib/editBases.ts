@@ -5,6 +5,8 @@ import type { EditableField, TransactionEdit } from "../store/useEditsStore";
 import type { Transaction } from "../types";
 
 export interface FieldBase {
+  /** Исходная привязка. В старых снимках есть только название. */
+  baseMerchantId?: string | null;
   /** Для точной привязки повторно проверяем этот id перед отправкой. */
   exactMerchantId?: string;
   /** Ручной выбор не должен перейти к другому дублю за время до отправки. */
@@ -18,6 +20,7 @@ export interface FieldBase {
 export interface EditConflict {
   fields: EditableField[];
   cloud: TransactionEdit;
+  cloudMerchantId?: string | null;
   /** Последняя локальная версия до удаления в облаке. */
   deleted?: Transaction;
 }
@@ -25,6 +28,10 @@ export interface EditConflict {
 export const CONFLICT_REASON = "На другом устройстве операцию изменили или удалили. Выберите действие в очереди отправки.";
 export type EditBase = Partial<Record<EditableField, FieldBase>> & { conflict?: EditConflict };
 export type EditBases = Record<string, EditBase>;
+
+export function pinnedMerchantId(base?: EditBase): string | undefined {
+  return base?.brand?.selectedMerchantId ?? base?.brand?.exactMerchantId;
+}
 
 /** Одна операция требует одного решения, даже если её правили перед удалением. */
 export function pendingConflictIds(edits: Record<string, TransactionEdit>, bases: EditBases, removals: Record<string, unknown>) {
@@ -84,8 +91,16 @@ export function recordBases(
   const cur = { ...prev };
   for (const f of fields) {
     for (const key of groupOf(f)) {
-      if (!cur[key]) cur[key] = { base: server[key], at: now };
-      else if (key === f) cur[key] = { base: cur[key].base, at: now };
+      const field = cur[key];
+      if (field && key !== f) continue;
+      const next: FieldBase = { base: field ? field.base : server[key], at: now };
+      if (key === "brand") {
+        // Сохраняем исходный ID при повторной правке. Старому снимку
+        // с одним названием нельзя приписывать сегодняшнюю привязку.
+        if (field) next.baseMerchantId = field.baseMerchantId;
+        else if (server.originalMerchantId || !server.brand) next.baseMerchantId = server.originalMerchantId ?? null;
+      }
+      cur[key] = next;
     }
   }
   return { ...bases, [id]: cur };
@@ -112,6 +127,14 @@ export function confirmedFields(edit: TransactionEdit, server: Transaction): Edi
  * отправку суммы, введённой ещё в старой валюте. */
 export function compareEdit(edit: TransactionEdit, base: EditBase, server: Transaction) {
   const confirmed = new Set(confirmedFields(edit, server));
+  // Одинаковое название у двух записей не подтверждает выбранную привязку.
+  const target = pinnedMerchantId(base);
+  const otherMerchant = !!target && !!edit.brand && server.originalMerchantId !== target;
+  const previous = base.brand?.baseMerchantId;
+  const changedMerchant = previous !== undefined && previous !== (server.originalMerchantId ?? null);
+  if (otherMerchant) {
+    for (const key of groupOf("brand")) confirmed.delete(key);
+  }
   const disputed = new Set<EditableField>();
   for (const f of Object.keys(edit) as EditableField[]) {
     const group = groupOf(f);
@@ -119,8 +142,9 @@ export function compareEdit(edit: TransactionEdit, base: EditBase, server: Trans
       const field = base[key];
       if (!field) return false;
       const normalize = (v: unknown) => key === "extraCategories" ? v ?? [] : v;
-      return !same(normalize(field.base), normalize(server[key])) &&
-        (!(key in edit) || !same(normalize(edit[key]), normalize(server[key])));
+      return ((key === "brand" && changedMerchant) || !same(normalize(field.base), normalize(server[key]))) &&
+        ((key === "brand" && otherMerchant) ||
+          !(key in edit) || !same(normalize(edit[key]), normalize(server[key])));
     }))) {
       for (const key of group) {
         disputed.add(key);
@@ -132,6 +156,7 @@ export function compareEdit(edit: TransactionEdit, base: EditBase, server: Trans
   const conflict = fields.length ? {
     fields,
     cloud: Object.fromEntries(fields.map(f => [f, server[f]])) as TransactionEdit,
+    ...(disputed.has("brand") && { cloudMerchantId: server.originalMerchantId ?? null }),
   } : undefined;
   return { confirmed, conflict };
 }
@@ -144,7 +169,10 @@ export function resolveEdit(edit: TransactionEdit, base: EditBase, choice: "loca
   const conflict = origin.conflict;
   if (conflict) {
     for (const f of conflict.fields) {
-      if (choice === "local") origin[f] = { base: conflict.cloud[f], at: Date.now() };
+      if (choice === "local") origin[f] = {
+        ...origin[f], base: conflict.cloud[f], at: Date.now(),
+        ...(f === "brand" && { baseMerchantId: conflict.cloudMerchantId }),
+      };
       else {
         delete origin[f];
         delete next[f];

@@ -131,7 +131,7 @@ function currentLinks(cache: ZenCache) {
   const directory = useCounterpartyEditsStore.getState();
   const { drafts, resend } = useDraftsStore.getState();
   return counterpartyLinks(cache, directory.created, useEditsStore.getState().edits, drafts, resend,
-    useDeletedStore.getState().deletedSet, directory.renames, directory.merges);
+    useDeletedStore.getState().deletedSet, directory.renames, directory.merges, useEditsStore.getState().bases);
 }
 
 // Как в «Без привязки», но не трогаем даже неизвестные справочнику ID.

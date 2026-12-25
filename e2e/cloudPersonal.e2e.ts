@@ -172,3 +172,15 @@ test("бюджет: «Счета вне баланса» переносятся 
     await other.close();
   }
 });
+
+test("пересчёт в базовую валюту приходит из облака и выключается на всех устройствах (#176)", async ({ page, zen }) => {
+  const key = "display.amountInBase";
+  familyWithCloud(zen, { fields: { [key]: { v: true, at: 9 } } });
+  await connectZen(page, "/settings?tab=interface");
+  const toggle = page.getByRole("switch", { name: "Показывать пересчёт в базовую валюту" });
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await enableCloudAsMe(page);
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  await toggle.click();
+  await expect.poll(() => pushedSettings(zen)?.fields[key]).toMatchObject({ v: false });
+});

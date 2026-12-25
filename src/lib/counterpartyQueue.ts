@@ -3,6 +3,7 @@ import { pluralOps, pluralRu } from "./plural";
 import { EDIT_STORE_KEYS, useEditsStore, type TransactionEdit } from "../store/useEditsStore";
 import { useDataStore } from "../store/useDataStore";
 import { editedMerchantIndex } from "./zenmoneyPush";
+import { pinnedMerchantId, type EditBases } from "./editBases";
 import { loadJSON, updateMetaTogether } from "./db";
 import { getZenCache } from "./zenCacheMemo";
 import { zenExclusive } from "./zenLock";
@@ -54,8 +55,8 @@ export function renameCounterparty(id: string, before: string, title: string | u
     const after = title ?? original;
     if (!after) throw new Error("Контрагент недоступен");
     let changed = false;
-    await updateMetaTogether(["counterpartyEdits", EDIT_STORE_KEYS[0]], values => {
-      const [stored, pending] = values as [DirectoryQueue | undefined, Record<string, TransactionEdit> | undefined];
+    await updateMetaTogether(["counterpartyEdits", EDIT_STORE_KEYS[0], EDIT_STORE_KEYS[2]], values => {
+      const [stored, pending, bases] = values as [DirectoryQueue | undefined, Record<string, TransactionEdit> | undefined, EditBases | undefined];
       const q = stored ?? {created: [], deleted: [], cleanup: {}, merges: {}, renames: {}};
       const draft = q.created.find(m => m.id === id);
       if ((draft?.title ?? q.renames[id] ?? original) !== before || q.deleted.includes(id) || q.merges?.[id]) {
@@ -63,8 +64,9 @@ export function renameCounterparty(id: string, before: string, title: string | u
       }
       const edits = pending ?? {};
       const index = editedMerchantIndex(cache.merchants, q.created, q.renames, cache.transactions);
-      for (const edit of Object.values(edits)) {
-        if (edit.brand && index.get(edit.brand.trim()) === id) {
+      for (const [tx, edit] of Object.entries(edits)) {
+        const selected = pinnedMerchantId(bases?.[tx]);
+        if (edit.brand && (selected ?? index.get(edit.brand.trim())) === id) {
           edit.brand = after;
           changed = true;
         }
@@ -72,7 +74,7 @@ export function renameCounterparty(id: string, before: string, title: string | u
       if (draft) draft.title = after;
       else if (after === original) delete q.renames[id];
       else q.renames[id] = after;
-      return [q, edits];
+      return [q, edits, bases];
     });
     await useCounterpartyEditsStore.getState().hydrate();
     if (changed) {

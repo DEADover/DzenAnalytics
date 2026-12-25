@@ -1,6 +1,20 @@
 import { useGoalsStore, type Goal } from "../../store/useGoalsStore";
 import { useCategoryRulesStore, type NewRuleV2 } from "../../store/useCategoryRulesStore";
 import type { RuleCondition } from "../ruleEngine";
+import { loadZenCache, saveZenCache } from "../zenmoneyCache";
+import { zenExclusive } from "../zenLock";
+import { withDemoDebtAccounts } from "./demoAccount";
+
+/** Старая демо-база не получает новых счетов при обычной синхронизации.
+ * Дополняем только справочник, не заменяя историю и правки пользователя. */
+export function upgradeDemoAccounts() {
+  return zenExclusive(async () => {
+    const cache = await loadZenCache();
+    if (!cache) return;
+    const accounts = withDemoDebtAccounts(cache.accounts);
+    if (accounts !== cache.accounts) await saveZenCache({ ...cache, accounts });
+  });
+}
 
 /**
  * Цели и правила демо-аккаунта. Их хранит сама панель, а не Дзен-мани, поэтому

@@ -27,6 +27,19 @@ it("сохраняет ID одноимённых контрагентов, уч�
   expect(counterpartyLinks(cache, [], {}, {}, new Set(), new Set()).byMerchant.get("m1")).toEqual(["t1", "t2"]);
 });
 
+it("после появления тёзки не переносит точную привязку в его карточку", () => {
+  const cache = fixture();
+  cache.transactions[4].payee = "Маяк";
+  const edits = { t4: { brand: "Маяк" } };
+  const bases = { t4: { brand: { base: null, at: 1, exactMerchantId: "m0" } } };
+  const { byMerchant } = counterpartyLinks(cache, [], edits, {}, new Set(), new Set(), {}, {}, bases);
+  expect(byMerchant.get("m0")).toEqual(["t0", "t4"]);
+  expect(byMerchant.get("m1")).toEqual(["t1", "t2"]);
+  const built = buildPushItems(edits, cache, 101, undefined, [], {}, { bases, deleted: [], merges: {} });
+  expect(built.toPush).toEqual([]);
+  expect(built.skipped[0].reason).toContain("Точного совпадения больше нет");
+});
+
 it("выбор контрагента совпадает с отправкой, включая свободный текст, очистку и новую запись", () => {
   const cache = fixture();
   const created = [{id: "local", title: "Сад"}];

@@ -17,6 +17,7 @@
  * «Счетах» не сошлась бы с текущими.
  */
 import { MONTHS } from "../months";
+import { roundMoney } from "../money";
 import type {
   ZenAccount,
   ZenBudget,
@@ -446,13 +447,49 @@ let BIRTHDAY = "";
 /** Свежий дубль — в текущем месяце, чтобы «Удалённые» не были пустыми на нём. */
 let RECENT_DUP = "";
 
-function accounts(list: ZenTransaction[]): ZenAccount[] {
+/** По одному служебному счёту на валюту. В списке они объединены в «Долги». */
+export function withDemoDebtAccounts(list: ZenAccount[]): ZenAccount[] {
+  const missing = ([
+    [RUB, "a-debt-rub"],
+    [USD, "a-debt-usd"],
+  ] as const).filter(([instrument, id]) =>
+    !list.some(a => a.id === id || (a.type === "debt" && a.instrument === instrument))
+  );
+  if (!missing.length) return list;
+  const debts: ZenAccount[] = missing.map(([instrument, id]) => ({
+    id, user: USER, instrument, title: "Долги", type: "debt",
+    role: null, private: false, savings: false, inBalance: true, archive: false,
+    balance: 0, startBalance: 0, startDate: null, creditLimit: 0,
+    syncID: null, company: null, changed: list[0]?.changed ?? STAMP,
+  }));
+  return [...list, ...debts];
+}
+
+function accountFlows(list: ZenTransaction[]): Map<string, number> {
   const net = new Map<string, number>();
   for (const t of list) {
     if (t.deleted) continue;
     net.set(t.outcomeAccount, (net.get(t.outcomeAccount) ?? 0) - t.outcome);
     net.set(t.incomeAccount, (net.get(t.incomeAccount) ?? 0) + t.income);
   }
+  return net;
+}
+
+/** В демо нет сервера, который вернул бы новые остатки. Разница оборотов
+ * до и после слияния учитывает правки, удаления и повторную отправку. */
+export function updateDemoBalances(
+  accounts: ZenAccount[], before: ZenTransaction[], after: ZenTransaction[]
+): ZenAccount[] {
+  const prev = accountFlows(before);
+  const next = accountFlows(after);
+  return accounts.map(a => {
+    const delta = roundMoney((next.get(a.id) ?? 0) - (prev.get(a.id) ?? 0));
+    return delta ? { ...a, balance: roundMoney(a.balance + delta) } : a;
+  });
+}
+
+function accounts(list: ZenTransaction[]): ZenAccount[] {
+  const net = accountFlows(list);
   return ACCOUNT_SEEDS.map((a) => ({
     id: a.id,
     title: a.title,
@@ -629,7 +666,7 @@ export function demoDiff(serverTimestamp: number, today: string = DEMO_TODAY): Z
       { id: RUB, title: "Российский рубль", shortTitle: "RUB", symbol: "₽", rate: 1 },
       { id: USD, title: "Доллар США", shortTitle: "USD", symbol: "$", rate: 92.4 },
     ],
-    account: accounts(transaction),
+    account: withDemoDebtAccounts(accounts(transaction)),
     tag: tags(),
     merchant: [],
     transaction,

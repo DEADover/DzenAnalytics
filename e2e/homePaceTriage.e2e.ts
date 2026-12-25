@@ -447,3 +447,120 @@ test("«Активность»: подсказка дня с суммой — и
   await expect(tip).toContainText(/Расходы:.*35/);
   await expect(tip).toContainText(/операци/);
 });
+
+for (const amount of [285_000, -285_000, 1_234_567.89]) {
+  test("подписи оси Y целиком внутри виджета «Темп трат» при сумме " + amount, async ({ page, zen }) => {
+    zen.patchFull = diff => ({
+      ...diff,
+      transaction: diff.transaction.map(t => t.payee === "Управляющая компания"
+        ? { ...t, date: amount > 1e6 ? t.date.slice(0, 8) + "01" : t.date,
+            income: Math.max(-amount, 0), outcome: Math.max(amount, 0) } : t),
+    });
+    await connectZen(page);
+    await place(page, "pace", "chart");
+    const pace = tile(page, "pace");
+    await pace.scrollIntoViewIfNeeded();
+    const labels = pace.locator(".recharts-yAxis-tick-labels text");
+    const expected = amount < 0 ? /-200\sтыс/ : amount > 1e6 ? /1,\d+\sмлн/ : /200\sтыс/;
+    await expect(labels.filter({ hasText: expected }).first()).toBeVisible();
+    await page.evaluate(async () => { await document.fonts.ready; });
+    for (const width of [1512, 390, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect.poll(() => labels.evaluateAll(items => {
+        const svg = items[0]?.closest("svg");
+        if (!svg || items.length < 2) return 0;
+        const bounds = svg.getBoundingClientRect();
+        const block = svg.closest('[data-testid="pace-block"]')!.getBoundingClientRect();
+        if (Math.abs(bounds.width - block.width) > 1) return 0;
+        return Math.min(...items.map(el => el.getBoundingClientRect().left - bounds.left));
+      })).toBeGreaterThanOrEqual(2);
+      if (width === 1512 && process.env.E2E_SHOTS) {
+        await pace.screenshot({path: process.env.E2E_SHOTS + "/pace-" + amount + ".png", animations: "disabled"});
+      }
+    }
+  });
+}
+
+for (const amount of [0, 1e12]) {
+  test("деления оси Y различимы при разбросе в доли копейки около " + amount, async ({page, zen}) => {
+    zen.patchFull = diff => ({
+      ...diff,
+      transaction: diff.transaction.filter(t => t.comment === "Зарплата" ||
+        (t.payee === "Управляющая компания" && (amount > 0 || t.date.startsWith("2026-08"))))
+        .map(t => t.payee === "Управляющая компания"
+          ? {...t, date: t.date.slice(0, 8) + "01", outcome: amount + (t.date.startsWith("2026-08") ? 0.01 : 0)}
+          : t),
+    });
+    await connectZen(page);
+    await place(page, "pace", "chart");
+    const pace = tile(page, "pace");
+    await pace.scrollIntoViewIfNeeded();
+    const labels = pace.locator(".recharts-yAxis-tick-labels text");
+    for (const width of [1512, 320]) {
+      await page.setViewportSize({width, height: 900});
+      await expect(labels.nth(1)).toBeVisible();
+      await expect.poll(() => pace.getByTestId("pace-total").evaluate(el =>
+        el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+      const visible = (await labels.allTextContents()).map(s => s.replace(/[\u2060\u2063]/g, ""));
+      expect(new Set(visible).size).toBe(visible.length);
+      if (!amount) expect(visible).toEqual(["0", "0,01"]);
+      if (process.env.E2E_SHOTS) await pace.screenshot({
+        path: process.env.E2E_SHOTS + "/scale-" + amount + "-" + width + ".png", animations: "disabled",
+      });
+    }
+    await place(page, "pace", "categories");
+    await expect(pace.locator(".recharts-line-curve")).toHaveCount(2);
+    await expect(labels).toHaveCount(0);
+  });
+}
+
+test("шкала темпа трат при крупных тратах первого числа (#171)", async ({ page, zen }) => {
+  zen.patchFull = (diff) => ({
+    ...diff,
+    transaction: diff.transaction.map((t) => t.payee === "Управляющая компания"
+      ? { ...t, date: t.date.slice(0, 8) + "01", outcome: 900_000 } : t),
+  });
+  await connectZen(page);
+  await place(page, "pace", "chart");
+  const pace = tile(page, "pace");
+  await expect(pace.locator(".recharts-line-curve")).toHaveCount(3);
+  const height = (await pace.locator(".recharts-cartesian-grid").boundingBox())!.height;
+  const lines = await pace.locator(".recharts-line-curve").evaluateAll((lines) =>
+    lines.map((line) => line.getBoundingClientRect().height));
+  expect(Math.max(...lines)).toBeGreaterThan(height * 0.6);
+  if (process.env.E2E_SHOTS) await pace.screenshot({ path: process.env.E2E_SHOTS + "/pace.png" });
+});
+
+test("«Со статьями» на телефоне длинная сумма не заходит на мини-график", async ({page, zen}) => {
+  zen.patchFull = diff => ({...diff,
+    transaction: diff.transaction.filter(t => t.comment === "Зарплата" || t.payee === "Управляющая компания")
+      .map(t => t.payee === "Управляющая компания"
+        ? {...t, date:t.date.slice(0,8)+"01",income:1_000_000_000_000.01,outcome:0} : t),
+  });
+  await page.setViewportSize({width:320,height:900});
+  await connectZen(page);
+  await page.evaluate(async () => {
+    const {useDisplayStore} = await (window as unknown as Win).__store("useDisplayStore");
+    await useDisplayStore.getState().setFractionDigits(2);
+  });
+  await place(page, "pace", "categories");
+  const pace = tile(page, "pace");
+  await pace.scrollIntoViewIfNeeded();
+  const total = pace.getByTestId("pace-total");
+  await expect(total).toContainText(",01 ₽");
+  for (const width of [320,390,1512,320]) {
+    await page.setViewportSize({width,height:900});
+    await expect.poll(() => total.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await expect(pace.locator(".recharts-line-curve")).toHaveCount(2);
+    const chart = (await pace.locator(".recharts-surface").boundingBox())!;
+    const amount = (await total.boundingBox())!;
+    expect(chart.x >= amount.x + amount.width - 1 || chart.y >= amount.y + amount.height - 1).toBe(true);
+    const rows = pace.getByTestId("pace-categories");
+    await expect(rows).toContainText("Остальное");
+    expect(await rows.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    if (process.env.E2E_SHOTS) {
+      await pace.evaluate(el => el.scrollIntoView({block:"center", behavior:"instant"}));
+      await pace.screenshot({path:process.env.E2E_SHOTS + "/pace-long-" + width + ".png", animations:"disabled"});
+    }
+  }
+});

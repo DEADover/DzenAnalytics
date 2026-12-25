@@ -195,6 +195,9 @@ export const SYNCED_FIELDS: readonly SyncedField[] = [
   field(useDisplayStore, "display.statementLine", (s) => s.statementLine, (v, s) =>
     isBool(v) ? s.setStatementLine(v) : undefined
   ),
+  field(useDisplayStore, "display.amountInBase", (s) => s.amountInBase, (v, s) =>
+    isBool(v) ? s.setAmountInBase(v) : undefined
+  ),
   field(useDisplayStore, "display.commentWrap", (s) => s.commentWrap, (v, s) =>
     isBool(v) ? s.setCommentWrap(v) : undefined
   ),

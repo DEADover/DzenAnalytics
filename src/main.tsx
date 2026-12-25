@@ -9,12 +9,12 @@ import "./index.css";
 import App from "./App";
 import { consumeOAuthCallback, exchangeCode } from "./lib/oauth";
 import { isDemoActive, startDemo } from "./hooks/useDemo";
-import { DEMO_TOKEN } from "./lib/demo/demoServer";
-import { seedDemoLocal } from "./lib/demo/demoSeed";
+import { DEMO_TOKEN, isDemoToken } from "./lib/demo/demoServer";
+import { seedDemoLocal, upgradeDemoAccounts } from "./lib/demo/demoSeed";
 import { useZenmoneyStore } from "./store/useZenmoneyStore";
 import { useDataStore } from "./store/useDataStore";
 import { resumeSwitch } from "./lib/switchOverlay";
-import { installGlobalErrorHandlers } from "./lib/appErrors";
+import { hydrateSafely, installGlobalErrorHandlers } from "./lib/appErrors";
 
 // Необработанные ошибки — в журнал для отчёта, а не в пустоту (lib/appErrors).
 installGlobalErrorHandlers();
@@ -82,6 +82,8 @@ async function mount() {
         await seedDemoLocal().catch(() => {});
       }
       document.getElementById("root")!.textContent = "";
+    } else if (isDemoToken(useZenmoneyStore.getState().token)) {
+      await hydrateSafely("Счета демо-профиля", upgradeDemoAccounts);
     }
   }
   if (callback) {

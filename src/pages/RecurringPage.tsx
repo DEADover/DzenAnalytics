@@ -20,7 +20,7 @@ import { plannedOps, ownPlannedOps } from "../lib/plannedOps";
 import { useMembersStore } from "../store/useMembersStore";
 import { useDiffMode } from "../store/useDiffModeStore";
 import { useReportPeriodStore } from "../store/useReportPeriodStore";
-import { currentPeriod, periodRange } from "../lib/period";
+import { currentPeriod, periodRange, shiftPeriod } from "../lib/period";
 import { formatMoney, formatDate, formatNum, formatPct } from "../lib/format";
 import { EmptyState } from "../components/EmptyState";
 import { PlannedOpsTable } from "../components/operations/PlannedOpsTable";
@@ -59,10 +59,10 @@ const PAGE_TABS = [
 type PageTab = (typeof PAGE_TABS)[number]["id"];
 
 // Date-window filter for the planned table.
-type PlannedPeriod = "all" | "month" | "30d" | "3m" | "6m" | "1y";
+type PlannedPeriod = "all" | "month" | "nextMonth" | "3m" | "6m" | "1y";
 const PLANNED_PERIODS: { id: PlannedPeriod; label: string }[] = [
   { id: "month", label: "Текущий месяц" },
-  { id: "30d", label: "30 дней" },
+  { id: "nextMonth", label: "Следующий месяц" },
   { id: "3m", label: "3 месяца" },
   { id: "6m", label: "6 месяцев" },
   { id: "1y", label: "1 год" },
@@ -76,26 +76,24 @@ function isoLocal(d: Date): string {
   ).padStart(2, "0")}`;
 }
 
-/** Inclusive upper date bound for a period, or null for «Все». */
-function plannedPeriodEnd(period: PlannedPeriod, monthStartDay: number = 1): string | null {
+function plannedPeriodRange(period: PlannedPeriod, monthStartDay: number) {
   const n = new Date();
   const y = n.getFullYear();
   const m = n.getMonth();
   const d = n.getDate();
+  const from = isoLocal(n);
   switch (period) {
     case "month":
-      // Конец ОТЧЁТНОГО месяца, а не календарного: главная режет тот же список
-      // по нему, и с первым днём месяца 28-го два экрана показывали разное
-      // число ближайших платежей.
-      return periodRange(currentPeriod(monthStartDay), monthStartDay).to;
-    case "30d":
-      return isoLocal(new Date(y, m, d + 30));
+    case "nextMonth": {
+      const current = currentPeriod(monthStartDay, n);
+      return periodRange(period === "month" ? current : shiftPeriod(current, 1), monthStartDay);
+    }
     case "3m":
-      return isoLocal(new Date(y, m + 3, d));
+      return { from, to: isoLocal(new Date(y, m + 3, d)) };
     case "6m":
-      return isoLocal(new Date(y, m + 6, d));
+      return { from, to: isoLocal(new Date(y, m + 6, d)) };
     case "1y":
-      return isoLocal(new Date(y + 1, m, d));
+      return { from, to: isoLocal(new Date(y + 1, m, d)) };
     default:
       return null;
   }
@@ -153,8 +151,8 @@ export function RecurringPage() {
   /** Upcoming within the selected date window (before the tab split), so the tab
    *  counts always match what the chosen period actually contains. */
   const plannedInPeriod = useMemo(() => {
-    const end = plannedPeriodEnd(plannedPeriod, monthStartDay);
-    return end ? plannedUpcoming.filter((p) => p.date <= end) : plannedUpcoming;
+    const range = plannedPeriodRange(plannedPeriod, monthStartDay);
+    return range ? plannedUpcoming.filter((p) => p.date >= range.from && p.date <= range.to) : plannedUpcoming;
   }, [plannedUpcoming, plannedPeriod, monthStartDay]);
   const plannedCounts = useMemo(
     () => ({

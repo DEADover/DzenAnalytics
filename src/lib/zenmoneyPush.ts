@@ -58,6 +58,7 @@ import type {
 import type { ZenCache } from "./zenmoneyCache";
 import { NO_CATEGORY, SERVICE_CATEGORIES } from "./zenmoneyMap";
 import type { EditBases } from "./editBases";
+import { dupKey } from "./counterpartyMatches";
 import { exactLink, exactMerchantIndex } from "./exactCounterparties";
 import type { TransactionEdit } from "../store/useEditsStore";
 import type { TxKind } from "../types";
@@ -555,7 +556,10 @@ export function buildPushItems(
    *  отправки молча превращалось бы в свободный текст. */
   newMerchants: { id: string; title: string }[] = [],
   renames: Readonly<Record<string, string>> = {},
-  matches?: { bases: EditBases; deleted: string[]; merges: Record<string, string> }
+  matches?: {
+    bases: EditBases; deleted: string[]; merges: Record<string, string>;
+    deferredNames?: ReadonlySet<string>; deferredIds?: ReadonlySet<string>;
+  }
 ): PushBuildResult {
   const transactionsById = new Map(cache.transactions.map((t) => [t.id, t]));
   const categories = indexTransactionTags(cache.tags);
@@ -566,7 +570,8 @@ export function buildPushItems(
   const accountsById = new Map(cache.accounts.map((a) => [a.id, a]));
   // Названия — только для правок без номера счёта (см. `pickAccount`).
   const accountsByTitle = accountsByTitleIndex(cache.accounts);
-  const merchantsByTitle = editedMerchantIndex(cache.merchants, newMerchants, renames, cache.transactions);
+  const byTitle = editedMerchantIndex(cache.merchants, newMerchants, renames, cache.transactions);
+  const newById = new Map(newMerchants.map(m => [m.id, m.title.trim()]));
   let exactIndex: ReturnType<typeof exactMerchantIndex> | undefined;
 
   const toPush: PushItem[] = [];
@@ -617,11 +622,23 @@ export function buildPushItems(
     }
 
     const selected = matches?.bases[id]?.brand?.selectedMerchantId;
-    if (selected && edit.brand && merchantsByTitle.get(edit.brand.trim()) !== selected) {
+    // У правки без ID имя отложенного получателя нельзя заново разрешать
+    // по облачному справочнику: там уже может быть его тёзка.
+    const target = matches?.bases[id]?.brand?.exactMerchantId;
+    const pinned = selected ?? target;
+    const wanted = edit.brand?.trim();
+    if (wanted && (pinned ? matches?.deferredIds?.has(pinned) : matches?.deferredNames?.has(wanted))) {
+      skipped.push({ id, reason: "Создание контрагента отложено. Проверьте получателя операции." });
+      continue;
+    }
+    // После потери ответа в облаке уже могут быть и выбранная новая
+    // запись, и её тёзка. Не заменяем подтверждённый ID по частоте имени.
+    const merchantsByTitle = selected && wanted && newById.get(selected) === wanted
+      ? new Map([[wanted, selected]]) : byTitle;
+    if (selected && wanted && merchantsByTitle.get(wanted) !== selected) {
       skipped.push({ id, reason: "Справочник изменился. Выберите контрагента заново." });
       continue;
     }
-    const target = matches?.bases[id]?.brand?.exactMerchantId;
     if (matches && target && edit.brand !== undefined) {
       exactIndex ??= exactMerchantIndex(cache.merchants, {
         created: newMerchants, renames, deleted: matches.deleted, merges: matches.merges,
@@ -1250,6 +1267,10 @@ export function newDraftId(): string {
 /** User-supplied fields for a brand-new transaction (create flow). Mirrors
  *  the EditTransactionModal state, but for a row that has no original. */
 export interface DraftFields {
+  /** В режиме долга эта сторона подбирается по валюте реального счёта. */
+  debtSide?: "outcome" | "income";
+  /** Справочник формы исключает скрытые личные счета других участников. */
+  visibleDebtIds?: readonly string[];
   /** Pre-generated UUID (see `newDraftId`); injected for testability. */
   id: string;
   kind: TxKind;
@@ -1380,11 +1401,33 @@ export function buildDraftTransaction(
   };
 
   if (fields.kind === "transfer") {
-    const src = pickAccount(accountsById, accountsByTitle, fields.accountId, fields.account);
-    const dst =
+    let src = pickAccount(accountsById, accountsByTitle, fields.accountId, fields.account);
+    let dst =
       fields.incomeAccountId || fields.incomeAccount
         ? pickAccount(accountsById, accountsByTitle, fields.incomeAccountId, fields.incomeAccount)
         : undefined;
+    if (fields.debtSide) {
+      // Служебные счета разных валют могут называться одинаково.
+      const real = fields.debtSide === "income" ? src : dst;
+      if (!real) return { skip: "Выберите счёт для долговой операции." };
+      const requested = fields.debtSide === "income" ? fields.incomeAccountId : fields.accountId;
+      const debts = cache.accounts.filter((a) =>
+        DEBT_ACCOUNT_TYPES.has(a.type) && a.instrument === real.instrument &&
+        (!fields.visibleDebtIds || fields.visibleDebtIds.includes(a.id))
+      );
+      if (!debts.length) {
+        return { skip: "Нет долгового счёта в валюте выбранного счёта. Выберите другой счёт или синхронизируйтесь." };
+      }
+      const active = debts.filter(a => !a.archive);
+      const candidates = active.length ? active : debts;
+      const sameRole = candidates.filter(a => (a.role ?? null) === (real.role ?? null));
+      const shared = candidates.filter(a => a.role == null);
+      const preferred = sameRole.length ? sameRole : shared.length ? shared : candidates;
+      const debt = debts.find(a => a.id === requested) ?? (preferred.length === 1 ? preferred[0] : undefined);
+      if (!debt) return { skip: "В этой валюте несколько долговых счетов. Уточните участника в настройках." };
+      if (fields.debtSide === "income") dst = debt;
+      else src = debt;
+    }
     if (!src) return { skip: `Счёт «${fields.account}» не найден в Дзен-мани — выберите другой` };
     if (!dst) {
       return { skip: `Счёт зачисления «${fields.incomeAccount ?? ""}» не найден в Дзен-мани — выберите другой` };
@@ -1557,7 +1600,8 @@ export function validateDrafts(
    * версия под тем же id, и «уже есть в Дзен-мани» тут не повод пропустить —
    * операцию нужно обновить.
    */
-  resendIds: ReadonlySet<string> = new Set()
+  resendIds: ReadonlySet<string> = new Set(),
+  deferredMerchantIds: ReadonlySet<string> = new Set()
 ): DraftPushResult {
   const accounts = new Map(cache.accounts.map((a) => [a.id, a]));
   const instrumentIds = new Set(cache.instruments.map((i) => i.id));
@@ -1603,6 +1647,10 @@ export function validateDrafts(
       skipped.push({ id, reason: "Категория операции не найдена в Дзен-мани — синхронизируйтесь и повторите" });
       continue;
     }
+    if (zt.merchant && deferredMerchantIds.has(zt.merchant)) {
+      skipped.push({ id, reason: "Создание контрагента отложено. Проверьте получателя операции." });
+      continue;
+    }
     if (zt.merchant && !merchantIds.has(String(zt.merchant))) {
       skipped.push({
         id,
@@ -1624,7 +1672,7 @@ export async function sendPush(
   serverTimestamp: number,
   payload: PushPayload,
   checkOn500 = false,
-  retryGuard?: { originals: ReadonlyMap<string, ZenTransaction>; stillPending: () => boolean },
+  retryGuard?: { originals: ReadonlyMap<string, ZenTransaction>; stillPending: (fresh: ZenDiffResponse) => boolean | Promise<boolean> },
 ): Promise<ZenDiffResponse> {
   // Debug aid: surface the full payload in DevTools so it's easy to
   // verify which fields actually landed in the request body. Disabled
@@ -1650,14 +1698,30 @@ export async function sendPush(
   // другое устройство могло изменить её уже после первой попытки.
   let retrying = false;
   return retryTransient(async () => {
-    if (retrying && retryGuard) {
+    if (retrying && (retryGuard || payload.merchant?.length)) {
       const fresh = await fetchDiff(token, Math.max(0, serverTimestamp - 1));
-      const { originals, stillPending } = retryGuard;
-      const changed = fresh.transaction?.some(row =>
-        originals.has(row.id) && !sameTransaction(row, originals.get(row.id))) ||
-        fresh.deletion?.some(d => d.object === "transaction" && originals.has(d.id));
-      if (changed || !stillPending()) {
-        throw new Error("Во время ожидания данные изменились. Синхронизируйте данные и проверьте очередь.");
+      if (retryGuard) {
+        const { originals, stillPending } = retryGuard;
+        const changed = fresh.transaction?.some(row =>
+          originals.has(row.id) && !sameTransaction(row, originals.get(row.id))) ||
+          fresh.deletion?.some(d => d.object === "transaction" && originals.has(d.id));
+        if (changed || !await stillPending(fresh)) {
+          throw new Error("Во время ожидания данные изменились. Синхронизируйте данные и проверьте очередь.");
+        }
+      }
+      if (payload.merchant?.length) {
+        // Запрос мог пройти до обрыва. Повторный upsert затёр бы
+        // переименование, сделанное на другом устройстве за время паузы.
+        const names = new Map(payload.merchant.map(m => [m.id, m.title]));
+        const titles = new Set(payload.merchant.map(m => dupKey(m.title)));
+        const merchants = fresh.merchant ?? [];
+        const changed = merchants.some(m => names.has(m.id)
+          ? names.get(m.id) !== m.title : titles.has(dupKey(m.title))) ||
+          fresh.deletion?.some(d => d.object === "merchant" && names.has(d.id));
+        if (changed) throw new Error("Контрагенты изменились во время отправки. Синхронизируйте данные и проверьте очередь.");
+        const confirmed = new Set(merchants.map(m => m.id));
+        if (Object.entries(payload).every(([key, rows]) => key === "merchant" || !rows?.length) &&
+            payload.merchant.every(m => confirmed.has(m.id))) return fresh;
       }
     }
     return pushDiff(token, serverTimestamp, payload);

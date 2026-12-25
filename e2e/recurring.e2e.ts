@@ -78,3 +78,25 @@ test("операция становится планом: правило и 12 �
   expect(new Set((sent.reminderMarker ?? []).map((m) => m.reminder))).toEqual(new Set([sent.reminder![0].id]));
   await expect(page.locator('button[title="Нет изменений, ожидающих отправки"]')).toHaveText("0");
 });
+
+for (const [start, dates] of [
+  [1, ["2026-10-31", "2026-11-01", "2026-11-30", "2026-12-01"]],
+  [28, ["2026-10-27", "2026-10-28", "2026-11-27", "2026-11-28"]],
+] as const) {
+  test("следующий месяц при начале " + start + " числа (#174)", async ({ page, zen }) => {
+    zen.patchFull = (diff) => ({
+      ...diff,
+      user: diff.user.map((u) => ({ ...u, monthStartDay: start })),
+      reminderMarker: dates.map((date, i) => ({
+        ...diff.reminderMarker![0], id: "edge-" + i, date, payee: "Платёж " + i,
+      })),
+    });
+    await connectZen(page, "/recurring");
+    const period = page.getByRole("group", { name: "Период плановых операций" });
+    await expect(page.getByText("Платёж 0", { exact: true })).toBeVisible();
+    await period.getByRole("button", { name: "Следующий месяц" }).click();
+    for (const i of [1, 2]) await expect(page.getByText("Платёж " + i, { exact: true })).toBeVisible();
+    for (const i of [0, 3]) await expect(page.getByText("Платёж " + i, { exact: true })).toHaveCount(0);
+    if (process.env.E2E_SHOTS && start === 1) await page.screenshot({path: process.env.E2E_SHOTS + "/plans.png"});
+  });
+}

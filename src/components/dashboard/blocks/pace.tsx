@@ -13,7 +13,7 @@ import { ChartTooltipCard, TooltipFacts, type TooltipFact } from "../../TooltipF
 import { DeviationPill } from "../../DeviationPill";
 import { CategoryDot } from "../../CategoryDot";
 import { SectionEmpty } from "../../SectionEmpty";
-import { niceScale } from "../../../lib/dashboardModel";
+import { fitAmount } from "../../../lib/fitAmounts";
 import { dayAndMonth } from "../../../lib/dayLabel";
 import { pluralRu } from "../../../lib/plural";
 import {
@@ -23,8 +23,9 @@ import {
   chartTooltipProps,
   formatMoney,
   formatNum,
+  stripAmountMarks,
 } from "../../../lib/format";
-import type { PaceCategory, PacePoint, SpendingPace } from "../../../lib/spendingPace";
+import { paceScale, type PaceCategory, type PacePoint, type SpendingPace } from "../../../lib/spendingPace";
 
 /**
  * «Темп трат» — расходы месяца нарастающим итогом рядом с прошлым месяцем.
@@ -93,22 +94,19 @@ function PaceChart({
   const color = chartColor.expense;
   const muted = chartColor.muted;
   const showAvg = !compact && pace.avgMonths > 0;
-  let lo = 0;
-  let hi = 0;
-  for (const p of pace.points)
-    for (const v of [p.now, p.prev, showAvg ? p.avg : null])
-      if (v != null) {
-        lo = Math.min(lo, v);
-        hi = Math.max(hi, v);
-      }
-  // Запас сверху и круглые деления; ниже нуля (возвраты больше трат) — по данным.
-  const yScale = lo < 0 || hi <= 0 ? null : niceScale(hi * 1.1);
+  const { min, max, ticks } = paceScale(pace.points, showAvg);
+  // При малом разбросе «1,2 млн» может повториться на каждом делении.
+  let digits = ticks.some(v => v !== 0 && Math.abs(v) < 0.1) ? 2 : 1;
+  const tickLabel = (v: number) => formatNum(v, { compact: true, fractionDigits: digits });
+  // Сравниваем видимый текст без меток скрытия сумм. Для шага в копейку
+  // при единице «трлн» нужно до 12 + 2 знаков после запятой.
+  while (!compact && digits < 14 && new Set(ticks.map(v => stripAmountMarks(tickLabel(v)))).size < ticks.length) digits++;
   const last = pace.nowDays > 0 ? pace.points[pace.nowDays - 1] : null;
   return (
     <ChartContainer>
       <ComposedChart
         data={pace.points}
-        margin={compact ? { top: 8, right: 8, bottom: 4, left: 4 } : { top: 10, right: 10, bottom: 0, left: 0 }}
+        margin={compact ? { top: 8, right: 8, bottom: 4, left: 4 } : { top: 10, right: 10, bottom: 0, left: 6 }}
       >
         {!compact && <CartesianGrid strokeDasharray="3 3" stroke={chartGridStroke} vertical={false} />}
         <XAxis
@@ -128,10 +126,10 @@ function PaceChart({
           stroke={chartAxisStroke}
           fontSize={11}
           tickLine={false}
-          width={52}
-          domain={yScale ? [0, yScale.max] : undefined}
-          ticks={yScale ? yScale.ticks : undefined}
-          tickFormatter={(v) => formatNum(v, { compact: true })}
+          width={compact ? 0 : "auto"}
+          domain={[min, max]}
+          ticks={ticks}
+          tickFormatter={tickLabel}
         />
         <ChartTooltip
           cursor={chartTooltipProps.cursor}
@@ -206,6 +204,7 @@ function PaceHead({
       </div>
       <div
         className="mt-1 text-[28px] font-bold tracking-[-0.03em] tabular-nums leading-[1.1] whitespace-nowrap"
+        ref={fitAmount}
         data-testid="pace-total"
       >
         {formatMoney(pace.nowAt, base)}
@@ -295,10 +294,10 @@ export function PaceBlock({
   }
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col gap-3" data-testid="pace-block">
-      <div className="flex items-stretch gap-3">
+    <div className="pace-with-categories flex-1 min-h-0 flex flex-col gap-3" data-testid="pace-block">
+      <div className="pace-categories-head flex items-stretch gap-3">
         <PaceHead pace={pace} base={base} labels={labels} />
-        <div className="flex-1 min-w-[96px] min-h-[96px]">
+        <div className="pace-mini-chart flex-1 min-w-[96px] min-h-[96px]">
           <PaceChart pace={pace} base={base} labels={labels} compact />
         </div>
       </div>
@@ -316,10 +315,10 @@ export function PaceBlock({
                 ) : (
                   <CategoryDot category={c.name} size="w-7 h-7" />
                 )}
-                <span className={`flex-1 min-w-0 truncate text-[15px] ${c.rest ? "text-muted" : "group-hover:text-accent"}`}>
+                <span className={`flex-1 min-w-[5rem] truncate text-[15px] ${c.rest ? "text-muted" : "group-hover:text-accent"}`}>
                   {c.name}
                 </span>
-                <span className="shrink-0 flex flex-col items-end gap-1">
+                <span className="ml-auto max-w-full flex flex-col items-end gap-1">
                   <span className="font-mono tabular-nums text-[14px] font-medium">
                     {formatMoney(c.now, base)}
                   </span>
@@ -339,7 +338,7 @@ export function PaceBlock({
                 </span>
               </>
             );
-            const row = "w-full shrink-0 flex items-center gap-2 py-1.5 px-2 rounded-lg text-left";
+            const row = "w-full shrink-0 flex flex-wrap items-center gap-x-2 gap-y-0.5 py-1.5 px-2 rounded-lg text-left";
             return c.rest ? (
               <div key="__rest" className={row}>
                 {body}

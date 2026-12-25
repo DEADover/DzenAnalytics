@@ -12,6 +12,7 @@
  */
 
 import type { Transaction } from "../types";
+import { niceScale } from "./dashboardModel";
 import { buildCompareTrack } from "./compareTrack";
 import { endAfterDays, periodKey, periodRange, shiftPeriod, spanDays } from "./period";
 import { NO_CATEGORY } from "./zenmoneyMap";
@@ -27,6 +28,25 @@ export interface PacePoint {
   prev: number | null;
   /** В среднем за последние месяцы; null — сравнивать не с чем. */
   avg: number | null;
+}
+
+/** Шкала только по видимым линиям. Пропущенный день не означает нулевой расход. */
+export function paceScale(points: PacePoint[], showAvg: boolean) {
+  const values = points.flatMap((p) => showAvg ? [p.now, p.prev, p.avg] : [p.now, p.prev])
+    .filter((v): v is number => v !== null && Number.isFinite(v));
+  const low = values.length ? Math.min(...values) : 0;
+  const high = values.length ? Math.max(...values) : 0;
+  const span = high - low;
+  const pad = span ? Math.max(0.01, span * 0.06) : Math.max(1, Math.abs(high) * 0.05);
+  const min = low >= 0 ? Math.max(0, low - pad) : low - pad;
+  const max = high < 0 ? Math.min(0, high + pad) : high + pad;
+  // Выбираем единый шаг в целых копейках. Округление каждой отметки
+  // отдельно при шаге 0,025 сдвигало последнюю отметку за пределы шкалы.
+  const step = Math.ceil(niceScale((max - min) * 100, 5).ticks[1]);
+  const first = Math.ceil(min * 100 / step);
+  const last = Math.floor(max * 100 / step);
+  const ticks = Array.from({ length: last - first + 1 }, (_, i) => (first + i) * step / 100);
+  return { min, max, ticks };
 }
 
 export interface SpendingPace {

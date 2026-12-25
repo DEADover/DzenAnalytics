@@ -161,6 +161,31 @@ it("создание цели и перенос всех записей неде
   expect(store().merges).toEqual({a:"n",b:"n"});
 });
 
+it.each(["selectedMerchantId", "exactMerchantId"])("при отмене не оставляет тёзку вместо получателя по %s", async key => {
+  const newTarget = {id: "n", title: "Букеты"};
+  await store().applyChanges({pairs: [{id: "a", survivorId: "n"}], newTarget});
+  disk.set("transactionEdits", {tx: {brand: newTarget.title}});
+  disk.set("transactionEditBases", {tx: {brand: {[key]: "other"}}});
+  await store().restore("a");
+  await store().hydrate();
+  expect(store().created).toEqual([]);
+});
+
+it.each([
+  ["pendingTransactions", {tx: {merchant: "n"}}],
+  ["deletedPayloads", {tx: {merchant: "n"}}],
+  ["planActions", {plan: {kind: "edit", patch: {merchant: "n"}}}],
+  ["transactionEdits", {tx: {brand: "Букеты"}}],
+] as const)("отмена последнего переноса сохраняет цель со ссылкой из %s", async (key, data) => {
+  const newTarget = {id: "n", title: "Букеты"};
+  await store().applyChanges({pairs: [{id: "a", survivorId: "n"}], newTarget});
+  disk.set(key, data);
+  await store().restore("a");
+  await store().hydrate();
+  expect(store().merges).toEqual({});
+  expect(store().created).toEqual([newTarget]);
+});
+
 it("защищает планы, активные даты и локальные правки до записи всей группы", async () => {
   disk.set("zenmoneyCache", {reminders:[{merchant:"a"}], reminderMarkers:[{merchant:"b",state:"planned"}]});
   disk.set("planActions", {local:{kind:"edit",patch:{merchant:"c"}}});

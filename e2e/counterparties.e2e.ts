@@ -249,3 +249,88 @@ test("сменили период — выбранного нет в табли�
   const first = (await page.locator("table").first().locator("tbody tr").first().innerText()).split("\n")[0].trim();
   await expect(page.locator("[data-dossier-title]")).toHaveText(first);
 });
+
+test("итог и категории контрагента учитывают дробную часть сумм (#177)", async ({ page, zen }) => {
+  await page.setViewportSize({ width: 1440, height: 1400 });
+  zen.patchFull = (diff) => ({
+    ...diff,
+    transaction: diff.transaction.map((t) => t.payee === "Ресторан" ? { ...t, outcome: 1_234_567.89 } : t),
+  });
+  await connectZen(page, "/counterparties");
+  await page.locator("table tr", { hasText: "Ресторан" }).first().click();
+  const card = page.locator("[data-place-card]");
+  const total = card.locator(".card-sunken").filter({ hasText: "Всего" }).locator(".stat-num");
+  const categories = card.getByText("По категориям", { exact: true }).locator("..");
+  for (const digits of [2, 0] as const) {
+    await page.evaluate(async (n) => {
+      type S = { getState: () => { setFractionDigits: (value: number) => Promise<void> } };
+      const w = window as unknown as { __store: (name: string) => Promise<Record<string, S>> };
+      const { useDisplayStore } = await w.__store("useDisplayStore");
+      await useDisplayStore.getState().setFractionDigits(n);
+    }, digits);
+    const expected = digits ? "1 234 567,89 ₽" : "1 234 568 ₽";
+    await expect(total).toContainText(expected);
+    await expect(categories).toContainText(expected);
+    expect(await card.locator(".stat-num").evaluateAll((els) => els.every((el) => el.scrollWidth <= el.clientWidth + 1))).toBe(true);
+  }
+});
+
+test("на широком экране карточка занимает около 40% рабочей области (#172)", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await connectZen(page, "/counterparties");
+  const card = page.locator("[data-place-card]");
+  await expect(card.locator("[data-dossier-title]")).toBeVisible();
+  const ratio = await card.evaluate((el) => el.clientWidth / el.parentElement!.clientWidth);
+  expect(ratio).toBeCloseTo(0.4, 2);
+  if (process.env.E2E_SHOTS) {
+    await card.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: process.env.E2E_SHOTS + "/places.png", animations: "disabled" });
+  }
+});
+
+test("у категорий одна шкала даже для сумм разной длины (#177)", async ({ page, zen }) => {
+  zen.patchFull = (diff) => ({
+    ...diff,
+    transaction: diff.transaction.flatMap((t) => t.payee === "Ресторан"
+      ? ["tag-cafe", "tag-food"].map((tag, i) => ({
+          ...t, id: "category-" + i, tag: [tag], outcome: i === 0 ? 1000 : 999.99,
+        }))
+      : [t]),
+  });
+  await connectZen(page, "/counterparties");
+  await page.locator("table tr", { hasText: "Ресторан" }).first().click();
+  await page.evaluate(async () => {
+    type S = { getState: () => { setFractionDigits: (value: number) => Promise<void> } };
+    const w = window as unknown as { __store: (name: string) => Promise<Record<string, S>> };
+    const { useDisplayStore } = await w.__store("useDisplayStore");
+    await useDisplayStore.getState().setFractionDigits(2);
+  });
+  const categories = page.locator(".place-categories");
+  await expect(categories).toContainText("1 000,00 ₽");
+  await expect(categories).toContainText("999,99 ₽");
+  for (const width of [1440, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    const tracks = categories.locator(".meter-list .bg-panel2");
+    await expect(tracks).toHaveCount(2);
+    const [first, second] = await tracks.evaluateAll((els) => els.map(el => el.clientWidth));
+    expect(first).toBeGreaterThan(0);
+    expect(second).toBe(first);
+  }
+});
+
+test("крупный шрифт оставляет место для имён контрагентов (#172)", async ({ page }) => {
+  await connectZen(page, "/counterparties");
+  await page.evaluate(async () => {
+    type S = { getState: () => { setTableFontLevel: (level: number) => Promise<void> } };
+    const w = window as unknown as { __store: (name: string) => Promise<Record<string, S>> };
+    const { useDisplayStore } = await w.__store("useDisplayStore");
+    await useDisplayStore.getState().setTableFontLevel(5);
+  });
+  for (const width of [1440, 1366, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    const table = page.locator("table").first();
+    await expect(table.locator("tbody tr").first()).toBeVisible();
+    expect(await table.locator("th").first().evaluate(el => el.clientWidth)).toBeGreaterThan(150);
+    expect(await horizontalOverflow(page)).toBe(0);
+  }
+});

@@ -163,14 +163,15 @@ export function CounterpartyManager() {
     if (!store.loaded) void store.hydrate();
   }, []);
   const edits = useEditsStore(s => s.loaded ? s.edits : null);
+  const bases = useEditsStore(s => s.bases);
   const drafts = useDraftsStore(s => s.loaded ? s.drafts : null);
   const plans = usePlanActionsStore(s => s.loaded ? s.actions : null);
   const payloads = useDeletedPayloadsStore(s => s.loaded ? s.payloads : null);
   const hidden = useDeletedStore(s => s.loaded ? s.deletedSet : null);
   const resend = useDraftsStore(s => s.resend);
   const links = useMemo(() => cache && counterpartyLinks(
-    cache, created, edits ?? {}, drafts ?? {}, resend, hidden ?? new Set(), renames, merges
-  ), [cache, created, edits, drafts, resend, hidden, renames, merges]);
+    cache, created, edits ?? {}, drafts ?? {}, resend, hidden ?? new Set(), renames, merges, bases
+  ), [cache, created, edits, drafts, resend, hidden, renames, merges, bases]);
   const host = useRef<HTMLDivElement>(null);
   const [changing, setChanging] = useState(false);
   const [query, setQuery] = useState("");
@@ -652,7 +653,7 @@ export function CounterpartyManager() {
           return;
         }
         const live = counterpartyLinks(latest, current.created, original.edits, pending.drafts,
-          pending.resend, removedOps.deletedSet, current.renames, current.merges);
+          pending.resend, removedOps.deletedSet, current.renames, current.merges, original.bases);
         // Отправка затрагивает и серверные операции, скрытые локальными правками.
         // Не переносим у источника новую связь, которой не было при подтверждении.
         const serverLinks: [string,string][] = [];
@@ -808,7 +809,7 @@ export function CounterpartyManager() {
         const pending = useDraftsStore.getState();
         const original = useEditsStore.getState();
         const live = counterpartyLinks(latest, dictionary.created, original.edits, pending.drafts,
-          pending.resend, useDeletedStore.getState().deletedSet, dictionary.renames, dictionary.merges);
+          pending.resend, useDeletedStore.getState().deletedSet, dictionary.renames, dictionary.merges, original.bases);
         const rows = new Map(useDataStore.getState().transactions.map(t => [t.id, t]));
         const groups = groupPayees(live.payees, rows);
         const changed = items.some(item => !samePayee(item, groups.get(dupKey(item.title))) ||
@@ -834,6 +835,7 @@ export function CounterpartyManager() {
         const index = editedMerchantIndex(latest.merchants, [...dictionary.created, ...additions], dictionary.renames, latest.transactions);
         const changes: DirectoryEvent["links"] = [];
         const patches: Record<string, TransactionEdit> = {};
+        const selectedByTx = new Map<string, string>();
         const updatedDrafts: ZenTransaction[] = [];
         for (const { item, title, id: expectedId, assigned } of targets) {
           const merchant = index.get(title.trim());
@@ -849,7 +851,10 @@ export function CounterpartyManager() {
           for (const id of item.txIds) {
             // Черновик отправляется целиком, обычные правки по его id не применяются.
             if (live.draftIds.has(id)) updatedDrafts.push({ ...pending.drafts[id], merchant });
-            else patches[id] = { brand: title };
+            else {
+              patches[id] = { brand: title };
+              selectedByTx.set(id, merchant);
+            }
           }
         }
         const priorEdits: DirectoryEvent["priorEdits"] = {};
@@ -867,7 +872,7 @@ export function CounterpartyManager() {
         try {
           await dictionary.addManyNew(additions);
           await useDraftsStore.getState().addMany(updatedDrafts);
-          await useEditsStore.getState().setEditEach(patches);
+          await useEditsStore.getState().setEditEach(patches, "user", selectedByTx);
         } catch (error) {
           await restore();
           throw error;

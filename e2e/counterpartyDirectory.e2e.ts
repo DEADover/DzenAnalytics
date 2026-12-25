@@ -1574,6 +1574,7 @@ for (const width of [1512, 320]) {
       await expect(panel).toBeVisible();
       await expect(panel).toContainText(text);
       await expect(panel.locator("p")).toHaveCount(2);
+      if (file === "duplicates") await expect(panel).toContainText("Объединить выбранные");
       await expect(panel.getByRole("link",{name:"Подробнее в справке «Справочник контрагентов»"}))
         .toHaveAttribute("href","/help?p=concept-counterparty-links");
       await expect(panel).not.toContainText(/Место платежа|payee|merchant|brand|API/i);

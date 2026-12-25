@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Transaction } from "../types";
-import { buildSpendingPace, paceCategories } from "./spendingPace";
+import { buildSpendingPace, paceCategories, paceScale } from "./spendingPace";
 
 const tx = (date: string, kind: Transaction["kind"], amountBase: number) =>
   ({ date, kind, amountBase }) as Transaction;
@@ -122,4 +122,41 @@ describe("paceCategories", () => {
     const rows = paceCategories([ctx("2026-10-03", "Дом", 500)], "2026-10", 1, "2026-10-05");
     expect(rows).toEqual([{ name: "Дом", now: 500, prev: null }]);
   });
+});
+
+describe("шкала темпа трат (#171)", () => {
+  it("учитывает только видимые серии, пропускает отсутствующие дни", () => {
+    const points = [
+      { day: 1, date: "2026-10-01", now: 910000, prev: 900000, avg: 100 },
+      { day: 2, date: "2026-10-02", now: null, prev: 920000, avg: 200 },
+    ];
+    const small = paceScale(points, false);
+    expect(small.min).toBeGreaterThan(890000);
+    expect(small.min).toBeLessThan(900000);
+    expect(small.max).toBeGreaterThan(920000);
+    expect(small.max).toBeLessThan(930000);
+    expect(paceScale(points, true).min).toBeLessThanOrEqual(100);
+  });
+
+  it("деления для небольших сумм и дробного среднего равноудалены и входят в шкалу", () => {
+    const { min, max, ticks } = paceScale([
+      { day: 1, date: "2026-10-01", now: 0.02, prev: 0.05, avg: 0.35 / 3 },
+    ], true);
+    expect(ticks.length).toBeGreaterThan(2);
+    expect(ticks.every((v) => v >= min && v <= max)).toBe(true);
+    for (let i = 2; i < ticks.length; i++) {
+      expect(ticks[i] - ticks[i - 1]).toBeCloseTo(ticks[1] - ticks[0], 8);
+    }
+  });
+
+  it.each([[0, 0], [-150, -100], [-50, 100], [1234.56, 1234.57], [500, 500]])(
+    "не обрезает значения %s и %s и оставляет различимые деления", (now, prev) => {
+      const { min, max, ticks } = paceScale([{ day: 1, date: "2026-10-01", now, prev, avg: null }], false);
+      expect(min).toBeLessThanOrEqual(now);
+      expect(max).toBeGreaterThanOrEqual(prev);
+      expect(max).toBeGreaterThan(min);
+      expect(new Set(ticks).size).toBeGreaterThan(1);
+      expect(ticks.every((v) => v >= min && v <= max)).toBe(true);
+    }
+  );
 });

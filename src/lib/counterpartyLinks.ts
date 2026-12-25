@@ -1,4 +1,5 @@
 import type { TransactionEdit } from "../store/useEditsStore";
+import { pinnedMerchantId, type EditBases } from "./editBases";
 import type { ZenTransaction } from "./zenmoney";
 import type { ZenCache } from "./zenmoneyCache";
 import { DEBT_TYPES } from "./accountType";
@@ -17,7 +18,8 @@ export function counterpartyLinks(
   resend: ReadonlySet<string>,
   hidden: ReadonlySet<string>,
   renames: Readonly<Record<string, string>> = {},
-  merges: Readonly<Record<string, string>> = {}
+  merges: Readonly<Record<string, string>> = {},
+  bases: EditBases = {}
 ) {
   const byMerchant = new Map<string, string[]>();
   const payees = new Map<string, string>();
@@ -42,6 +44,8 @@ export function counterpartyLinks(
         link = { merchant: tx.merchant, payee: tx.payee };
         applyBrand(link, edit, byTitle);
       }
+      const selected = pinnedMerchantId(bases[tx.id]);
+      if (edit.brand && selected) link = { ...link, merchant: selected };
     }
     if (link.merchant && known.has(link.merchant)) {
       // Как при отправке, применяем объединения после отдельных правок.

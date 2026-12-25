@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEMO_TODAY, demoDiff } from "./demoAccount";
+import { DEMO_TODAY, demoDiff, updateDemoBalances } from "./demoAccount";
 import { DEMO_TOKEN, isDemoToken, respondDemo } from "./demoServer";
 
 describe("demoDiff — история до «сегодня»", () => {
@@ -90,6 +90,23 @@ describe("demoDiff — история до «сегодня»", () => {
 });
 
 describe("respondDemo — «Дзен-мани» в браузере", () => {
+  it("один долг меняет оба остатка, повтор, правка и удаление не удваивают сумму", () => {
+    const demo = demoDiff(1, DEMO_TODAY);
+    const cash = demo.account.find(a => a.id === "a-cash")!;
+    const debt = demo.account.find(a => a.id === "a-debt-rub")!;
+    const loan = { ...demo.transaction[0], deleted: false, outcomeAccount: cash.id,
+      incomeAccount: debt.id, income: 123.45, outcome: 123.45 };
+    const start = [cash, debt];
+    const sent = updateDemoBalances(start, [], [loan]);
+    expect(sent.map(a => a.balance)).toEqual([cash.balance - 123.45, 123.45]);
+    expect(updateDemoBalances(sent, [loan], [loan])).toEqual(sent);
+    const edit = { ...loan, income: 44.12, outcome: 44.12 };
+    const edited = updateDemoBalances(sent, [loan], [edit]);
+    expect(edited.map(a => a.balance)).toEqual([cash.balance - 44.12, 44.12]);
+    expect(updateDemoBalances(edited, [edit], [{ ...edit, deleted: true }])).toEqual(start);
+    expect(updateDemoBalances(edited, [edit], [])).toEqual(start);
+  });
+
   it("первая синхронизация — аккаунт целиком, следующая — пусто", () => {
     expect(isDemoToken(DEMO_TOKEN)).toBe(true);
     expect(isDemoToken("настоящий")).toBe(false);

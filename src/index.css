@@ -2454,24 +2454,109 @@ tr.row-mark-fill > td {
 }
 @media (width < 40rem) {
   .accounts-summary .tray-core { padding-inline: 0.75rem; }
+  /* Когда даже при 14px сумма не помещается в половину строки. */
+  .accounts-summary[data-wide-amounts] .tray-core > .grid { grid-template-columns: minmax(0, 1fr); }
   .accounts-summary .tray-core > .grid > div { display: flex; flex-direction: column; }
   .accounts-summary .label { white-space: normal; letter-spacing: normal; }
   .accounts-summary .stat-num { margin-top: auto; font-size: clamp(0.875rem, 4.35vw, 1.5rem); }
 }
-/* «График справа»: одна панель. Сводка остаётся над обеими колонками. */
-.accounts-side {
-  --accounts-columns: minmax(0, 11fr) minmax(0, 9fr);
+/* «Контрагенты». В запросе em зависит от выбранного размера текста таблиц.
+   Для карточки и промежутка оставляем 29rem, для таблицы — минимум 54em. */
+.places-layout {
+  container: places / inline-size;
+  font-size: var(--tbl-font);
 }
-/* У движения четыре числовых столбца. Оставляем больше ширины списку. */
-.accounts-side-flow {
-  --accounts-columns: minmax(0, 62fr) minmax(0, 38fr);
+.places-columns {
+  font-size: 1rem;
+  grid-template-columns: minmax(0, 1fr);
+}
+@media (width >= 80rem) {
+  @container places (width >= calc(29rem + 54em)) {
+    .places-columns {
+      grid-template-columns: minmax(0, 1fr) clamp(28rem, 40%, 100% - 54rem * var(--tbl-scale));
+    }
+    .places-columns > [data-place-card] {
+      order: 0;
+      position: sticky;
+      top: calc(var(--app-header-h) + 0.75rem);
+    }
+    .places-columns > [data-place-card] > .card-tray {
+      max-height: calc(100dvh - var(--app-header-h) - 1.5rem);
+      overflow-y: auto;
+    }
+  }
+}
+/* Одинаковая длина дорожек во всех категориях, даже если суммы разной длины. */
+.place-categories {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-content: start;
+  gap: 0.125rem 0.75rem;
+}
+.place-categories > .meter-list {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+}
+
+.pace-with-categories {
+  container-type: inline-size;
+}
+@container (width < 18rem) {
+  .pace-categories-head { flex-direction: column; gap: 0.25rem; }
+  .pace-mini-chart { flex: none; min-height: 0; height: 3.5rem; }
+}
+
+/* «График справа»: поровну, пока в половину панели помещается таблица
+   с выбранным размером шрифта. Графику оставляем место и на малом экране. */
+.accounts-side {
+  /* Даже скрытая сводка сохраняет ширину колонок своей вкладки. */
+  --capital-split: clamp(50%, 34rem * var(--tbl-scale) + 3.5rem, 70%);
+  --flow-split: clamp(50%, 50rem * var(--tbl-scale), 70%);
+}
+/* У сводки и панели один внутренний край (кант 6px) и одна граница
+   колонок. Отступы между показателями оставляем внутри ячеек. */
+.accounts-side .accounts-summary > .tray {
+  padding-inline: 5px;
+}
+.accounts-side .accounts-summary .tray-core {
+  padding-inline: 0;
+}
+.accounts-side .accounts-summary .grid {
+  column-gap: 0;
+  grid-template-columns: repeat(2, calc(var(--flow-split) / 2)) repeat(2, minmax(0, 1fr));
+}
+.accounts-side .accounts-capital-stats .grid,
+.accounts-panel {
+  grid-template-columns: var(--capital-split) minmax(0, 1fr);
+}
+.accounts-side-flow .accounts-panel {
+  grid-template-columns: var(--flow-split) minmax(0, 1fr);
+}
+.accounts-side .accounts-summary .grid > div {
+  padding-inline: clamp(0.5rem, 20% - 1.8rem, 1.25rem);
+  container: account-stat / inline-size;
+  display: flex;
+  flex-direction: column;
+}
+.accounts-side .accounts-summary .stat-num {
+  margin-top: auto;
+}
+@container account-stat (width < 11rem) {
+  .accounts-summary .stat-num { letter-spacing: -0.05em; }
+}
+@container account-stat (width < 14rem) {
+  .accounts-summary .label { white-space: normal; letter-spacing: normal; font-size: 0.6875rem; }
+}
+.acc-table .table-td.tabular-nums {
+  white-space: normal;
+  text-wrap: balance;
 }
 .accounts-side-flow .acc-table-side :is(.table-th, .table-td) {
   padding-inline: 0.375rem;
 }
 .accounts-panel {
   display: grid;
-  grid-template-columns: var(--accounts-columns);
   grid-template-rows: minmax(0, 1fr);
   height: clamp(var(--accounts-min-height, 19rem), 100dvh - var(--accounts-top, 24rem) - 1rem, 44rem);
 }

@@ -505,15 +505,13 @@ export function EditTransactionModal({
     setOutAcc((a) => a || defaultAccount);
     setRealAcc((a) => a || defaultAccount);
   }, [isCreate, defaultAccount]);
-  // Create mode, single-leg: a new operation's amount is in the source
-  // account's own currency (the draft builder resolves the instrument from
-  // the account, not the picker). Keep the currency field truthful by
-  // following the selected account; the picker is disabled in this mode.
+  // У долга обе стороны в валюте выбранного реального счёта.
+  const followAccountCurrency = isDebt ? isCreate || isDraftEdit : isCreate && kind !== "transfer";
   useEffect(() => {
-    if (!isCreate || kind === "transfer") return;
-    const cur = accountCurrency.get(account.trim());
+    if (!followAccountCurrency) return;
+    const cur = accountCurrency.get((isDebt ? realAcc : account).trim());
     if (cur) setCurrency((c) => (c === cur ? c : cur));
-  }, [isCreate, kind, account, accountCurrency]);
+  }, [followAccountCurrency, isDebt, realAcc, account, accountCurrency]);
   /* eslint-enable react-hooks/set-state-in-effect */
   // Did the user hand-edit the received amount? While false we keep it in sync
   // with the FX rate; once they type, we stop overwriting (they exchanged at
@@ -658,7 +656,12 @@ export function EditTransactionModal({
   function currentDraftFields(id: string): DraftFields {
     // «Долг» legs: a debt op is a transfer between the real account and the
     // debt account «Долги», direction decides which leg is the source.
-    const debtT = debtAccountTitle ?? "";
+    // У одноимённых счетов общий ключ, поэтому сохраняем номер исходной
+    // долговой стороны даже при смене направления в черновике или копии.
+    const debtAccounts = isDebt ? dir.list.filter(e => e.live && isDebtAccountType(e.type)) : [];
+    const visibleDebtIds = debtAccounts.flatMap(e => e.ids);
+    const debtId = [tx.outcomeAccountId, tx.incomeAccountId].find(id => id && visibleDebtIds.includes(id));
+    const debtT = debtAccounts[0]?.title ?? "";
     const debtSrc = debtOutgoing ? realAcc.trim() : debtT;
     const debtDst = debtOutgoing ? debtT : realAcc.trim();
     const srcKey = isDebt ? debtSrc : kind === "transfer" ? outAcc.trim() : account.trim();
@@ -666,15 +669,17 @@ export function EditTransactionModal({
     return {
       id,
       kind: isDebt ? "transfer" : kind,
+      debtSide: isDebt ? (debtOutgoing ? "income" : "outcome") : undefined,
+      visibleDebtIds: isDebt ? visibleDebtIds : undefined,
       date,
       createdSeconds: /^\d{2}:\d{2}$/.test(time)
         ? Math.floor(dateTimeToDate(date, time).getTime() / 1000)
         : undefined,
       amount: parseAmountInput(amount),
       account: titleOf(srcKey),
-      accountId: idOf(srcKey),
+      accountId: isDebt && !debtOutgoing ? debtId : idOf(srcKey),
       incomeAccount: dstKey !== undefined ? titleOf(dstKey) : undefined,
-      incomeAccountId: dstKey !== undefined ? idOf(dstKey) : undefined,
+      incomeAccountId: isDebt && debtOutgoing ? debtId : dstKey !== undefined ? idOf(dstKey) : undefined,
       incomeAmount:
         !isDebt && kind === "transfer" && isCrossCurrencyTransfer
           ? parseAmountInput(inAmountValue)
@@ -1307,9 +1312,7 @@ export function EditTransactionModal({
             <Select
               value={currency}
               onChange={(v) => setCurrency(v)}
-              // Create + single-leg: currency follows the account (the
-              // draft's amount is in the account's own currency).
-              disabled={isCreate && kind !== "transfer"}
+              disabled={followAccountCurrency}
               options={currencyOptions.map((c) => ({ value: c, label: c }))}
               ariaLabel="Валюта"
               portal

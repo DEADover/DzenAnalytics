@@ -2041,6 +2041,50 @@ describe("buildDraftTransaction — debt", () => {
     expect(result.zen).toBeUndefined();
   });
 
+  it("в режиме долга выбирает счёт по валюте, даже если первым идёт одноимённый архивный", () => {
+    const cache = debtDraftCache();
+    const [card, debt] = cache.accounts;
+    cache.accounts = [
+      card,
+      { ...debt, id: "archive", archive: true },
+      { ...debt, id: "usd", instrument: 1 },
+      debt,
+    ];
+    const fields: DraftFields = {
+      id: "loan", kind: "transfer", date: "2026-06-14", amount: 100,
+      account: card.title, incomeAccount: debt.title, debtSide: "income", payee: "Анна",
+    };
+    expect(buildDraftTransaction(fields, cache, 1).zen?.incomeAccount).toBe(debt.id);
+    card.instrument = 1;
+    expect(buildDraftTransaction(fields, cache, 1).zen?.incomeAccount).toBe("usd");
+    card.instrument = 3;
+    expect(buildDraftTransaction(fields, cache, 1).skip).toMatch(/Нет долгового счёта/);
+  });
+
+  it.each(["income", "outcome"] as const)("сохраняет ID долговой стороны %s и исключает скрытые счета", (side) => {
+    const cache = debtDraftCache();
+    const [card, debt] = cache.accounts;
+    const other = { ...debt, id: "other", role: 1002, private: false };
+    const twin = { ...debt, id: "twin" };
+    const fields: DraftFields = {
+      id: "loan", kind: "transfer", date: "2026-06-14", amount: 100,
+      account: side === "income" ? card.title : debt.title,
+      incomeAccount: side === "income" ? debt.title : card.title,
+      debtSide: side, payee: "Анна",
+    };
+    const key = side === "income" ? "incomeAccount" : "outcomeAccount";
+    const explicit = { ...fields, [side === "income" ? "incomeAccountId" : "accountId"]: debt.id };
+    for (const accounts of [[other, twin, debt, card], [card, debt, twin, other]]) {
+      cache.accounts = accounts;
+      expect(buildDraftTransaction(explicit, cache, 1).zen?.[key]).toBe(debt.id);
+      expect(buildDraftTransaction(fields, cache, 1).skip).toContain("несколько долговых");
+      expect(buildDraftTransaction({ ...fields, visibleDebtIds: [debt.id] }, cache, 1).zen?.[key]).toBe(debt.id);
+      expect(buildDraftTransaction({ ...explicit, visibleDebtIds: [] }, cache, 1).zen).toBeUndefined();
+    }
+    cache.accounts = [other, card, debt];
+    expect(buildDraftTransaction(fields, cache, 1).zen?.[key]).toBe(debt.id);
+  });
+
   it("«дал в долг»: real → Долги, payee set, no tag", () => {
     const r = buildDraftTransaction(
       {
@@ -2353,6 +2397,14 @@ describe("контрагенты при отправке", () => {
     const out = validateDrafts({ d1: draft({ merchant: "cp-1" }) }, cpCache(), 2000, ["cp-1"]);
     expect(out.ready).toHaveLength(1);
     expect(out.skipped).toEqual([]);
+  });
+
+  it("отложенный ID в кэше не мешает отправить независимый черновик", () => {
+    const held = draft({ id: "held", merchant: "m-pyat" });
+    const ready = draft({ id: "ready", merchant: "new" });
+    const out = validateDrafts({ held, ready }, cpCache(), 2000, ["new"], new Set(), new Set(["m-pyat"]));
+    expect(out.ready.map(t => t.id)).toEqual(["ready"]);
+    expect(out.skipped.map(t => t.id)).toEqual(["held"]);
   });
 
   it("операция без контрагента проверку проходит", () => {

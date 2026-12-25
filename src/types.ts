@@ -64,6 +64,8 @@ export interface Transaction {
    * imports always have null — only the API populates this field.
    */
   brand?: string | null;
+  /** ID из облачной операции до применения локальных правок. */
+  originalMerchantId?: string;
   comment: string;
   outcomeAccount: string;
   outcomeAmount: number;

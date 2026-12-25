@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { MARKERS, REMINDERS } from "../../e2e/fixtures/zenAccount";
-import { countPlans, movePlans, pendingPlanSources, planRefs, planVerifier } from "./merchantPlanMerge";
+import { deferredPlanIds, countPlans, movePlans, pendingPlanSources, planRefs, planVerifier } from "./merchantPlanMerge";
 
 const cache = {
   reminders: [{ ...REMINDERS[1], merchant: "a" }],
@@ -11,6 +11,21 @@ const cache = {
   ],
 };
 const refs = planRefs(cache, new Set(["a"]));
+
+test.each(["fact", "link"] as const)("отложенный черновик %s удерживает свою серию и её удаления", kind => {
+  const [first, second] = cache.reminderMarkers;
+  const actions = [
+    {kind, markerId: first.id, date: first.date, title: "Факт", txId: "draft"},
+    {kind, markerId: "other", date: first.date, title: "Другой", txId: "ready"},
+  ];
+  const held = deferredPlanIds(cache, actions, new Set(["new"]), {
+    draft: {merchant: "new"}, ready: {merchant: "old"},
+  });
+  expect(held.has(first.reminder)).toBe(true);
+  expect(held.has(first.id)).toBe(true);
+  expect(held.has(second.id)).toBe(true);
+  expect(held.has("other")).toBe(false);
+});
 
 test("серия и её открытая дата считаются один раз, исключение и история сохраняются", () => {
   expect(countPlans(refs)).toBe(1);
@@ -55,4 +70,18 @@ test("дата без привязки остаётся в серии, отде�
   const check = planVerifier({ reminders: moved.reminders, reminderMarkers: moved.markers }, targets);
   expect(check(approved.a, "b")).toBe(true);
   expect(check(approved.other, "c")).toBe(true);
+});
+
+test("ожидают все даты плана с отложенным контрагентом, остальные планы готовы", () => {
+  const [first, second] = cache.reminderMarkers;
+  const actions = [
+    {kind: "edit", scope: "date", markerId: first.id, date: first.date, title: "Тест", patch: {merchant: "new"}},
+    {kind: "edit", scope: "rule", markerId: "other", date: first.date, title: "Другой", patch: {merchant: "ok"}},
+  ] as const;
+  const held = deferredPlanIds(cache, [...actions], new Set(["new"]));
+  expect(held.has(first.reminder)).toBe(true);
+  expect(held.has(first.id)).toBe(true);
+  expect(held.has(second.id)).toBe(true);
+  expect(held.has("other")).toBe(false);
+  expect(deferredPlanIds(cache, [...actions], new Set()).size).toBe(0);
 });

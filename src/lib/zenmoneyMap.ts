@@ -330,6 +330,7 @@ export function mapZenmoneyDiff(diff: ZenDiffResponse, options?: { drafts?: bool
       // attached a brand (older transactions, ones the user explicitly
       // un-branded, or pre-brand-feature data).
       brand: zt.merchant ? merchantsById.get(zt.merchant) || null : null,
+      ...(zt.merchant && { originalMerchantId: zt.merchant }),
       comment: zt.comment || "",
       outcomeAccount: outAcc?.title || "",
       ...(outAcc ? { outcomeAccountId: outAcc.id, outcomeAccountKey: accountKeyOf(outAcc) } : {}),

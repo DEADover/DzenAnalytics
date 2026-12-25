@@ -121,6 +121,7 @@ import {
   chartColor,
   dayTitle,
 } from "../lib/format";
+import { fitAmounts } from "../lib/fitAmounts";
 import { ChartTooltipCard, TooltipFacts, type TooltipFact } from "../components/TooltipFacts";
 import { EmptyState } from "../components/EmptyState";
 import { GlobalFilters } from "../components/GlobalFilters";
@@ -524,6 +525,16 @@ interface NetPlotRow {
   sel?: number | null;
   forecast?: number;
   planOps?: ForecastPoint["ops"];
+}
+
+// Шрифт общий для обеих вкладок, включая скрытую.
+function fitAccountSummary(summary: HTMLDivElement | null) {
+  if (summary) return fitAmounts(Array.from(summary.querySelectorAll<HTMLElement>(".stat-num")), summary);
+}
+
+// Разрыв допустим между разрядами, но копейки и валюта остаются вместе.
+function accountCellMoney(...args: Parameters<typeof formatMoney>) {
+  return formatMoney(...args).replace(/\u00a0/g, " ").replace(/ (?=\D+$)/, "\u00a0");
 }
 
 export function AccountsPage() {
@@ -1051,9 +1062,9 @@ export function AccountsPage() {
             { key: "income", label: "Поступления", type: "money", width: sideChart ? "8.25rem" : "8.75rem" },
             { key: "expense", label: "Списания", type: "money", width: sideChart ? "7rem" : "8.75rem" },
             { key: "delta", label: "Изменение", type: "main", width: sideChart ? "7.5rem" : "8rem" },
-            // «Операции» со значком сортировки: 7 rem резали её при мелком
-            // тексте таблиц.
-            { key: "count", label: "Операции", type: "count", width: sideChart ? "6.25rem" : "7.75rem" },
+            // Значок сортировки не уменьшается вместе с текстом. На минимальном
+            // размере в боковой таблице при 6.25rem не хватало двух пикселей.
+            { key: "count", label: "Операции", type: "count", width: sideChart ? "6.625rem" : "7.75rem" },
           ]),
       {
         key: hideActions ? "analytics" : "actions", label: hideActions ? "В аналитике" : "Действия",
@@ -2404,7 +2415,7 @@ export function AccountsPage() {
       )}
 
       <div className={clsx(sideChart ? "accounts-side space-y-4" : "space-y-6", sideChart && !capitalView && "accounts-side-flow")}>
-      <div className="accounts-summary">
+      <div ref={fitAccountSummary} className="accounts-summary">
         <StatRow className={clsx("accounts-capital-stats", !capitalView && "invisible")}>
           <StatCell
             label="Совокупный баланс"
@@ -2496,7 +2507,7 @@ export function AccountsPage() {
                   на накопительных», а без них — просто сумма всех счетов. */}
               {visibleRows.length > 0 && (
                 <span
-                  className="whitespace-nowrap text-sm tabular-nums"
+                  className="text-sm tabular-nums"
                   title={
                     (capitalView
                       ? hasRealBalances
@@ -2520,7 +2531,7 @@ export function AccountsPage() {
                       : "Общее изменение"}
                     :
                   </span>{" "}
-                  {formatMoney(visibleTotal, base)}
+                  <span className="whitespace-nowrap">{formatMoney(visibleTotal, base)}</span>
                 </span>
               )}
             </div>
@@ -3036,7 +3047,7 @@ export function AccountsPage() {
                             className: clsx("!font-normal", item.sum < 0 && "text-expense"),
                           })}
                         >
-                          {formatMoney(item.sum, base)}
+                          {accountCellMoney(item.sum, base)}
                         </td>
                         {/* Доля группы встаёт ровно под колонкой «Доля» —
                             иначе процент повис бы над чужим столбцом. */}
@@ -3201,13 +3212,13 @@ export function AccountsPage() {
                           className={cellClass("balance", { tone: headlineTone })}
                           title={formatMoney(headline, base, { decimals: 2 })}
                         >
-                          {formatMoney(headline, base, { signed: !hasReal })}
+                          {accountCellMoney(headline, base, { signed: !hasReal })}
                           {/* Валюта счёта — в скобках рядом, а не второй строкой:
                               строка таблицы не должна расти из-за одной суммы. */}
                           {hasReal && a.nativeCurrency && a.nativeCurrency !== base && (
                             <span className={clsx("text-[0.9em] text-muted font-normal", sideChart && "block")}>
                               {" "}
-                              ({formatMoney(a.nativeBalance!, a.nativeCurrency)})
+                              ({accountCellMoney(a.nativeBalance!, a.nativeCurrency)})
                             </span>
                           )}
                         </td>
@@ -3227,10 +3238,10 @@ export function AccountsPage() {
                         </td>
                       ) : (
                         <>
-                          <td className={cellClass("money")}>{formatMoney(a.income, base)}</td>
-                          <td className={cellClass("money")}>{formatMoney(a.expense, base)}</td>
+                          <td className={cellClass("money")}>{accountCellMoney(a.income, base)}</td>
+                          <td className={cellClass("money")}>{accountCellMoney(a.expense, base)}</td>
                           <td className={cellClass("main", { tone: toneOfSigned(a.delta) })}>
-                            {formatMoney(a.delta, base, { signed: true })}
+                            {accountCellMoney(a.delta, base, { signed: true })}
                           </td>
                           <td className={cellClass("count")}>{formatNum(a.count)}</td>
                         </>
@@ -3351,7 +3362,7 @@ export function AccountsPage() {
                               tone: d.settled ? "muted" : d.amount > 0 ? "income" : "expense",
                             })}
                           >
-                            {formatMoney(Math.abs(d.amount), base)}
+                            {accountCellMoney(Math.abs(d.amount), base)}
                           </td>
                           {/* Хвост до конца строки — ровно две колонки на обеих
                               вкладках: «Доля» и «Действия» на «Капитале»,
@@ -3401,7 +3412,7 @@ export function AccountsPage() {
                         {extraCols > 0 && <td className="table-td" colSpan={extraCols} />}
                         {!capitalView && <td className="table-td" colSpan={2} />}
                         <td className={cellClass(capitalView ? "balance" : "money", { muted: true })}>
-                          {formatMoney(Math.abs(unallocated), base)}
+                          {accountCellMoney(Math.abs(unallocated), base)}
                         </td>
                         <td className="table-td" colSpan={2} />
                       </tr>

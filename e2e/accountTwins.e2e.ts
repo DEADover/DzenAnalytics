@@ -4,7 +4,39 @@
  * счёта с уточнением в подписи, фильтр отбирает каждый отдельно, а перенос
  * операции на второй уходит в облако с его номером.
  */
-import { test, expect, connectZen, setPushMode } from "./harness";
+import { test, expect, connectZen, setPushMode, readMeta } from "./harness";
+import type { ZenTransaction } from "../src/lib/zenmoney";
+
+test("копия и смена направления черновика сохраняют второй одноимённый долговой счёт", async ({ page, zen }) => {
+  zen.patchFull = diff => {
+    const debt = { ...diff.account[0], type: "debt", title: "Долги", balance: 0 };
+    const loan = {
+      ...diff.transaction[0], id: "loan", date: "2026-10-15", income: 120, outcome: 120,
+      outcomeAccount: "acc-cash", incomeAccount: "second", payee: "Анна Тест", tag: null,
+    };
+    return {
+      ...diff,
+      account: [{ ...debt, id: "first" }, { ...debt, id: "second" }, ...diff.account],
+      transaction: [loan, ...diff.transaction],
+    };
+  };
+  await connectZen(page, "/transactions");
+  await setPushMode(page, "manual");
+  const rows = page.locator(".op-row").filter({ hasText: "Анна Тест" });
+  await rows.first().dblclick();
+  const dialog = page.getByRole("dialog").filter({ has: page.getByPlaceholder("Реальный счёт") });
+  await dialog.getByRole("button", { name: "Копировать операцию" }).click();
+  await dialog.getByLabel("Сумма", { exact: true }).first().fill("351");
+  await dialog.getByRole("button", { name: "Создать", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  const draft = async () => Object.values(await readMeta<Record<string, ZenTransaction>>(page, "pendingTransactions") ?? {})[0];
+  await expect.poll(draft).toMatchObject({ outcomeAccount: "acc-cash", incomeAccount: "second" });
+  await rows.filter({ hasText: "351" }).dblclick();
+  await dialog.getByRole("button", { name: "Мне дали / вернули" }).click();
+  await dialog.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect.poll(draft).toMatchObject({ outcomeAccount: "second", incomeAccount: "acc-cash", payee: "Анна Тест" });
+});
 
 test("тёзки — два счёта: фильтр и перенос операции на второй", async ({ page, zen }) => {
   zen.patchFull = (diff) => ({

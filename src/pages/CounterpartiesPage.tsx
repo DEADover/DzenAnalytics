@@ -447,126 +447,125 @@ export function CounterpartiesPage() {
 
       </div>
 
-      {/* Карточка места — узкой колонкой справа только там, где таблице хватает
-          места на имена и все подписи; уже — встаёт над таблицей. */}
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_28rem] items-start">
-        <DataTable<PlaceRow>
-          className="order-2 xl:order-none"
-          icon={ListChecks}
-          title="Все контрагенты"
-          data={rows}
-          rowKey={(r) => r.name}
-          defaultSortKey="total"
-          onRowClick={(r) => pick(r.name)}
-          onRowDoubleClick={(r) => openPlace(r.name, "period")}
-          rowClassName={(r) => (r.name === selected ? "bg-accent/10 shadow-[inset_3px_0_0_rgb(var(--c-accent))]" : undefined)}
-          exportName="counterparties"
-          fixed
-          columns={[
-            {
-              key: "name",
-              type: "text",
-              label: "Контрагент",
-              sortValue: (r) => r.name,
-              exportValue: (r) => r.name,
-              cellTitle: (r) => `${r.name} · ${r.category}`,
-              render: (r) => (
-                <span className="flex items-center gap-2.5 min-w-0">
-                  <CategoryDot category={r.category} size="w-5 h-5" />
-                  <span className="truncate">{r.name}</span>
-                  <CounterpartyNoteMark name={r.name} />
-                  {r.isNew && (
-                    <span className="shrink-0 rounded-full bg-accent/15 text-accent text-[10px] font-semibold px-1.5 py-px">
-                      Новый
-                    </span>
-                  )}
-                </span>
-              ),
-            },
-            {
-              key: "total",
-              type: "main",
-              tone: "expense",
-              width: COL.total,
-              label: "Сумма",
-              sortValue: (r) => r.total,
-              render: (r) => formatMoney(r.total, base),
-            },
-            {
-              key: "visits",
-              type: "count",
-              width: COL.visits,
-              label: "Операций",
-              sortValue: (r) => r.visits,
-              // Своя кнопка: клик по строке открывает карточку, а по числу —
-              // сами операции периода в боковой панели.
-              render: (r) => (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    openPlace(r.name, "period", true);
-                  }}
-                  className="tabular-nums hover:text-accent hover:underline underline-offset-2"
-                  aria-label={`Операции «${r.name}» за период: ${formatNum(r.visits)}`}
-                >
-                  {formatNum(r.visits)}
-                </button>
-              ),
-            },
-            {
-              key: "avg",
-              type: "money",
-              muted: true,
-              width: COL.avg,
-              label: "Средний чек",
-              sortValue: (r) => r.avgCheck,
-              render: (r) => formatMoney(r.avgCheck, base),
-            },
-            {
-              key: "change",
-              type: "change",
-              width: COL.change,
-              wideOnly: true,
-              label: "Изменение",
-              headerTitle: "Средний чек периода против года до него",
-              headerLead: <DiffModeToggle mode={checkMode} onChange={setCheckMode} base={base} />,
-              sortValue: (r) => (r.prevAvgCheck == null ? null : diffSortValue(r.avgCheck, r.prevAvgCheck, checkMode)),
-              exportValue: (r) => (r.prevAvgCheck == null ? null : r.avgCheck - r.prevAvgCheck),
-              render: (r) =>
-                r.prevAvgCheck == null ? (
-                  <span className="text-muted">—</span>
-                ) : (
-                  <DeviationPill
-                    current={r.avgCheck}
-                    baseline={r.prevAvgCheck}
-                    base={base}
-                    mode={checkMode}
-                    kind="expense"
-                    upTitle="Чек выше, чем за год до периода"
-                    downTitle="Чек ниже, чем за год до периода"
-                  />
+      <div className="places-layout">
+        <div className="places-columns grid gap-4 items-start">
+          <DataTable<PlaceRow>
+            icon={ListChecks}
+            title="Все контрагенты"
+            data={rows}
+            rowKey={(r) => r.name}
+            defaultSortKey="total"
+            onRowClick={(r) => pick(r.name)}
+            onRowDoubleClick={(r) => openPlace(r.name, "period")}
+            rowClassName={(r) => (r.name === selected ? "bg-accent/10 shadow-[inset_3px_0_0_rgb(var(--c-accent))]" : undefined)}
+            exportName="counterparties"
+            fixed
+            columns={[
+              {
+                key: "name",
+                type: "text",
+                label: "Контрагент",
+                sortValue: (r) => r.name,
+                exportValue: (r) => r.name,
+                cellTitle: (r) => `${r.name} · ${r.category}`,
+                render: (r) => (
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <CategoryDot category={r.category} size="w-5 h-5" />
+                    <span className="truncate">{r.name}</span>
+                    <CounterpartyNoteMark name={r.name} />
+                    {r.isNew && (
+                      <span className="shrink-0 rounded-full bg-accent/15 text-accent text-[10px] font-semibold px-1.5 py-px">
+                        Новый
+                      </span>
+                    )}
+                  </span>
                 ),
-            },
-          ]}
-        />
+              },
+              {
+                key: "total",
+                type: "main",
+                tone: "expense",
+                width: COL.total,
+                label: "Сумма",
+                sortValue: (r) => r.total,
+                render: (r) => formatMoney(r.total, base),
+              },
+              {
+                key: "visits",
+                type: "count",
+                width: COL.visits,
+                label: "Операций",
+                sortValue: (r) => r.visits,
+                // Своя кнопка: клик по строке открывает карточку, а по числу —
+                // сами операции периода в боковой панели.
+                render: (r) => (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openPlace(r.name, "period", true);
+                    }}
+                    className="tabular-nums hover:text-accent hover:underline underline-offset-2"
+                    aria-label={`Операции «${r.name}» за период: ${formatNum(r.visits)}`}
+                  >
+                    {formatNum(r.visits)}
+                  </button>
+                ),
+              },
+              {
+                key: "avg",
+                type: "money",
+                muted: true,
+                width: COL.avg,
+                label: "Средний чек",
+                sortValue: (r) => r.avgCheck,
+                render: (r) => formatMoney(r.avgCheck, base),
+              },
+              {
+                key: "change",
+                type: "change",
+                width: COL.change,
+                wideOnly: true,
+                label: "Изменение",
+                headerTitle: "Средний чек периода против года до него",
+                headerLead: <DiffModeToggle mode={checkMode} onChange={setCheckMode} base={base} />,
+                sortValue: (r) => (r.prevAvgCheck == null ? null : diffSortValue(r.avgCheck, r.prevAvgCheck, checkMode)),
+                exportValue: (r) => (r.prevAvgCheck == null ? null : r.avgCheck - r.prevAvgCheck),
+                render: (r) =>
+                  r.prevAvgCheck == null ? (
+                    <span className="text-muted">—</span>
+                  ) : (
+                    <DeviationPill
+                      current={r.avgCheck}
+                      baseline={r.prevAvgCheck}
+                      base={base}
+                      mode={checkMode}
+                      kind="expense"
+                      upTitle="Чек выше, чем за год до периода"
+                      downTitle="Чек ниже, чем за год до периода"
+                    />
+                  ),
+              },
+            ]}
+          />
 
-        <div
-          className="order-1 xl:order-none xl:sticky xl:top-[calc(var(--app-header-h)+0.75rem)] scroll-mt-24"
-          data-place-card
-        >
-          {dossier && (
-            <PlaceCard
-              dossier={dossier}
-              base={base}
-              range={range}
-              monthStartDay={monthStartDay}
-              onOpenAll={() => openPlace(dossier.name, "all")}
-              onOpenBiggest={(id) => openOne(dossier.name, id)}
-              onOpenMonth={(ym) => openMonth(dossier.name, ym)}
-              onOpenWeekday={(day) => openWeekday(dossier.name, day)}
-            />
-          )}
+          <div
+            className="-order-1 scroll-mt-24"
+            data-place-card
+          >
+            {dossier && (
+              <PlaceCard
+                dossier={dossier}
+                base={base}
+                range={range}
+                monthStartDay={monthStartDay}
+                onOpenAll={() => openPlace(dossier.name, "all")}
+                onOpenBiggest={(id) => openOne(dossier.name, id)}
+                onOpenMonth={(ym) => openMonth(dossier.name, ym)}
+                onOpenWeekday={(day) => openWeekday(dossier.name, day)}
+              />
+            )}
+          </div>
         </div>
       </div>
     </div>
@@ -625,7 +624,7 @@ function PlaceCard({
     // Карточка прилипает к экрану, пока листается таблица, — значит, она не
     // может быть выше окна: низ карточки было бы не достать ничем. Выше окна —
     // своя прокрутка внутри.
-    <div className="card-tray px-4 py-4 space-y-4 xl:max-h-[calc(100dvh-var(--app-header-h)-1.5rem)] xl:overflow-y-auto">
+    <div className="card-tray px-4 py-4 space-y-4">
       {/* Шапка: значок главной статьи, имя, статьи — и действие справа. */}
       <div className="flex items-start gap-3">
         <CategoryDot category={lead} size="w-10 h-10" />
@@ -651,8 +650,8 @@ function PlaceCard({
           у нас и переносится между устройствами вместе с настройками. */}
       <CounterpartyNoteField key={d.name} name={d.name} />
 
-      <div className="grid grid-cols-3 gap-2">
-        <FactTile small label="Всего" value={formatMoney(d.total, base, { compact: d.total >= 1_000_000 })} tone="expense" sub={sinceText(d.firstDate)} />
+      <div className="flex flex-wrap gap-2 [&>*]:flex-auto">
+        <FactTile small label="Всего" value={formatMoney(d.total, base)} tone="expense" sub={sinceText(d.firstDate)} />
         <FactTile
           small
           label="Операций"
@@ -842,7 +841,7 @@ function PlaceCard({
         <div className="caps-label mb-1.5">По категориям</div>
         {/* Место под три строки всегда — у контрагента с одной категорией
             блок не короче, чем у того, у кого их три. */}
-        <div className="space-y-0.5 min-h-[var(--cat-rows)]" style={{ ["--cat-rows" as string]: "8.25rem" }}>
+        <div className="place-categories min-h-[8.25rem]">
             {d.categories.map((c) => (
               <MeterRow
                 key={c.name}
@@ -852,8 +851,8 @@ function PlaceCard({
                 share={c.amount / d.categories[0].amount}
                 barCls="bg-accent"
                 cells={[
-                  { text: formatPct(c.amount / (catTotal || 1), 0), width: "3.5rem", muted: true, type: "pct" },
-                  { text: formatMoney(c.amount, base, { compact: true }), width: "6.5rem" },
+                  { text: formatPct(c.amount / (catTotal || 1), 0), width: "auto", muted: true, type: "pct" },
+                  { text: formatMoney(c.amount, base), width: "auto" },
                 ]}
               />
             ))}

@@ -1,4 +1,5 @@
 import type { ZenCache } from "./zenmoneyCache";
+import type { ZenTransaction } from "./zenmoney";
 import type { PlanAction } from "./planActions";
 import { plannedCounterparties } from "./unusedCounterparties";
 
@@ -52,6 +53,33 @@ export function pendingPlanSources(cache: Plans, actions: Record<string, PlanAct
   for (const [id, r] of Object.entries(refs)) {
     if (r.rules.some(k => touched.has(k)) || r.dates.some(([k,rule]) => touched.has(k) || touched.has(rule))) blocked.add(id);
   }
+  return blocked;
+}
+
+// Если правило или одна из его дат ждёт контрагента, сохраняем всю
+// цепочку. Иначе правка новой даты без её создания считается выполненной.
+export function deferredPlanIds(
+  cache: Plans, actions: PlanAction[], deferred: ReadonlySet<string>,
+  drafts: Readonly<Record<string, Pick<ZenTransaction, "merchant">>> = {}
+) {
+  const blocked = new Set<string>();
+  if (!deferred.size || !actions.length) return blocked;
+  const rules = new Map((cache.reminderMarkers ?? []).map(m => [m.id, m.reminder]));
+  for (const action of actions) {
+    const dates = action.kind === "create" ? action.markers :
+      action.kind === "edit" ? action.schedule?.markers : undefined;
+    for (const m of dates ?? []) rules.set(m.id, m.reminder);
+  }
+  for (const action of actions) {
+    // У факта и привязки получатель хранится в черновике. На сервере
+    // может ещё лежать старая версия с тем же ID, по ней дату не закрываем.
+    const merchant = action.kind === "fact" || action.kind === "link" ? drafts[action.txId]?.merchant : null;
+    if ((merchant && deferred.has(merchant)) ||
+        [...plannedCounterparties({}, {[action.markerId]: action})].some(id => deferred.has(id))) {
+      blocked.add(rules.get(action.markerId) ?? action.markerId);
+    }
+  }
+  for (const [id, rule] of rules) if (blocked.has(rule)) blocked.add(id);
   return blocked;
 }
 

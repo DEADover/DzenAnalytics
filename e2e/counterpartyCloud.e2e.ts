@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test";
+import { showDirectoryView } from "./directoryViews";
 import { test, expect, connectZen, preparePage, readMeta, setPushMode, type FakeZen } from "./harness";
 import { MARKERS, REMINDERS } from "./fixtures/zenAccount";
 import type { ZenCache } from "../src/lib/zenmoneyCache";
@@ -267,6 +268,15 @@ test("после обрыва сверка снимает только уже в
   await send(page);
   expect(zen.pushStarts).toBe(0);
   expect(await pending(page)).toEqual({renames: {}, created: [], deleted: [], cleanup: {}, merges: {}});
+  await page.reload();
+  await expect(page.getByLabel("Выбрать Универмаг", {exact: true})).toBeVisible();
+  const brands = await page.evaluate(async () => {
+    type Data = typeof import("../src/store/useDataStore");
+    const w = window as unknown as {__store: (name: string) => Promise<Data>};
+    const {useDataStore} = await w.__store("useDataStore");
+    return useDataStore.getState().transactionsRaw.map(t => t.brand);
+  });
+  expect(brands).toEqual(["Универмаг", "Универмаг"]);
 });
 
 async function link(page: Page, title = "Кофейня") {
@@ -407,10 +417,7 @@ test("более позднее переименование не теряетс
   expect((await pending(page))?.renames).toEqual({});
 });
 
-test("нет подтверждения справочника — зависимый план остаётся в очереди до повтора", async ({page, zen}) => {
-  await setup(page, zen);
-  await change(page, "create");
-  await link(page);
+async function addPlanForNewMerchant(page: Page) {
   await page.evaluate(async action => {
     type Store = {usePlanActionsStore: {getState(): {put(action: unknown): Promise<void>}}};
     const {usePlanActionsStore} = await (window as unknown as {__store: (n: string) => Promise<Store>})
@@ -421,6 +428,43 @@ test("нет подтверждения справочника — зависи�
     reminder: {...REMINDERS[0], id: "new-plan", merchant: "new"},
     markers: [{...MARKERS[3], id: "new-marker", reminder: "new-plan", merchant: "new"}],
   });
+}
+
+test("отложенный ID в новом плане не блокирует переименование, план отправляется после сверки", async ({page, zen}) => {
+  await setup(page, zen);
+  await mergeIntoNew(page);
+  await change(page, "rename");
+  await addPlanForNewMerchant(page);
+  const respond = zen.respond.bind(zen);
+  zen.respond = (body, token) => {
+    const result = respond(body, token);
+    if (body.forceFetch?.includes("reminder")) {
+      result.merchant = [{id:"other", user:1001, changed:result.serverTimestamp, title:"БУКЕТЫ"}];
+    }
+    return result;
+  };
+  await send(page);
+  expect(zen.pushes.flatMap(p => p.merchant ?? []).map(m => m.id)).toEqual(["m2"]);
+  expect(zen.pushes.flatMap(p => p.reminder ?? [])).toEqual([]);
+  expect(zen.pushes.flatMap(p => p.reminderMarker ?? [])).toEqual([]);
+  expect(await readMeta(page, "planActions")).toHaveProperty("new-plan");
+  zen.respond = (body, token) => {
+    const result = respond(body, token);
+    if (body.forceFetch?.includes("reminder")) {
+      result.merchant = [{id:"other", user:1001, changed:result.serverTimestamp, title:"Другой"}];
+    }
+    return result;
+  };
+  await send(page);
+  expect(zen.pushes.flatMap(p => p.reminder ?? [])).toMatchObject([{id: "new-plan", merchant: "new"}]);
+  expect(await readMeta(page, "planActions")).toEqual({});
+});
+
+test("нет подтверждения справочника — зависимый план остаётся в очереди до повтора", async ({page, zen}) => {
+  await setup(page, zen);
+  await change(page, "create");
+  await link(page);
+  await addPlanForNewMerchant(page);
   const respond = zen.respond.bind(zen);
   zen.respond = (body, token) => ({...respond(body, token), merchant: []});
   await send(page);
@@ -529,16 +573,16 @@ test("после отката последней правки пустая оч�
   }
 });
 
-async function mergeIntoNew(page: Page) {
-  await page.evaluate(async () => {
+async function mergeIntoNew(page: Page, title = "Букеты") {
+  await page.evaluate(async title => {
     type Store = typeof import("../src/store/useCounterpartyEditsStore");
     const {useCounterpartyEditsStore} = await (window as unknown as {__store: (n: string) => Promise<Store>})
       .__store("useCounterpartyEditsStore");
     await useCounterpartyEditsStore.getState().applyChanges({
-      newTarget: {id:"new", title:"Букеты"},
+      newTarget: {id:"new", title},
       pairs: [{id:"m0",survivorId:"new"}, {id:"m1",survivorId:"new"}],
     });
-  });
+  }, title);
 }
 
 test("новая цель переноса — без подтверждения создания нельзя перенести операции или удалить даже пустую запись", async ({page,zen}) => {
@@ -568,8 +612,13 @@ test("новая цель переноса — сверка недоступна
   await page.route(api, route => route.request().method() === "POST" && !route.request().postDataJSON().merchant &&
     !route.request().postDataJSON().transaction && !route.request().postDataJSON().deletion
     ? route.fulfill({status:400,headers:{"access-control-allow-origin":"*"},json:{}}) : route.fallback());
-  await send(page);
+  const deferred = await send(page);
   expect(zen.pushStarts).toBe(0);
+  expect(deferred.skipped).toHaveLength(2);
+  expect(deferred.skipped).toEqual(expect.arrayContaining(["m0", "m1"].map(id =>
+    expect.objectContaining({ id, reason: expect.stringContaining("отложено до следующей отправки") })
+  )));
+  expect(await pending(page)).toMatchObject({created:[{id:"new"}],merges:{m0:"new",m1:"new"}});
   await page.unroute(api);
   const respond = zen.respond.bind(zen);
   zen.respond = (body,token) => {
@@ -586,6 +635,315 @@ test("новая цель переноса — сверка недоступна
   expect(zen.pushes.flatMap(p=>p.merchant ?? [])).toHaveLength(1);
   expect((await cache(page))?.transactions.map(t=>t.merchant)).toEqual(["new","new"]);
   expect(await pending(page)).toMatchObject({created:[],merges:{}});
+});
+
+test("успешная сверка обнаружила новый план — причина относится к контрагенту, а не к операции", async ({page, zen}) => {
+  await setup(page, zen);
+  await change(page);
+  const respond = zen.respond.bind(zen);
+  zen.respond = (body, token) => {
+    const result = respond(body, token);
+    if (body.forceFetch?.includes("reminder")) {
+      result.reminder = [{...REMINDERS[0], id: "later", merchant: "m0"}];
+      result.reminderMarker = [];
+    }
+    return result;
+  };
+  const result = await send(page);
+  expect(result.skipped).toEqual([{id: "m0", reason: expect.stringContaining("Связанные планы изменились")}]);
+  expect(zen.pushStarts).toBe(0);
+  expect(await pending(page)).toMatchObject({merges: {m0: "m1"}});
+});
+
+test("после сбоя сверки все переносы заблокированы новыми планами — пустая цель не отправляется", async ({page, zen}) => {
+  await setup(page, zen);
+  await mergeIntoNew(page);
+  await page.route(api, route => route.request().method() === "POST"
+    ? route.fulfill({status: 400, headers: {"access-control-allow-origin": "*"}, json: {}})
+    : route.fallback());
+  const first = await send(page);
+  expect(first.skipped).toHaveLength(2);
+  expect(await readMeta(page, "zenmoneyPendingIssues") ?? {}).toEqual({});
+  await page.unroute(api);
+  await page.reload();
+  await expect(review(page)).toBeVisible();
+  for (const merchant of ["m0", "m1"]) {
+    zen.cloudReminders.push({...REMINDERS[0], id: "plan-" + merchant, merchant});
+  }
+  await change(page, "rename");
+  const blocked = await send(page);
+  expect(blocked.skipped).toHaveLength(2);
+  expect(await readMeta(page, "zenmoneyPendingIssues") ?? {}).toEqual({});
+  expect(deletions(zen)).toEqual([]);
+  expect(zen.pushes.flatMap(p => p.transaction ?? [])).toEqual([]);
+  expect(zen.pushes.flatMap(p => p.merchant ?? []).map(m => m.id)).toEqual(["m2"]);
+  expect(await pending(page)).toMatchObject({created: [{id:"new"}], merges: {m0:"new", m1:"new"}, renames:{}});
+});
+
+test("новый план блокирует один из двух переносов — второй получает общую цель", async ({page, zen}) => {
+  await setup(page, zen);
+  await mergeIntoNew(page);
+  zen.cloudReminders.push({...REMINDERS[0], id: "later", merchant: "m1"});
+  const result = await send(page);
+  expect(result.skipped.map(s => s.id)).toEqual(["m1"]);
+  expect(zen.pushes.flatMap(p => p.merchant ?? []).map(m => m.id)).toEqual(["new"]);
+  expect(deletions(zen)).toEqual(["m0"]);
+  expect((await cache(page))?.transactions.map(t => t.merchant)).toEqual(["new", "new"]);
+  expect(await pending(page)).toMatchObject({created: [], merges: {m1: "new"}});
+});
+
+test("новое написание имени заблокированного источника не создаёт дубль", async ({page, zen}) => {
+  await setup(page, zen);
+  await mergeIntoNew(page, "УНИВЕРМАГ");
+  zen.cloudReminders.push({...REMINDERS[0], id: "later", merchant: "m1"});
+  const result = await send(page);
+  expect(zen.pushStarts).toBe(0);
+  expect(result.skipped.map(s => s.id).sort()).toEqual(["m0", "m1"]);
+  expect(await pending(page)).toMatchObject({created: [{id:"new"}], merges:{m0:"new",m1:"new"}});
+  await review(page).click();
+  const modal = page.getByRole("dialog");
+  for (const name of ["Магазин", "Универмаг"]) {
+    const row = modal.locator(".group").filter({has: page.locator('div[title="' + name + '"]')});
+    await row.getByRole("button", {name:"Откатить", exact:true}).click();
+    await expect(row).toHaveCount(0);
+    if (name === "Магазин") expect((await pending(page))?.created).toHaveLength(1);
+  }
+  await page.keyboard.press("Escape");
+  expect(await pending(page)).toMatchObject({created:[], merges:{}});
+  await send(page);
+  expect(zen.pushStarts).toBe(0);
+});
+
+for (const state of ["переименована", "создана", "не записана"]) {
+  test("автоповтор после 503 сверяет создание цели — запись " + state, async ({page, zen}) => {
+    const renamed = state === "переименована";
+    await setup(page, zen);
+    await mergeIntoNew(page);
+    let attempts = 0;
+    let reads = 0;
+    await page.route(api, route => {
+      if (route.request().method() !== "POST") return route.fallback();
+      const body = route.request().postDataJSON();
+      const headers = {"access-control-allow-origin":"*"};
+      if (body.merchant?.length && ++attempts === 1) {
+        return route.fulfill({status:503, headers, json:{}});
+      }
+      if (attempts && !body.merchant?.length && !body.transaction?.length && !body.deletion?.length) {
+        reads++;
+        const result = zen.respond(body);
+        result.merchant = state === "не записана" ? [] : [{id:"new", user:1001, changed:result.serverTimestamp,
+          title:renamed ? "Имя с телефона" : "Букеты"}];
+        return route.fulfill({status:200, headers, json:result});
+      }
+      return route.fallback();
+    });
+    if (renamed) await expect(send(page)).rejects.toThrow(/контрагент/i);
+    else await send(page);
+    expect(reads).toBeGreaterThan(0);
+    expect(attempts).toBe(state === "не записана" ? 2 : 1);
+    expect(deletions(zen).sort()).toEqual(renamed ? [] : ["m0","m1"]);
+    if (renamed) {
+      expect(zen.pushStarts).toBe(0);
+      expect((await pending(page))?.merges).toEqual({m0:"new",m1:"new"});
+    }
+  });
+}
+
+for (const draft of [true, false]) {
+  test("отложенный ID не блокирует независимое переименование, черновик " + draft, async ({page, zen}) => {
+    await setup(page, zen);
+    await mergeIntoNew(page);
+    await change(page, "rename");
+    const sample = (await cache(page))!.transactions[0];
+    await page.evaluate(async ({draft, sample}) => {
+      type Stores = typeof import("../src/store/useDraftsStore") & typeof import("../src/store/useEditsStore");
+      const w = window as unknown as {__store: (name:string) => Promise<Stores>};
+      if (draft) {
+        const {useDraftsStore} = await w.__store("useDraftsStore");
+        await useDraftsStore.getState().addMany([{...sample,id:"extra",merchant:"new"}]);
+      } else {
+        const {useEditsStore} = await w.__store("useEditsStore");
+        await useEditsStore.getState().setEditEach({t1:{brand:"Букеты"}}, "user", "new");
+      }
+    }, {draft, sample});
+    const respond = zen.respond.bind(zen);
+    zen.respond = (body, token) => {
+      const result = respond(body, token);
+      if (body.forceFetch?.includes("reminder")) {
+        result.merchant = [{id:draft ? "new" : "other", user:1001, changed:result.serverTimestamp,
+          title:draft ? "Имя с телефона" : "БУКЕТЫ"}];
+      }
+      return result;
+    };
+    const result = await send(page);
+    expect(result.skipped.map(s => s.id)).toContain(draft ? "extra" : "t1");
+    expect(zen.pushes.flatMap(p => p.transaction ?? [])).toEqual([]);
+    expect(zen.pushes.flatMap(p => p.merchant ?? []).map(m => m.id)).toEqual(["m2"]);
+    expect(deletions(zen)).toEqual([]);
+    expect(await readMeta(page, draft ? "pendingTransactions" : "transactionEdits")).toHaveProperty(draft ? "extra" : "t1");
+  });
+}
+
+test("синхронизация не подтверждает привязку по одному имени тёзки", async ({page, zen}) => {
+  await setup(page, zen);
+  await page.evaluate(async () => {
+    type Store = typeof import("../src/store/useEditsStore");
+    const {useEditsStore} = await (window as unknown as {__store: (name:string) => Promise<Store>})
+      .__store("useEditsStore");
+    await useEditsStore.getState().setEditEach({t0:{brand:"Кафе"}, t1:{brand:"Кафе"}}, "user", "m2");
+  });
+  const respond = zen.respond.bind(zen);
+  const transactions = (await cache(page))!.transactions;
+  zen.respond = (body, token) => {
+    const result = respond(body,token);
+    result.merchant = [{id:"other", user:1001, changed:result.serverTimestamp, title:"Кафе"}];
+    result.transaction = transactions.map(t => ({...t, changed:result.serverTimestamp, merchant:t.id === "t0" ? "other" : "m2"}));
+    return result;
+  };
+  await page.evaluate(async () => {
+    type Store = typeof import("../src/store/useZenmoneyStore");
+    const {useZenmoneyStore} = await (window as unknown as {__store: (name:string) => Promise<Store>})
+      .__store("useZenmoneyStore");
+    await useZenmoneyStore.getState().sync({force:false});
+  });
+  expect(await readMeta(page,"transactionEdits")).toEqual({t0:{brand:"Кафе"}});
+  expect(await readMeta(page,"transactionEditBases")).toMatchObject({
+    t0: {brand:{selectedMerchantId:"m2"}, conflict:{cloud:{brand:"Кафе"}}},
+  });
+  expect(zen.pushStarts).toBe(0);
+});
+
+for (const rename of [false, true]) {
+  test("«Без привязки» сохраняет ID цели при совпадении имён, переименование " + rename, async ({page, zen}) => {
+    zen.patchFull = diff => {
+      const sample = diff.transaction.find(t => t.payee === "Пятёрочка")!;
+      return {...diff,
+        merchant: ["Магазин","Универмаг","Кафе"].map((title,i) =>
+          ({id:"m"+i,title,user:sample.user,changed:sample.changed})),
+        transaction: ["m0","m1",null].map((merchant,i) => ({...sample,id:"t"+i,merchant,
+          payee:i === 2 ? "Букеты" : "SHOP "+i,originalPayee:i === 2 ? "Букеты" : "SHOP "+i})),
+      };
+    };
+    await connectZen(page,path);
+    await setPushMode(page,"manual");
+    await expect(page.getByLabel("Выбрать Магазин",{exact:true})).toBeVisible();
+    await mergeIntoNew(page);
+    await showDirectoryView(page,"Без привязки");
+    await page.getByRole("button",{name:"Привязать «Букеты» к «Букеты»"}).click();
+    await page.getByRole("dialog").getByRole("button",{name:/^Привязать /}).click();
+    await expect.poll(() => readMeta(page,"transactionEdits"),{timeout:12000}).toMatchObject({t2:{brand:"Букеты"}});
+    let confirmed = false;
+    const respond = zen.respond.bind(zen);
+    zen.respond = (body,token) => {
+      const r = respond(body,token);
+      if (body.forceFetch?.includes("reminder")) {
+        const item = {id:"aaa",user:1001,changed:r.serverTimestamp,title:"Букеты"};
+        r.merchant = confirmed ? [item,{...item,id:"new"}] : [item];
+      }
+      return r;
+    };
+    await send(page);
+    expect(zen.pushStarts).toBe(0);
+    await page.reload();
+    await expect(review(page)).toBeVisible();
+    if (rename) {
+      await showDirectoryView(page,"Все контрагенты");
+      await page.getByText("Букеты",{exact:true}).last().dblclick();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByLabel("Название").fill("Лавка");
+      await dialog.getByText("Сохранить").click();
+      await expect(dialog).toHaveCount(0);
+      expect((await pending(page))?.created).toMatchObject([{id:"new",title:"Лавка"}]);
+    } else confirmed = true;
+    await send(page);
+    const moved = zen.pushes.flatMap(p => p.transaction ?? []);
+    expect(moved.map(t => [t.id,t.merchant]).sort()).toEqual([["t0","new"],["t1","new"],["t2","new"]]);
+    expect(await readMeta(page, "transactionEdits")).toEqual({});
+    expect(deletions(zen).sort()).toEqual(["m0","m1"]);
+  });
+}
+
+test("новое написание имени разрешено, если одноимённый источник уходит", async ({page, zen}) => {
+  await setup(page, zen);
+  await mergeIntoNew(page, "УНИВЕРМАГ");
+  const result = await send(page);
+  expect(result.skipped).toEqual([]);
+  expect(deletions(zen).sort()).toEqual(["m0", "m1"]);
+  expect(zen.pushes.flatMap(p => p.merchant ?? []).map(m => m.title)).toEqual(["УНИВЕРМАГ"]);
+});
+
+test("переименованная после потери ответа цель не перезаписывается при повторе", async ({page, zen}) => {
+  await setup(page, zen);
+  await mergeIntoNew(page);
+  const respond = zen.respond.bind(zen);
+  let title = "Цветочная лавка";
+  zen.respond = (body, token) => {
+    const result = respond(body, token);
+    if (body.forceFetch?.includes("reminder")) {
+      result.merchant = [{id:"new", user:1001, changed:result.serverTimestamp, title}];
+    }
+    return result;
+  };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await send(page);
+    expect(zen.pushStarts).toBe(0);
+    expect(result.skipped.map(s => s.id).sort()).toEqual(["m0","m1"]);
+    expect(await pending(page)).toMatchObject({created:[{id:"new"}],merges:{m0:"new",m1:"new"}});
+  }
+  // После восстановления выбранного имени перенос не создаёт получателя повторно.
+  title = "Букеты";
+  expect((await send(page)).skipped).toEqual([]);
+  expect(zen.pushes.flatMap(p => p.merchant ?? [])).toEqual([]);
+  expect(deletions(zen).sort()).toEqual(["m0","m1"]);
+  expect(await pending(page)).toMatchObject({created:[], merges:{}});
+});
+
+for (const title of ["Букеты", "БУКЕТЫ"]) {
+  test("при конфликте имён привязка ждёт, независимое переименование уходит — " + title, async ({page, zen}) => {
+    await setup(page, zen);
+    await mergeIntoNew(page);
+    await link(page, "Букеты");
+    await change(page, "rename");
+    const respond = zen.respond.bind(zen);
+    zen.respond = (body, token) => {
+      const result = respond(body, token);
+      if (body.forceFetch?.includes("reminder")) {
+        result.merchant = [{id:"remote", user:1001, changed:result.serverTimestamp, title}];
+      }
+      return result;
+    };
+    const result = await send(page);
+    expect(zen.pushes.flatMap(p => p.transaction ?? [])).toEqual([]);
+    expect(zen.pushes.flatMap(p => p.merchant ?? []).map(m => m.id)).toEqual(["m2"]);
+    expect(deletions(zen)).toEqual([]);
+    expect(result.skipped.map(s => s.id).sort()).toEqual(["m0","m1","t0"]);
+    expect(await pending(page)).toMatchObject({created:[{id:"new"}],merges:{m0:"new",m1:"new"},renames:{}});
+    expect(await readMeta(page, "zenmoneyPendingIssues")).toHaveProperty("t0");
+    // После перезагрузки правка остаётся привязана к исходному намерению.
+    await page.reload();
+    await expect(review(page)).toBeVisible();
+    await send(page);
+    expect(zen.pushes.flatMap(p => p.transaction ?? [])).toEqual([]);
+    expect(zen.pushes.flatMap(p => p.merchant ?? []).map(m => m.id)).toEqual(["m2"]);
+    expect((await pending(page))?.merges).toEqual({m0:"new",m1:"new"});
+  });
+}
+
+test("одноимённая цель с другого устройства не создаёт дубль и не подменяет выбранный ID", async ({page, zen}) => {
+  await setup(page, zen);
+  await mergeIntoNew(page);
+  const respond = zen.respond.bind(zen);
+  zen.respond = (body, token) => {
+    const result = respond(body, token);
+    if (body.forceFetch?.includes("reminder")) {
+      result.merchant = [{id:"remote", user:1001, changed:result.serverTimestamp, title:"БУКЕТЫ"}];
+    }
+    return result;
+  };
+  const result = await send(page);
+  expect(zen.pushStarts).toBe(0);
+  expect(result.skipped).toHaveLength(2);
+  expect(await pending(page)).toMatchObject({created:[{id:"new"}],merges:{m0:"new",m1:"new"}});
 });
 
 test("план появился между переносом операций и удалением дубля", async ({page, zen}) => {
@@ -623,4 +981,79 @@ test("план остался у источника при повторной с
   expect(zen.pushes.flatMap(p => p.reminder ?? [])).toContainEqual(expect.objectContaining({merchant:"m1"}));
   expect(deletions(zen)).toEqual([]);
   expect(await pending(page)).toMatchObject({merges: {m0: "m1"}});
+});
+
+for (const stage of ["merchant", "transaction", "deletion"] as const) {
+  test("HTTP 503 на этапе " + stage + " — изменение с телефона останавливает перенос", async ({page, zen}) => {
+    await setup(page, zen);
+    if (stage === "merchant") await mergeIntoNew(page);
+    else await change(page);
+    const original = (await cache(page))!.transactions[0];
+    let failed = false;
+    let checked = false;
+    await page.route(api, route => {
+      if (route.request().method() !== "POST") return route.fallback();
+      const body = route.request().postDataJSON();
+      const headers = {"access-control-allow-origin":"*"};
+      if (!failed && body[stage]?.length) {
+        failed = true;
+        return route.fulfill({status:503, headers, json:{}});
+      }
+      if (!failed || body.transaction?.length || body.merchant?.length || body.deletion?.length) {
+        return route.fallback();
+      }
+      checked = true;
+      const result = zen.respond(body);
+      if (stage === "merchant") {
+        result.merchant = [{id:"new", title:"Букеты", user:original.user, changed:result.serverTimestamp}];
+      }
+      // К моменту удаления у источника уже появилась новая операция.
+      result.transaction = [{...original, id:stage === "deletion" ? "incoming" : original.id,
+        changed:result.serverTimestamp, comment:"С телефона"}];
+      return route.fulfill({status:200, headers, json:result});
+    });
+    await expect(send(page)).rejects.toThrow(/изменил|изменён|изменилась/i);
+    expect(checked).toBe(true);
+    expect(deletions(zen)).toEqual([]);
+    if (stage !== "deletion") expect(zen.pushes.flatMap(p => p.transaction ?? [])).toEqual([]);
+    expect((await pending(page))?.merges.m0).toBe(stage === "merchant" ? "new" : "m1");
+  });
+}
+
+test("ответ на создание получателя приносит правку операции с телефона", async ({page, zen}) => {
+  await setup(page, zen);
+  await mergeIntoNew(page);
+  const original = (await cache(page))!.transactions[0];
+  const respond = zen.respond.bind(zen);
+  zen.respond = (body, token) => {
+    const result = respond(body, token);
+    if (body.merchant?.length) {
+      result.transaction = [{...original, changed:result.serverTimestamp, comment:"С телефона"}];
+    }
+    return result;
+  };
+  await expect(send(page)).rejects.toThrow(/изменилась/i);
+  expect(zen.pushes.flatMap(p => p.transaction ?? [])).toEqual([]);
+  expect(deletions(zen)).toEqual([]);
+  expect((await pending(page))?.merges.m0).toBe("new");
+  expect((await cache(page))?.transactions.find(t => t.id === original.id)?.comment).toBe("С телефона");
+});
+
+test("нет сверки — независимое переименование не снимает удаление неизвестной даты плана", async ({page, zen}) => {
+  await setup(page, zen);
+  await change(page, "rename");
+  await page.evaluate(async () => {
+    type Store = typeof import("../src/store/usePlannedDeletionsStore");
+    const {usePlannedDeletionsStore} = await (window as unknown as {__store: (name:string) => Promise<Store>})
+      .__store("usePlannedDeletionsStore");
+    await usePlannedDeletionsStore.getState().remove({id:"missing", date:"2026-01-01", title:"План", wholePlan:false});
+  });
+  await page.route(api, route => route.request().method() === "POST" && !route.request().postDataJSON().merchant
+    ? route.fulfill({status:400, headers:{"access-control-allow-origin":"*"}, json:{}}) : route.fallback());
+  await send(page);
+  expect(zen.pushes.flatMap(p => p.merchant ?? []).map(m => m.id)).toEqual(["m2"]);
+  expect(await readMeta(page,"plannedDeletions")).toHaveProperty("missing");
+  await page.unroute(api);
+  await send(page);
+  expect(await readMeta(page,"plannedDeletions")).toEqual({});
 });

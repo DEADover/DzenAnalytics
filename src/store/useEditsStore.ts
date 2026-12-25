@@ -19,7 +19,7 @@ import {
   seedOrigins,
   type EditOrigins,
 } from "../lib/editOrigins";
-import { compareEdit, forgetBases, groupOf, recordBases, resolveEdit, type EditBases, type EditConflict } from "../lib/editBases";
+import { compareEdit, forgetBases, groupOf, pinnedMerchantId, recordBases, resolveEdit, type EditBases, type EditConflict } from "../lib/editBases";
 import type { ExactLink } from "../lib/exactCounterparties";
 
 // Whitelisted editable fields. Keeping it explicit avoids accidentally
@@ -95,14 +95,14 @@ interface EditsState {
   setEditEach: (
     patches: Record<string, TransactionEdit>,
     origin?: EditOrigin,
-    selectedMerchantId?: string
+    selectedMerchantId?: string | ReadonlyMap<string, string>
   ) => Promise<void>;
   clearEdit: (id: string) => Promise<void>;
   /** Drop many edits at once (one IDB write). Used to prune orphaned edits —
    *  overrides whose transaction no longer exists in the dataset (e.g. after
    *  switching CSV → API, where ids change), so they can neither apply nor push. */
   clearMany: (ids: string[], snapshot?: Readonly<Record<string, TransactionEdit>>) => Promise<void>;
-  acknowledge: (ids: string[], sent: Readonly<Record<string, TransactionEdit>>) => Promise<void>;
+  acknowledge: (ids: string[], sent: Readonly<Record<string, TransactionEdit>>, sentBases?: EditBases) => Promise<void>;
   clearAll: () => Promise<void>;
   /** Снимок правок и их авторов — чтобы потом вернуть ровно как было. */
   snapshot: (ids: readonly string[]) => EditsSnapshot;
@@ -261,7 +261,7 @@ export const useEditsStore = create<EditsState>((set, get) => ({
       bases[id] = {
         ...bases[id],
         payee: { base: server.payee, at },
-        brand: { base: server.brand, at, exactMerchantId: merchant },
+        brand: { base: server.brand, at, exactMerchantId: merchant, baseMerchantId: server.originalMerchantId ?? null },
       };
       count++;
     }
@@ -287,7 +287,8 @@ export const useEditsStore = create<EditsState>((set, get) => ({
       origins = trace(origins, id, patches[id], origin);
       bases = recordBases(bases, id, patches[id], serverOf(id), now);
       const brand = bases[id]?.brand;
-      if (selectedMerchantId && patches[id].brand && brand) brand.selectedMerchantId = selectedMerchantId;
+      const merchant = typeof selectedMerchantId === "string" ? selectedMerchantId : selectedMerchantId?.get(id);
+      if (merchant && patches[id].brand && brand) brand.selectedMerchantId = merchant;
     }
     await persist(next, origins, bases);
     set({ edits: next, origins, bases });
@@ -305,7 +306,7 @@ export const useEditsStore = create<EditsState>((set, get) => ({
   // Пока ждали ответ, пользователь мог ещё раз изменить ту же операцию.
   // Следующую правку сравниваем с подтверждённой версией. Поля, которых
   // в запросе не было, по-прежнему проверяем относительно их исходной версии.
-  acknowledge: (ids, sent) => queue(async () => {
+  acknowledge: (ids, sent, sentBases) => queue(async () => {
     if (!ids.length) return;
     const edits = { ...get().edits };
     const bases = { ...get().bases };
@@ -313,6 +314,10 @@ export const useEditsStore = create<EditsState>((set, get) => ({
     for (const id of ids) {
       if (!edits[id] || !sent[id]) continue;
       const changed = changedFields(sent[id], edits[id]);
+      const sentMerchantId = pinnedMerchantId(sentBases?.[id]);
+      if (sentBases && edits[id].brand && sentMerchantId !== pinnedMerchantId(bases[id])) {
+        changed.brand = edits[id].brand;
+      }
       const pending = new Set((Object.keys(changed) as EditableField[]).flatMap(groupOf));
       if (!pending.size) {
         delete edits[id];
@@ -323,7 +328,10 @@ export const useEditsStore = create<EditsState>((set, get) => ({
       const keep = { ...edits[id] };
       const version = { ...bases[id] };
       for (const f of Object.keys(sent[id]) as EditableField[]) {
-        if (pending.has(f)) version[f] = { base: sent[id][f], at: version[f]?.at ?? Date.now() };
+        if (pending.has(f)) version[f] = {
+          ...version[f], base: sent[id][f], at: version[f]?.at ?? Date.now(),
+          ...(f === "brand" && { baseMerchantId: sentMerchantId }),
+        };
         else {
           delete keep[f];
           for (const key of groupOf(f)) delete version[key];
