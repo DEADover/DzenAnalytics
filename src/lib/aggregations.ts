@@ -4,12 +4,13 @@ import { MONTHS_SHORT } from "./months";
 import { median } from "./stats";
 import type { Transaction } from "../types";
 import { displayPayee, ymKey, ymdKey } from "./format";
-import { periodKey } from "./period";
+import { calendarDayUTC, periodKey } from "./period";
 import { MONTHS } from "./months";
 import { affectsExpense, expenseDelta } from "./txKindStyle";
 import { counterpartyOf, debtKey } from "./debtFilter";
 import { txAccountKey, txInKey, txOutKey } from "./accountKey";
 import { roundMoney } from "./money";
+import { operationTime } from "./operationMarks";
 
 export interface MonthBucket {
   ym: string;
@@ -1422,6 +1423,12 @@ export function buildScenarioForecast(
   return out;
 }
 
+// Дата операции — календарный день YYYY-MM-DD. Локальный getDay() для
+// такой строки сдвигает её накануне в часовых поясах западнее UTC.
+export function operationWeekday(date: string): number {
+  return calendarDayUTC(date)?.getUTCDay() ?? NaN;
+}
+
 export interface HourOfWeekCell {
   dow: number;
   hour: number;
@@ -1444,13 +1451,17 @@ export function statsByHourOfWeek(
     // for expenses include возвраты and net them out (negative expenseDelta).
     const include = kind === "expense" ? affectsExpense(t.kind) : t.kind === kind;
     if (!include) continue;
-    const d = new Date(t.createdAt || t.date);
-    const dow = d.getDay();
-    const hour = d.getHours();
+    // Операция может быть внесена задним числом. От момента создания
+    // берём только местный час, день тот же, что на графике и в детализации.
+    const dow = operationWeekday(t.date);
+    const time = operationTime(t);
+    if (!time || !Number.isFinite(dow)) continue;
+    const hour = Number(time.slice(0, 2));
     const cell = cells[dow * 24 + hour];
     cell.total += kind === "expense" ? expenseDelta(t) : t.amountBase;
     cell.count++;
   }
+  for (const cell of cells) cell.total = roundMoney(cell.total);
   return cells;
 }
 
@@ -2404,7 +2415,8 @@ export function buildInsights(txs: Transaction[], monthStartDay: number = 1): In
   const dow: number[] = [0, 0, 0, 0, 0, 0, 0];
   const dowCount: number[] = [0, 0, 0, 0, 0, 0, 0];
   for (const t of expenses) {
-    const wd = new Date(t.date).getDay();
+    const wd = operationWeekday(t.date);
+    if (!Number.isFinite(wd)) continue;
     dow[wd] += t.amountBase;
     dowCount[wd]++;
   }
@@ -2412,7 +2424,7 @@ export function buildInsights(txs: Transaction[], monthStartDay: number = 1): In
   const dowNames = ["воскресенье", "понедельник", "вторник", "среду", "четверг", "пятницу", "субботу"];
   let maxIdx = 0;
   for (let i = 0; i < 7; i++) if (avgDow[i] > avgDow[maxIdx]) maxIdx = i;
-  insights.push({
+  if (dowCount.some(Boolean)) insights.push({
     kind: "fact",
     title: "Самый дорогой день",
     body: `В ${dowNames[maxIdx]} средний чек выше всего`,
@@ -2684,6 +2696,7 @@ export function categoryMonthlySeries(
     if (t.date) allMonths.add(periodKey(t.date, monthStartDay));
   }
   const sorted = Array.from(allMonths).sort();
+  for (const point of map.values()) point.total = roundMoney(point.total);
   return sorted.map((ym) => map.get(ym) || { ym, total: 0, count: 0 });
 }
 
@@ -2717,14 +2730,15 @@ export function statsByDayOfWeek(
     // the Trends total matches the Categories total (issue #36).
     const include = kind === "expense" ? affectsExpense(t.kind) : t.kind === kind;
     if (!include) continue;
-    const d = new Date(t.date);
-    const wd = d.getDay();
+    const wd = operationWeekday(t.date);
+    if (!Number.isFinite(wd)) continue;
     buckets[wd].total += kind === "expense" ? expenseDelta(t) : t.amountBase;
     buckets[wd].count++;
     dayCount.add(`${wd}-${t.date}`);
   }
   for (const b of buckets) {
     const days = Array.from(dayCount).filter((k) => k.startsWith(`${b.dow}-`)).length;
+    b.total = roundMoney(b.total);
     b.avg = days > 0 ? b.total / days : 0;
   }
   const order = [1, 2, 3, 4, 5, 6, 0];

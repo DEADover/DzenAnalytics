@@ -13,8 +13,9 @@
  * снижается, иначе плавает.
  */
 
+import { roundMoney, sumMoney } from "./money";
 import type { Transaction } from "../types";
-import { periodKey, shiftPeriod } from "./period";
+import { periodKey, periodRange, shiftPeriod } from "./period";
 import { affectsExpense, expenseDelta } from "./txKindStyle";
 
 export type TrendGroup = "rising" | "floating" | "falling";
@@ -61,7 +62,12 @@ export function trendOf(values: readonly number[]): { group: TrendGroup; trendCh
  * законченного, без пропусков. Идущий месяц не берём — он заведомо меньше
  * остальных и превратил бы каждую категорию в «снижающуюся».
  */
-export function fullMonths(txs: readonly Transaction[], monthStartDay: number, today: string): string[] {
+export function fullMonths(
+  txs: readonly Transaction[],
+  monthStartDay: number,
+  today: string,
+  range?: { from: string | null; to: string | null }
+): string[] {
   let min = "";
   let max = "";
   for (const t of txs) {
@@ -74,7 +80,12 @@ export function fullMonths(txs: readonly Transaction[], monthStartDay: number, t
   const running = periodKey(today, monthStartDay);
   if (max >= running) max = shiftPeriod(running, -1);
   const out: string[] = [];
-  for (let ym = min; ym <= max; ym = shiftPeriod(ym, 1)) out.push(ym);
+  for (let ym = min; ym <= max; ym = shiftPeriod(ym, 1)) {
+    // Полноту месяца определяют границы фильтра, а не даты первой и последней покупки.
+    const { from, to } = periodRange(ym, monthStartDay);
+    if ((range?.from && from < range.from) || (range?.to && to > range.to)) continue;
+    out.push(ym);
+  }
   return out;
 }
 
@@ -116,7 +127,7 @@ export function categoryTrends(
   const rows = [...byCat.entries()]
     // Категория, у которой за период ничего не набралось (или возвраты
     // перекрыли траты), в трендах не нужна.
-    .filter(([, values]) => values.reduce((s, v) => s + v, 0) > 0)
-    .map(([category, values]) => make(category, values));
-  return { rows, total: make("", totalValues) };
+    .filter(([, values]) => sumMoney(values) > 0)
+    .map(([category, values]) => make(category, values.map(roundMoney)));
+  return { rows, total: make("", totalValues.map(roundMoney)) };
 }

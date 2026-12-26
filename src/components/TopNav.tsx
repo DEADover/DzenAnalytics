@@ -43,6 +43,8 @@ import { TOUR_MORE_EVENT } from "../lib/tour";
 import { useDisplayStore } from "../store/useDisplayStore";
 import { useFiltersDockStore } from "../store/useFiltersDockStore";
 import { SUPPORT_TITLE, SUPPORT_URL } from "../lib/support";
+import { useNewYearDecor } from "../hooks/useNewYearDecor";
+import "./NewYearDecor.css";
 import logoDa from "../assets/logo-da.png";
 
 /**
@@ -127,6 +129,7 @@ export function TopNav({
   const themeMode = useThemeStore((s) => s.mode);
   const setThemeMode = useThemeStore((s) => s.setMode);
   const zenToken = useZenmoneyStore((s) => s.token);
+  const festive = useNewYearDecor();
   const hideThanks = useDisplayStore((s) => s.hideThanks);
   const filtersDocked = useDisplayStore((s) => s.filtersMode) === "button";
   const filtersOpen = useFiltersDockStore((s) => s.open);
@@ -256,6 +259,18 @@ export function TopNav({
     return () => window.removeEventListener(TOUR_MORE_EVENT, onTour);
   }, []);
 
+  // При смене раскладки CSS скрывает прежнее меню. Закрываем и сам слой,
+  // чтобы он отпустил прокрутку и не появился снова при повороте обратно.
+  useEffect(() => {
+    const desktop = window.matchMedia("(min-width: 1024px)");
+    const closeMenus = () => {
+      setMobileOpen(false);
+      setMoreOpen(false);
+    };
+    desktop.addEventListener("change", closeMenus);
+    return () => desktop.removeEventListener("change", closeMenus);
+  }, []);
+
   // Панель закрывается по Escape — она большая, накрывает пол-экрана, и уводить
   // руку к мыши ради «передумал» незачем. Боковое меню узкого окна — так же.
   // Пока открыта панель «Ещё» или боковое меню, страница под ними не
@@ -310,7 +325,11 @@ export function TopNav({
           фильтров. Поля — колонкой сервиса (`app-gutter`): при заданной
           «Ширине сервиса» стекло остаётся во всю ширину окна, а кнопки встают
           над краями страницы. */}
-      <div className="app-header w-full app-gutter py-3 flex items-center gap-2 sm:gap-3 md:gap-6 border-b border-border glass">
+      <div className={clsx(
+        "app-header w-full app-gutter py-3 flex items-center gap-2 max-[360px]:gap-1 max-[360px]:px-2 sm:gap-3 md:gap-6 lg:flex-wrap lg:gap-y-2 border-b border-border glass",
+        festive && "new-year"
+      )}>
+        {festive && <div className="new-year-snow" aria-hidden="true" />}
         {/* Знак «DA» (проба 16.09.2026). От `lg` он первым пунктом стоит в
             дорожке меню, перед «Главной», а меню прижато к левому краю. Ниже
             `lg` меню разделов в шапке нет — оно в кнопке справа, — и знак стоит
@@ -321,14 +340,14 @@ export function TopNav({
           end
           aria-label="На главную"
           onNavigate={() => setMoreOpen(false)}
-          className="lg:hidden shrink-0 rounded-control focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+          className="header-logo lg:hidden shrink-0 rounded-control focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
         >
-          <img src={logoDa} alt="DzenAnalytics" className="h-9 w-auto block" />
+          <img src={logoDa} alt="DzenAnalytics" className="h-9 max-h-[36px] max-[360px]:h-[26px] w-auto block" />
         </SmoothNavLink>
 
-        {/* Обёртка держит свободное место и на узком экране, где само меню
-            спрятано: без неё кнопки справа сползались бы к знаку. */}
-        <div className="relative flex-1 flex justify-start min-w-0">
+        {/* Сохраняем место для логотипа, прокручиваемой полосы и «Ещё».
+            Если для кнопок справа его не хватает, они встают ниже. */}
+        <div className="relative flex-1 hidden lg:flex justify-start min-w-[min(100%,18rem)]">
         {/* Desktop nav.
 
             Меню собрано в одну дорожку — подложка, кант, мягкая тень, — а не
@@ -351,7 +370,7 @@ export function TopNav({
             end
             aria-label="На главную"
             onNavigate={() => setMoreOpen(false)}
-            className="shrink-0 mx-2.5 self-center rounded-control focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+            className="header-logo shrink-0 mx-2.5 self-center rounded-control focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
           >
             <img src={logoDa} alt="DzenAnalytics" className="h-[26px] w-auto block" />
           </SmoothNavLink>
@@ -431,7 +450,9 @@ export function TopNav({
             справка). Прежде их было четыре предмета в четырёх видах — обойма
             со скруглением 8, обойма-пилюля, пилюля темы и два голых значка, —
             и правый край читался собранным из разных наборов. */}
-        <div className="flex items-center gap-2 md:gap-3 shrink-0">
+        {/* На телефоне дорожки могут занять две строки. Статус ожидания
+            синхронизации привязываем к нижнему краю всей группы. */}
+        <div className="relative ml-auto min-w-0 flex flex-wrap justify-end items-center gap-2 max-[360px]:gap-1 md:gap-3">
         <HeaderSyncActions
           leading={
             hasSlices || multiProfile ? (
@@ -445,7 +466,7 @@ export function TopNav({
 
         {/* Системная дорожка. Поиск живёт здесь же: он открывает палитру
             команд, то есть тоже про приложение, а не про данные на экране. */}
-        <div className="seg-track shrink-0">
+        <div className="seg-track shrink-0 max-w-full flex-wrap justify-end">
         {/* Общие фильтры — первой кнопкой (только в режиме «По кнопке»: во
             втором режиме панель стоит на самой странице, и кнопка не нужна): панель выезжает из-под шапки поверх
             страницы с любого места прокрутки (`FiltersDock`). Точка — заданы

@@ -311,6 +311,7 @@ export function mapZenmoneyDiff(diff: ZenDiffResponse, options?: { drafts?: bool
     // original fields too. That's fine because in practice the source Zen
     // tag for these flows is empty/"Без категории" anyway — nothing of value
     // gets shadowed. None of this leaves the device: there's no push code.
+    const created = Number.isFinite(zt.created) && zt.created > 0 ? new Date(zt.created * 1000) : null;
     txs.push({
       id: zt.id,
       date: zt.date,
@@ -348,8 +349,8 @@ export function mapZenmoneyDiff(diff: ZenDiffResponse, options?: { drafts?: bool
       amountBase: toBase(amount, currency),
       opAmount: opAmountResolved,
       opCurrency: opAmountResolved != null ? opCurrencyResolved : null,
-      createdAt: zt.created
-        ? new Date(zt.created * 1000).toISOString()
+      createdAt: created && Number.isFinite(created.getTime())
+        ? created.toISOString()
         : `${zt.date}T00:00:00Z`,
       // `viewed: false` — операция приехала из банка и её ещё не открывали.
       // Храним инверсию: «новая» читается лучше, чем «не просмотренная», и

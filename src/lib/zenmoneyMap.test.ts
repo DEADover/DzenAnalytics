@@ -55,7 +55,7 @@ describe("mapZenmoneyDiff — вторые категории (#69)", () => {
     tag({ id: "italy", title: "Италия", parent: "trip" }),
     tag({ id: "vac", title: "Отпуск" }),
   ];
-  const run = (tagIds: string[] | null) => {
+  const run = (tagIds: string[] | null, created: unknown = 0) => {
     const diff = {
       instrument: [{ id: 2, shortTitle: "RUB", rate: 1 }],
       user: [{ id: 1, currency: 2 }],
@@ -63,7 +63,7 @@ describe("mapZenmoneyDiff — вторые категории (#69)", () => {
       tag: tags,
       transaction: [
         {
-          id: "tx", date: "2026-09-01", created: 0, deleted: false,
+          id: "tx", date: "2026-09-01", created, deleted: false,
           outcome: 500, outcomeAccount: "a", outcomeInstrument: 2,
           income: 0, incomeAccount: "a", incomeInstrument: 2,
           tag: tagIds, payee: "", comment: "", merchant: null,
@@ -72,6 +72,10 @@ describe("mapZenmoneyDiff — вторые категории (#69)", () => {
     } as unknown as ZenDiffResponse;
     return mapZenmoneyDiff(diff).transactions[0];
   };
+
+  it.each([1e15, "0", true, null, "invalid", {}])("повреждённое время %j не мешает загрузить операцию", created => {
+    expect(run(["food"], created).createdAt).toBe("2026-09-01T00:00:00Z");
+  });
 
   it("основная — первая, остальные попадают во вторые полными названиями", () => {
     const t = run(["food", "vac", "italy"]);

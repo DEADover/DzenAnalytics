@@ -168,7 +168,9 @@ export function formatMoney(
   });
   const symbol = symbolByCurrency[currency] || currency;
   const value = fmt.format(abs);
-  return marked(`${sign}${value} ${symbol}`);
+  // У округлённого до нуля возврата не должно быть подписи «−0 ₽».
+  const displaySign = sign && abs < 0.5 && value === fmt.format(0) ? "" : sign;
+  return marked(`${displaySign}${value} ${symbol}`);
 }
 
 /**
@@ -223,7 +225,7 @@ export function formatNum(
   value: number,
   opts?: { compact?: boolean; fractionDigits?: number }
 ): string {
-  const text = new Intl.NumberFormat("ru-RU", {
+  const formatted = new Intl.NumberFormat("ru-RU", {
     notation: opts?.compact ? "compact" : "standard",
     // Округляем по МОДУЛЮ: сравнение самого значения отбрасывало копейки только
     // у положительных, и в колонке рядом стояли «20 010» и «−20 010,09». В
@@ -232,6 +234,7 @@ export function formatNum(
       opts?.fractionDigits ??
       (opts?.compact ? 1 : Math.abs(value) >= 1000 ? 0 : 2),
   }).format(value);
+  const text = formatted === "-0" ? "0" : formatted;
   // Сокращённые числа — подписи осей с деньгами: прячутся вместе с суммами.
   // Ноль — опора оси, его оставляем.
   return opts?.compact && value !== 0 ? marked(text) : text;

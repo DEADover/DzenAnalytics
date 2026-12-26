@@ -1,5 +1,5 @@
 import { formatMoney, formatPct } from "../lib/format";
-import type { DiffMode } from "../lib/diffMode";
+import { deviation, type DiffMode } from "../lib/diffMode";
 
 /**
  * Пилюля отклонения: насколько текущее значение выше или ниже того, с чем его
@@ -24,6 +24,7 @@ export function DeviationPill({
   upTitle = "Больше",
   downTitle = "Меньше",
   formatAmount,
+  moneyDigits,
 }: {
   current: number;
   /** С чем сравниваем. `undefined` — сравнивать не с чем. */
@@ -46,6 +47,8 @@ export function DeviationPill({
   downTitle?: string;
   /** Как записать разницу: по умолчанию деньгами в базовой валюте. */
   formatAmount?: (abs: number) => string;
+  /** Для денежных рядов с точностью до копейки — число знаков при показе. */
+  moneyDigits?: 0 | 2;
 }) {
   // Все три состояния — «не с чем сравнивать», «без изменений» и сама пилюля —
   // занимают ОДИНАКОВУЮ коробку. Иначе строка таблицы становится ниже там, где
@@ -61,10 +64,8 @@ export function DeviationPill({
         —
       </span>
     );
-  const from = baseline ?? 0;
-  const diff = current - from;
-  // Полтинник копеек — это не изменение, а шум округления.
-  if (Math.abs(diff) < 0.5) {
+  const { diff, same, flipped, scale, smallBase } = deviation(current, baseline ?? 0, moneyDigits);
+  if (same) {
     return (
       <span className={quiet} title={sameLabel}>
         —
@@ -78,19 +79,17 @@ export function DeviationPill({
   // `from < 0.5`, и любая ОТРИЦАТЕЛЬНАЯ база (например чистый поток −107 915 ₽)
   // попадала в ветку «делить не на что» и выдавала «∞», хотя проценты тут
   // прекрасно считаются: дефицит вырос на 52%.
-  const scale = Math.abs(from);
   // Через ноль относительного изменения не существует: рост с +9 387 до
   // −110 179 давал «1274%», хотя это не рост в 12 раз, а смена знака. В таких
   // случаях показываем разницу деньгами — она осмысленна всегда.
-  const flipped = from !== 0 && current !== 0 && Math.sign(from) !== Math.sign(current);
   const amount = formatAmount ? formatAmount(Math.abs(diff)) : formatMoney(Math.abs(diff), base);
   const pctOf = (share: number) => (share < 0.005 ? "менее 1%" : formatPct(share, 0));
   let label: string;
   if (mode === "both") {
-    label = flipped || scale < 0.5 ? amount : `${amount} (${pctOf(Math.abs(diff) / scale)})`;
+    label = flipped || smallBase ? amount : `${amount} (${pctOf(Math.abs(diff) / scale)})`;
   } else if (mode === "money" || flipped) {
     label = amount;
-  } else if (scale < 0.5) {
+  } else if (smallBase) {
     // Роста «с нуля» в процентах действительно не существует.
     label = "∞";
   } else {

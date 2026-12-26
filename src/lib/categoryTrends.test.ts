@@ -57,6 +57,17 @@ describe("fullMonths", () => {
   it("операций нет — месяцев нет", () => {
     expect(fullMonths([], 1, "2026-10-15")).toEqual([]);
   });
+  it("исключает обрезанные края периода и сохраняет пустые месяцы внутри", () => {
+    expect(fullMonths(txs, 1, "2026-12-01", { from: "2026-06-05", to: "2026-10-15" }))
+      .toEqual(["2026-07", "2026-08", "2026-09"]);
+    expect(fullMonths(txs, 1, "2026-12-01", { from: "2026-06-01", to: "2026-10-31" }))
+      .toEqual(["2026-06", "2026-07", "2026-08", "2026-09", "2026-10"]);
+  });
+  it("учитывает отчётный месяц с 31-го числа и короткий февраль", () => {
+    const feb = [tx("2026-02-02", "Дом", 1), tx("2026-03-05", "Дом", 2)];
+    expect(fullMonths(feb, 31, "2026-04-15", { from: "2026-02-01", to: "2026-03-30" })).toEqual(["2026-02"]);
+    expect(fullMonths(feb, 31, "2026-04-15", { from: "2026-02-01", to: "2026-03-29" })).toEqual([]);
+  });
 });
 
 describe("categoryTrends", () => {
@@ -83,6 +94,15 @@ describe("categoryTrends", () => {
     expect(rows.find((r) => r.category === "Такси")!.group).toBe("falling");
     expect(rows.map((r) => r.category).sort()).toEqual(["Еда", "Такси"]);
     expect(total.values).toEqual([400, 150, 350]);
+  });
+  it("полный возврат копеек не оставляет ложную строку и изменение", () => {
+    const { rows, total } = categoryTrends([
+      tx("2026-06-05", "Еда", 0.1),
+      tx("2026-06-06", "Еда", 0.2),
+      tx("2026-06-07", "Еда", 0.3, "refund"),
+    ], { level: "top", kind: "expense", monthStartDay: 1, months });
+    expect(rows).toEqual([]);
+    expect(total.first).toBe(0);
   });
   it("доходы — отдельно", () => {
     const { rows } = categoryTrends(txs, { level: "top", kind: "income", monthStartDay: 1, months });

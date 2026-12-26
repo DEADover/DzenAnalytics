@@ -186,6 +186,8 @@ interface DisplayState {
    * По умолчанию включено.
    */
   hints: boolean;
+  /** Сезонное оформление шапки с 15 декабря по 14 января. */
+  newYearDecor: boolean;
   /** 0 отключает быструю отмену и задержку перед применением. */
   undoSeconds: number;
   /**
@@ -244,6 +246,7 @@ interface DisplayState {
   setHideThanks: (on: boolean) => Promise<void>;
   setQuickSettings: (on: boolean) => Promise<void>;
   setUndoSeconds: (seconds: number) => Promise<void>;
+  setNewYearDecor: (on: boolean) => Promise<void>;
   setHints: (on: boolean) => Promise<void>;
   setRowClickSelect: (on: boolean) => Promise<void>;
   setAmountInBase: (on: boolean) => Promise<void>;
@@ -278,6 +281,7 @@ type StoredDisplaySettings = {
   hideThanks?: boolean;
   quickSettings?: boolean;
   hints?: boolean;
+  newYearDecor?: boolean;
   undoSeconds?: number;
   rowClickSelect?: boolean;
   filtersMode?: string;
@@ -313,6 +317,7 @@ export const useDisplayStore = create<DisplayState>((set, get) => ({
   hideThanks: false,
   quickSettings: true,
   hints: true,
+  newYearDecor: true,
   undoSeconds: DEFAULT_UNDO_SECONDS,
   rowClickSelect: true,
   filtersMode: "page",
@@ -355,6 +360,7 @@ export const useDisplayStore = create<DisplayState>((set, get) => ({
       hideThanks: stored?.hideThanks === true,
       quickSettings: stored?.quickSettings !== false,
       hints: stored?.hints !== false,
+      newYearDecor: stored?.newYearDecor !== false,
       undoSeconds: isUndoSeconds(stored?.undoSeconds) ? stored.undoSeconds : DEFAULT_UNDO_SECONDS,
       rowClickSelect: stored?.rowClickSelect !== false,
       // По умолчанию фильтры стоят на странице; панель по кнопке — выбор человека.
@@ -470,6 +476,11 @@ export const useDisplayStore = create<DisplayState>((set, get) => ({
     if (!isUndoSeconds(seconds) || seconds === get().undoSeconds) return;
     set({ undoSeconds: seconds });
     await saveDisplayPatch({ undoSeconds: seconds });
+  },
+
+  setNewYearDecor: async (on) => {
+    set({ newYearDecor: on });
+    await saveDisplayPatch({ newYearDecor: on });
   },
 
   setHints: async (on) => {

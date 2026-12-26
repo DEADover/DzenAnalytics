@@ -7,6 +7,8 @@
  * каждой таблицы отдельно (`useDiffModeStore`).
  */
 
+import { roundMoney } from "./money";
+
 export type DiffMode = "money" | "pct" | "both";
 
 export const DIFF_MODES: readonly DiffMode[] = ["money", "pct", "both"];
@@ -40,4 +42,22 @@ export function diffSortValue(
   const diff = current - baseline;
   if (mode !== "pct") return diff;
   return Math.abs(baseline) >= 0.5 ? diff / Math.abs(baseline) : undefined;
+}
+
+/** Показание и сортировка должны одинаково определять прочерк и отсутствие процента. */
+export function deviation(current: number, baseline: number, moneyDigits?: 0 | 2) {
+  // У денежных рядов 1,40 − 0,90 должно давать ровно 0,50, а не 0,49999…
+  const raw = current - baseline;
+  const diff = moneyDigits === undefined ? raw : roundMoney(raw);
+  const threshold = moneyDigits === 2 ? 0.005 : 0.5;
+  const scale = Math.abs(baseline);
+  const flipped = current !== 0 && baseline !== 0 && Math.sign(current) !== Math.sign(baseline);
+  return { diff, same: Math.abs(diff) < threshold, flipped, scale, smallBase: scale < threshold };
+}
+
+export function deviationSortValue(current: number, baseline: number, mode: DiffMode, moneyDigits: 0 | 2) {
+  const { diff, same, flipped, scale, smallBase } = deviation(current, baseline, moneyDigits);
+  if (same) return 0;
+  if (mode !== "pct") return diff;
+  return smallBase || flipped ? undefined : diff / scale;
 }

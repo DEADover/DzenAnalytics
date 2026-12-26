@@ -33,3 +33,16 @@ describe("operationTime — время операции", () => {
     expect(operationTime(tx({ createdAt: "" }))).toBe("");
   });
 });
+
+describe("достоверное время для ленты и трендов", () => {
+  it.each(["2026-11-17 ", "0", "  ", "2026-11-17T24:00:00Z", "2026-02-30 15:10:00"])(
+    "не подставляет час для %j", createdAt => expect(operationTime(tx({ createdAt }))).toBe("")
+  );
+
+  it("сохраняет время из выписки и реальную полночь из Дзен-мани", () => {
+    expect(operationTime(tx({ createdAt: " 2026-11-17 18:17:40 " }))).toBe("18:17");
+    const midnight = "2026-11-17T00:00:00.000Z";
+    const local = new Date(midnight).toLocaleTimeString("ru-RU", {hour: "2-digit", minute: "2-digit"});
+    expect(operationTime(tx({ createdAt: midnight }))).toBe(local);
+  });
+});

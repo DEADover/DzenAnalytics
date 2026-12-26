@@ -74,6 +74,7 @@ describe("реестр переносимых настроек", () => {
       "display.homePeriodPicker",
       "display.feedPlanned",
       "display.contentWidth",
+      "display.newYearDecor",
       "duplicates.exclusions",
       "accounts.view",
     ]) {

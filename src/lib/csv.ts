@@ -72,9 +72,13 @@ export function buildTransaction(row: RawRow, idx: number, rates: CurrencyRates)
     account = row.outcomeAccountName || row.incomeAccountName;
   }
 
+  // Явную полночь из CSV отличаем от служебного T00:00:00Z в данных без времени.
+  const date = (row.date || "").trim();
+  const created = row.createdDate?.trim() || date;
+  const createdAt = created.replace(/^(\d{4}-\d{2}-\d{2})T00:00:00Z$/, "$1T00:00:00.000Z");
   return {
     id: makeId(row, idx),
-    date: (row.date || "").slice(0, 10),
+    date: date.slice(0, 10),
     category: cat.category,
     subcategory: cat.subcategory,
     categoryFull: cat.full,
@@ -97,7 +101,7 @@ export function buildTransaction(row: RawRow, idx: number, rates: CurrencyRates)
     amountBase: toBase(amount, currency, rates),
     opAmount: null,
     opCurrency: null,
-    createdAt: row.createdDate || row.date,
+    createdAt,
   };
 }
 

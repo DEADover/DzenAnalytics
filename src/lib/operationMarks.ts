@@ -25,6 +25,5 @@ export function operationMarkClass(style: NewMarkStyle, tx: Transaction, draft: 
  * «время не задано», а не «03:00».
  */
 export function operationTime(tx: Transaction): string {
-  if (!tx.createdAt || tx.createdAt === `${tx.date}T00:00:00Z`) return "";
   return isoToLocalTime(tx.createdAt);
 }

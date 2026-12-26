@@ -142,6 +142,7 @@ export function SeriesTooltip({
   skipKeys,
   note,
   hideZero = false,
+  hasData,
 }: {
   active?: boolean;
   payload?: {
@@ -166,6 +167,8 @@ export function SeriesTooltip({
    * Крупные — сверху.
    */
   hideZero?: boolean;
+  /** Для рядов со счётчиком отличаем отсутствие операций от нулевого итога. */
+  hasData?: (point: Record<string, unknown>, key: string) => boolean;
   note?: ReactNode;
 }) {
   if (!active || !payload?.length) return null;
@@ -174,7 +177,8 @@ export function SeriesTooltip({
   );
   if (all.length === 0) return null;
   const rows = hideZero
-    ? all.filter((p) => Math.abs(Number(p.value)) >= 0.5).sort((a, b) => Math.abs(Number(b.value)) - Math.abs(Number(a.value)))
+    ? all.filter((p) => hasData ? hasData(p.payload ?? {}, String(p.dataKey)) : Math.abs(Number(p.value)) >= 0.5)
+        .sort((a, b) => Math.abs(Number(b.value)) - Math.abs(Number(a.value)))
     : all;
   return (
     <ChartTooltipCard>

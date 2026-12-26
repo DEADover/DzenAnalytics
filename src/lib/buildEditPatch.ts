@@ -12,6 +12,7 @@
  */
 import type { Transaction, TxKind } from "../types";
 import { txAccountKey, txInKey, txOutKey } from "./accountKey";
+import { calendarDayUTC } from "./period";
 import { parseAmountInput } from "./splitTransaction";
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
@@ -19,9 +20,18 @@ const pad2 = (n: number) => String(n).padStart(2, "0");
 /** Local "HH:MM" time-of-day from an ISO timestamp (the operation's `created`).
  *  Empty string when the timestamp is missing/invalid (e.g. some CSV rows). */
 export function isoToLocalTime(iso: string): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
+  if (typeof iso !== "string") return "";
+  const stamp = iso.trim();
+  // Заглушка без миллисекунд остаётся прежней при переносе даты операции.
+  if (!stamp || /^\d{4}-\d{2}-\d{2}T00:00:00Z$/.test(stamp)) return "";
+  const match = /^(\d{4}-\d{2}-\d{2})[T ]([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d)(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/i.exec(stamp);
+  if (!match || !calendarDayUTC(match[1])) return "";
+  const [, date, hour, minute, seconds = "00", fraction = "", zone] = match;
+  const time = `${hour.padStart(2, "0")}:${minute}`;
+  // Местные часы CSV уже заданы. Date может сдвинуть их при переходе на летнее время.
+  if (!zone) return time;
+  const d = new Date(`${date}T${time}:${seconds}${fraction}${zone.toUpperCase()}`);
+  if (!Number.isFinite(d.getTime())) return "";
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 

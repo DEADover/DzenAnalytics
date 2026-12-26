@@ -219,6 +219,7 @@ export function GlobalFilters({
   dataFiltersHint,
   dimmed = false,
   period,
+  periodTransactions,
 }: {
   /**
    * Управляет ли эта панель периодом. `false` — контролы дат остаются на месте,
@@ -260,6 +261,8 @@ export function GlobalFilters({
    *  global filter store, without touching the global «месяц». Used by history
    *  charts (Cash-flow, Trends). See `useLocalPeriod`. */
   period?: PeriodController;
+  /** Операции, по которым экран определяет границы локального периода. */
+  periodTransactions?: Transaction[];
 } = {}) {
   const transactions = useDataStore((s) => s.transactions);
   // Фильтр сравнивает суммы в базовой валюте, поэтому и подпись — по ней.
@@ -395,7 +398,7 @@ export function GlobalFilters({
 
   const currencies = currenciesOf(transactions);
 
-  const dataRange = dataRangeOf(transactions);
+  const dataRange = dataRangeOf(periodTransactions ?? transactions);
 
   // Год якорится тем же `monthYM`, поэтому пикеру он подходит как есть.
   const anchored =

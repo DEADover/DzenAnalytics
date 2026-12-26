@@ -445,6 +445,17 @@ export function isNarrowed(
  * period setting (most analytics pages do). Default `1` keeps the old
  * calendar-month behaviour for callers that haven't been updated yet.
  */
+export function filterDateRange(
+  txs: readonly Transaction[],
+  state: FiltersState,
+  monthStartDay: number,
+  maxDate?: string
+) {
+  if (state.preset === "custom") return { from: state.from, to: state.to };
+  const anchor = maxDate ?? txs.reduce((m, t) => (t.date > m ? t.date : m), "");
+  return presetToRange(state.preset, anchor, state.monthYM, monthStartDay, state.windowShift ?? 0);
+}
+
 export function applyFilters(
   txs: Transaction[],
   state: FiltersState,
@@ -460,11 +471,7 @@ export function applyFilters(
     maxDate?: string;
   } = {}
 ): Transaction[] {
-  const maxDate = opts.maxDate ?? txs.reduce((m, t) => (t.date > m ? t.date : m), "");
-  const range =
-    state.preset === "custom"
-      ? { from: state.from, to: state.to }
-      : presetToRange(state.preset, maxDate, state.monthYM, monthStartDay, state.windowShift ?? 0);
+  const range = filterDateRange(txs, state, monthStartDay, opts.maxDate);
   // Раскладка не важна: «ghjl» находит «Продукты», «ё» равна «е». Поле
   // понимает и условия: «-слово», «комм:нет», «сумма:>5000» (см. `lib/textQuery`).
   const search = parseTextQuery(state.search);

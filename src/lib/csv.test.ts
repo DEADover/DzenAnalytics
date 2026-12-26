@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { toBase, buildTransaction } from "./csv";
 import type { RawRow } from "../types";
+import { operationTime } from "./operationMarks";
 import { RATES } from "../test/fixtures";
 
 describe("toBase", () => {
@@ -96,5 +97,27 @@ describe("buildTransaction — classification", () => {
     );
     expect(t.currency).toBe("USD");
     expect(t.amountBase).toBe(900); // 10 USD × 90
+  });
+});
+
+describe("время выписки для трендов", () => {
+  const time = (createdDate: string) => operationTime(buildTransaction(row({
+    date: "2026-03-09", outcome: "100", createdDate,
+  }), 0, RATES));
+
+  it("сохраняет явно указанную полночь UTC при другой дате операции", () => {
+    const utc = "2026-03-08T00:00:00Z";
+    expect(time(utc)).toBe(new Date(utc).toLocaleTimeString("ru-RU", {hour: "2-digit", minute: "2-digit"}));
+  });
+
+  it("не сдвигает местное время CSV при переходе на летнее время", () => {
+    expect(time("2026-03-08 02:30:00")).toBe("02:30");
+    expect(time("2026-03-08 9:05:08")).toBe("09:05");
+    expect(time("2026-03-08 10:11:")).toBe("");
+  });
+
+  it("учитывает явное смещение от UTC", () => {
+    const iso = "2026-03-08T02:30:00+05:45";
+    expect(time(iso)).toBe(new Date(iso).toLocaleTimeString("ru-RU", {hour: "2-digit", minute: "2-digit"}));
   });
 });

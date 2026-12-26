@@ -20,6 +20,13 @@
  * числа». С днём 31 период «2026-01» это 31.01–27.02, а «2026-02» — 28.02–30.03.
  */
 
+/** Календарная дата без сдвига часового пояса и без переноса 30 февраля в март. */
+export function calendarDayUTC(iso: string): Date | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
+  const day = new Date(iso);
+  return Number.isFinite(day.getTime()) && day.toISOString().slice(0, 10) === iso ? day : null;
+}
+
 /** Сколько дней в календарном месяце `m` (1–12) года `y`. */
 function daysInMonth(y: number, m: number): number {
   return new Date(y, m, 0).getDate();

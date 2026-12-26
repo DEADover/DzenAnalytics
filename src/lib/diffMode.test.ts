@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { diffSortValue, isDiffMode, nextDiffMode } from "./diffMode";
+import { deviationSortValue, diffSortValue, isDiffMode, nextDiffMode } from "./diffMode";
 
 describe("режим столбца разницы", () => {
   it("перебирается по кругу: деньги → проценты → оба → деньги", () => {
@@ -20,7 +20,20 @@ describe("режим столбца разницы", () => {
     expect(diffSortValue(150, 100, "both")).toBe(50);
     // База около нуля: процента нет — строка уходит вниз, а не в «∞».
     expect(diffSortValue(150, 0, "pct")).toBeUndefined();
+    expect(diffSortValue(0.5, 0.25, "pct")).toBeUndefined();
     expect(diffSortValue(150, -200, "pct")).toBeCloseTo(1.75);
     expect(diffSortValue(150, undefined, "money")).toBeUndefined();
+  });
+
+  it("в трендах прочерк равен нулю, а смена знака не имеет процента", () => {
+    expect(deviationSortValue(1.4, 0.9, "money", 0)).toBe(0.5);
+    expect(deviationSortValue(0.9, 1.4, "money", 0)).toBe(-0.5);
+    expect(deviationSortValue(1.49, 1, "pct", 0)).toBe(0);
+    expect(deviationSortValue(0.20, -0.10, "pct", 0)).toBe(0);
+    expect(deviationSortValue(0, 0, "pct", 2)).toBe(0);
+    expect(deviationSortValue(0.5, 0.25, "pct", 2)).toBe(1);
+    expect(deviationSortValue(0.5, -0.25, "pct", 2)).toBeUndefined();
+    expect(deviationSortValue(0.5, -0.25, "both", 2)).toBe(0.75);
+    expect(deviationSortValue(-0.5, -0.25, "pct", 2)).toBe(-1);
   });
 });

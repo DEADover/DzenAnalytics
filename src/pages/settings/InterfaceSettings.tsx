@@ -99,6 +99,8 @@ export function InterfaceSettings() {
   const setQuickSettingsOn = useDisplayStore((s) => s.setQuickSettings);
   const undoSeconds = useDisplayStore(s => s.undoSeconds);
   const setUndoSeconds = useDisplayStore(s => s.setUndoSeconds);
+  const newYearDecor = useDisplayStore((s) => s.newYearDecor);
+  const setNewYearDecor = useDisplayStore((s) => s.setNewYearDecor);
   const hintsOn = useDisplayStore((s) => s.hints);
   const setHintsOn = useDisplayStore((s) => s.setHints);
   const rowClickSelect = useDisplayStore((s) => s.rowClickSelect);
@@ -160,6 +162,26 @@ export function InterfaceSettings() {
               <Palette className="w-4 h-4" />
               Выбрать тему
             </button>
+          }
+        />
+
+        <SettingRow
+          id="new-year"
+          title="Новогоднее оформление"
+          status={newYearDecor ? "Снег и иней в шапке с 15 декабря по 14 января" : "Выключено"}
+          help={
+            <p>
+              С 15 декабря по 14 января включительно логотип украшает красный колпак.
+              В шапке падает снег, по краям появляется иней. Если в системе включено
+              уменьшение движения, снежинки остаются неподвижными.
+            </p>
+          }
+          control={
+            <Switch
+              checked={newYearDecor}
+              label="Новогоднее оформление"
+              onChange={setNewYearDecor}
+            />
           }
         />
 

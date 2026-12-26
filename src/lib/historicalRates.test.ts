@@ -149,12 +149,15 @@ describe("historicalRates — темп запросов", () => {
     // двенадцатью параллельными потоками без пауз — под сотню запросов в
     // секунду, и сервис отвечал отлупом, который приложение показывало как
     // «зеркало недоступно».
-    setRateRequestIntervalMs(30);
+    // У отдельного экземпляра боевой интервал. Время последнего запроса
+    // на виртуальных часах не попадёт в остальные проверки.
+    vi.resetModules();
+    const rates = await import("./historicalRates");
     const at: number[] = [];
     fetchCalls = [];
     globalThis.fetch = vi.fn(async (input: unknown) => {
       fetchCalls.push(String(input));
-      at.push(performance.now());
+      at.push(Date.now());
       return {
         ok: true,
         status: 200,
@@ -162,18 +165,25 @@ describe("historicalRates — темп запросов", () => {
       } as unknown as Response;
     }) as unknown as typeof fetch;
 
-    // Пять будних дней подряд — пять сетевых запросов.
-    await fetchHistoricalRubRates([
-      "2026-03-16",
-      "2026-03-17",
-      "2026-03-18",
-      "2026-03-19",
-      "2026-03-20",
-    ]);
+    // Проверяем секундную паузу по тем же часам, что использует очередь.
+    // Время выполнения соседних тестов на интервалы не влияет.
+    vi.useFakeTimers();
+    try {
+      const request = rates.fetchHistoricalRubRates([
+        "2026-03-16",
+        "2026-03-17",
+        "2026-03-18",
+        "2026-03-19",
+        "2026-03-20",
+      ]);
+      await vi.runAllTimersAsync();
+      await request;
+    } finally {
+      vi.useRealTimers();
+    }
     expect(at).toHaveLength(5);
     for (let i = 1; i < at.length; i++) {
-      // С запасом на таймер: важно, что пауза ЕСТЬ, а не что она ровно 30 мс.
-      expect(at[i] - at[i - 1], `запрос ${i}`).toBeGreaterThanOrEqual(20);
+      expect(at[i] - at[i - 1], `запрос ${i}`).toBe(1000);
     }
   });
 

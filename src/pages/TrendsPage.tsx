@@ -1,6 +1,8 @@
-import { WEEKDAYS_SHORT } from "../lib/weekdays";
+import { roundMoney } from "../lib/money";
+import { WEEKDAYS_SHORT, WEEKDAYS_DATIVE_BY_JS_DAY } from "../lib/weekdays";
 import { useMemo, useState } from "react";
-import { periodKey } from "../lib/period";
+import { useSearchParams } from "react-router-dom";
+import { calendarDayUTC, localToday, periodKey } from "../lib/period";
 import {
   LineChart,
   Line,
@@ -17,17 +19,21 @@ import {
   PolarRadiusAxis,
   Radar,
   Legend,
+  type DotItemDotProps,
+  type ActiveDotProps,
 } from "recharts";
 import { ChartContainer } from "../components/ChartContainer";
 import { Activity, Calendar, Clock, Grid3x3, LineChart as LineChartIcon, Radar as RadarIcon } from "lucide-react";
 import { useDataStore } from "../store/useDataStore";
 import { CardHeader } from "../components/CardHeader";
-import { useFiltersStore, applyFilters } from "../store/useFiltersStore";
+import { useFiltersStore, applyFilters, filterDateRange } from "../store/useFiltersStore";
+import { useDisplayStore } from "../store/useDisplayStore";
 import { useLocalPeriod } from "../hooks/useLocalPeriod";
 import { useReportPeriodStore } from "../store/useReportPeriodStore";
 import { useDrillStore } from "../store/useDrillStore";
 import {
   categoryMonthlySeries,
+  operationWeekday,
   groupByCategory,
   statsByDayOfWeek,
   statsByHourOfWeek,
@@ -55,15 +61,14 @@ import { useCategoryMetaStore } from "../store/useCategoryMetaStore";
 import { colorForCategory } from "../lib/categoryColor";
 import { useEffect } from "react";
 import { SectionControls } from "../components/SectionControls";
-import { clickedRow, clickedDataKey } from "../lib/chartClick";
+import { clickedRow } from "../lib/chartClick";
 import { useInBalanceTransactions } from "../hooks/useInBalanceTransactions";
 import { DataTable } from "../components/DataTable";
 import { DeviationPill } from "../components/DeviationPill";
 import { DiffModeToggle } from "../components/DiffModeToggle";
 import { useDiffMode } from "../store/useDiffModeStore";
-import { diffSortValue } from "../lib/diffMode";
+import { deviationSortValue } from "../lib/diffMode";
 import { Sparkline } from "../components/Sparkline";
-import { localToday } from "../lib/period";
 import {
   categoryTrends,
   fullMonths,
@@ -71,13 +76,6 @@ import {
   type CategoryTrend,
   type TrendGroup,
 } from "../lib/categoryTrends";
-
-/**
- * Список «Тренды категорий» под графиком (растёт / плавает / снижается).
- * Выключен 17.11.2026: владельцу пока не нравится и непонятно, нужен ли.
- * Код и тесты расчёта (`lib/categoryTrends`) оставлены — включается здесь.
- */
-const SHOW_CATEGORY_TRENDS: boolean = false;
 
 /** Группа тренда словом и её место при сортировке: растущие — первыми. */
 const TREND_LABEL: Record<TrendGroup, string> = {
@@ -87,10 +85,21 @@ const TREND_LABEL: Record<TrendGroup, string> = {
 };
 const TREND_ORDER: Record<TrendGroup, number> = { rising: 0, floating: 1, falling: 2 };
 
+function trendTick(value: number) {
+  return formatNum(value, { compact: true, fractionDigits: Math.abs(value) < 10 ? 3 : 1 });
+}
+
 export function TrendsPage() {
+  // Таблица пока доступна только для проверки в режиме разработки.
+  const [params] = useSearchParams();
+  const showCategoryTrends = import.meta.env.DEV && params.get("categoryTrends") === "1";
   // Без движений по счетам вне баланса, пока они не считаются, — как во всех
   // итогах сервиса (Настройки → Расчёты → «Счета вне баланса»).
-  const transactions = useInBalanceTransactions(true);
+  const source = useInBalanceTransactions(true);
+  // Один набор дат для границ периода, графиков, таблицы и детализации.
+  // Записи с невозможной датой оставляем в исходных данных для исправления.
+  const transactions = useMemo(() => source.filter(t => calendarDayUTC(t.date)), [source]);
+  const invalidDates = source.length - transactions.length;
   const hasData = useDataStore((s) => s.transactions.length > 0);
   const base = useDataStore((s) => s.rates.base);
   const categoryMeta = useCategoryMetaStore((s) => s.meta);
@@ -105,7 +114,11 @@ export function TrendsPage() {
 
   const [kind, setKind] = useState<"expense" | "income">("expense");
   const [level, setLevel] = useState<"top" | "full">("top");
-  const [selected, setSelected] = useState<string[]>([]);
+  const [selections, setSelections] = useState<Record<typeof kind, string[]>>({ expense: [], income: [] });
+  const selection = selections[kind];
+  const [expanded, setExpanded] = useState(false);
+  const setSelection = (next: string[]) => setSelections(prev => ({ ...prev, [kind]: next }));
+  const fractionDigits = useDisplayStore(s => s.fractionDigits);
   // History page → own period (default «12 мес»), not the global «месяц» filter,
   // so it opens on a meaningful span. Supports presets, a specific month and a
   // custom range (issue #36). Other global filters still apply.
@@ -124,16 +137,41 @@ export function TrendsPage() {
 
   const filtered = useMemo(() => applyFilters(transactions, effectiveFilters, monthStartDay), [transactions, effectiveFilters, monthStartDay]);
 
-  const allCategories = useMemo(
-    () =>
-      groupByCategory(filtered, level)
-        .filter((c) => (kind === "expense" ? c.expense : c.income) > 0)
-        .slice(0, 50)
-        .map((c) => c.category),
-    [filtered, level, kind]
+  const categories = useMemo(() => {
+    const groups = groupByCategory(filtered, level);
+    // groupByCategory по умолчанию сортирует по расходам.
+    if (kind === "income") groups.sort((a, b) => b.income - a.income);
+    return groups.filter(c => roundMoney(c[kind]) > 0).map(c => c.category);
+  }, [filtered, level, kind]);
+
+  // Тренды — по полным месяцам периода: идущий заведомо меньше остальных.
+  const trendMonths = useMemo(
+    () => showCategoryTrends
+      ? fullMonths(filtered, monthStartDay, localToday(), filterDateRange(transactions, effectiveFilters, monthStartDay))
+      : [],
+    [showCategoryTrends, filtered, monthStartDay, transactions, effectiveFilters]
+  );
+  const trends = useMemo(
+    () => trendMonths.length >= 2 ? categoryTrends(filtered, { level, kind, monthStartDay, months: trendMonths }) : null,
+    [filtered, level, kind, monthStartDay, trendMonths]
   );
 
-  const activeCategories = selected.length > 0 ? selected : allCategories.slice(0, 5);
+  // Смена фильтров, вида операций или детализации может скрыть выбранные
+  // категории. На графике и в счётчике оставляем только доступные для выбора.
+  const tableCategories = useMemo(() => new Set(trends?.rows.map(row => row.category)), [trends]);
+  const chips = categories.filter(cat => !tableCategories.has(cat));
+  const selected = useMemo(
+    () => selection.filter(cat => categories.includes(cat) || tableCategories.has(cat)),
+    [selection, categories, tableCategories]
+  );
+  // Ограничиваем число кнопок после исключения строк таблицы. Выбранные
+  // категории остаются доступны для снятия отметки и в свёрнутом списке.
+  const shortChips = chips.filter((cat, i) => i < 30 || selected.includes(cat));
+  const hiddenCount = chips.length - shortChips.length;
+  const activeCategories = useMemo(
+    () => selected.length > 0 ? selected : categories.slice(0, 5),
+    [selected, categories]
+  );
 
   const series = useMemo(() => {
     const allMonths = new Set<string>();
@@ -143,25 +181,19 @@ export function TrendsPage() {
     }
     const sorted = Array.from(allMonths).sort();
     const data: Record<string, number | string>[] = sorted.map((ym) => ({ ym, label: monthLabel(ym) }));
-    for (const cat of activeCategories) {
+    // Названия категорий могут совпадать с полями ym, label или содержать точки.
+    for (const [index, cat] of activeCategories.entries()) {
       const s = categoryMonthlySeries(filtered, cat, level, kind, monthStartDay);
-      const byYm = new Map(s.map((p) => [p.ym, p.total]));
+      const byYm = new Map(s.map((p) => [p.ym, p]));
       for (const point of data) {
-        point[cat] = Math.round(byYm.get(point.ym as string) || 0);
+        const month = byYm.get(point.ym as string);
+        point[`series${index}`] = month?.total ?? 0;
+        point[`series${index}Count`] = month?.count ?? 0;
       }
     }
     return data;
   }, [filtered, activeCategories, level, kind, monthStartDay]);
 
-  // Тренды — по полным месяцам периода: идущий заведомо меньше остальных.
-  const trendMonths = useMemo(
-    () => fullMonths(filtered, monthStartDay, localToday()),
-    [filtered, monthStartDay]
-  );
-  const trends = useMemo(
-    () => categoryTrends(filtered, { level, kind, monthStartDay, months: trendMonths }),
-    [filtered, level, kind, monthStartDay, trendMonths]
-  );
   const [trendMode, setTrendMode] = useDiffMode("trends.categories", "both");
   const [trendExportSlot, setTrendExportSlot] = useState<HTMLElement | null>(null);
   const hasTrend = trendMonths.length >= TREND_MIN_MONTHS;
@@ -171,18 +203,14 @@ export function TrendsPage() {
   const dowStats = useMemo(() => statsByDayOfWeek(filtered, kind), [filtered, kind]);
   const howCells = useMemo(() => statsByHourOfWeek(filtered, kind), [filtered, kind]);
 
+  const untimed = dowStats.reduce((n, d) => n + d.count, 0) - howCells.reduce((n, c) => n + c.count, 0);
   const dowChart = dowStats.map((d) => ({
     name: d.name.slice(0, 3),
     fullName: d.name,
-    avg: Math.round(d.avg),
-    total: Math.round(d.total),
+    dow: d.dow,
+    avg: d.avg,
     count: d.count,
     isWeekend: d.dow === 0 || d.dow === 6,
-  }));
-
-  const radarData = dowStats.map((d) => ({
-    day: d.name.slice(0, 3),
-    value: Math.round(d.avg),
   }));
 
   const weekend = dowStats.filter((d) => d.dow === 0 || d.dow === 6);
@@ -194,9 +222,7 @@ export function TrendsPage() {
   const weekdayTotal = weekday.reduce((s, d) => s + d.total, 0);
 
   function toggleCategory(cat: string) {
-    setSelected((prev) =>
-      prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
-    );
+    setSelection(selection.includes(cat) ? selection.filter(c => c !== cat) : [...selection, cat]);
   }
 
   // Expense-side drill-downs include refunds so the rows in the
@@ -216,6 +242,25 @@ export function TrendsPage() {
     showDrill(`${cat} · ${monthTitle(ym)}`, txs, "Тренд категории");
   }
 
+  // В режиме общей подсказки Recharts передаёт графику только месяц.
+  // Обрабатываем клик на самой точке, в том числе на подсвеченной при наведении.
+  function categoryDot(cat: string, key: string, active: boolean) {
+    return ({ cx, cy, index, stroke, fill, strokeWidth }: DotItemDotProps | ActiveDotProps) => (
+      <circle
+        className={active ? "recharts-dot" : "recharts-dot recharts-line-dot"}
+        // Пустая точка на нуле не должна перекрывать фактический ноль после возврата.
+        pointerEvents={series[index]?.[`${key}Count`] ? "auto" : "none"}
+        cx={cx} cy={cy} r={active ? 4 : 3}
+        stroke={stroke} fill={fill} strokeWidth={strokeWidth}
+        onClick={event => {
+          event.stopPropagation();
+          const ym = series[index]?.ym;
+          if (typeof ym === "string") openCategoryMonth(cat, ym);
+        }}
+      />
+    );
+  }
+
   function openCategoriesMonth(cats: string[], ym: string) {
     const set = new Set(cats);
     const txs = filtered.filter(
@@ -228,8 +273,8 @@ export function TrendsPage() {
   }
 
   function openDay(dow: number) {
-    const txs = filtered.filter((t) => matchesKind(t.kind) && new Date(t.date).getDay() === dow);
-    const name = ["воскресеньям", "понедельникам", "вторникам", "средам", "четвергам", "пятницам", "субботам"][dow];
+    const txs = filtered.filter((t) => matchesKind(t.kind) && operationWeekday(t.date) === dow);
+    const name = WEEKDAYS_DATIVE_BY_JS_DAY[dow];
     showDrill(`Все по ${name}`, txs, "День недели");
   }
 
@@ -241,7 +286,12 @@ export function TrendsPage() {
         icon={Activity}
         title="Тренды"
       />
-      <GlobalFilters period={lp} />
+      <GlobalFilters period={lp} periodTransactions={transactions} />
+      {invalidDates > 0 && (
+        <p className="text-sm text-muted">
+          В тренды не включены операции с некорректной датой ({invalidDates}).
+        </p>
+      )}
 
       {/* Сторона слева, детализация справа — рядом контролов раздела, как в
           «Топе»: оба выбора перестраивают все графики страницы. */}
@@ -268,30 +318,36 @@ export function TrendsPage() {
                 ? `Авто: топ-5 категорий (${activeCategories.length})`
                 : `Выбрано: ${selected.length}`}
               {" · "}
-              <button onClick={() => setSelected([])} className="text-accent hover:underline">
+              <button onClick={() => setSelection([])} className="text-accent hover:underline">
                 Сбросить
               </button>
             </>
           }
         />
-        {/* Пока список трендов выключен, линии выбирают ярлыками, как раньше. */}
-        {!SHOW_CATEGORY_TRENDS && (
+        {/* Категории без полных месяцев доступны через кнопки и при открытой таблице. */}
+        {chips.length > 0 && (
         <div className="flex flex-wrap gap-1.5 mb-4">
-          {allCategories.slice(0, 30).map((cat) => {
+          {(expanded ? chips : shortChips).map((cat) => {
             const isActive = activeCategories.includes(cat);
             const isSelected = selected.includes(cat);
             const color = colorForCategory(cat, categoryMeta);
             return (
               <button
                 key={cat}
+                aria-pressed={isSelected}
                 onClick={() => toggleCategory(cat)}
-                className={`chip chip-sm ${isSelected ? "chip-on" : isActive ? "text-text" : ""}`}
+                className={`chip chip-sm max-w-full ${isSelected ? "chip-on" : isActive ? "text-text" : ""}`}
                 style={isActive ? { borderLeftWidth: 3, borderLeftColor: color } : {}}
               >
-                {cat}
+                <span className="truncate" title={cat}>{cat}</span>
               </button>
             );
           })}
+          {(hiddenCount > 0 || (expanded && chips.length > 30)) && (
+            <button className="chip chip-sm" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+              {expanded ? "Свернуть категории" : `Ещё категорий: ${hiddenCount}`}
+            </button>
+          )}
         </div>
         )}
         <div className="h-80">
@@ -301,11 +357,7 @@ export function TrendsPage() {
               onClick={(e: unknown) => {
                 const ym = (clickedRow(e, series) as { ym?: string } | undefined)?.ym;
                 if (!ym) return;
-                // Кликнули по точке линии — её категория; мимо линий — все
-                // показанные категории этого месяца.
-                const cat = clickedDataKey(e);
-                if (cat && activeCategories.includes(cat)) openCategoryMonth(cat, ym);
-                else openCategoriesMonth(activeCategories, ym);
+                openCategoriesMonth(activeCategories, ym);
               }}
               style={{ cursor: "pointer" }}
             >
@@ -314,21 +366,26 @@ export function TrendsPage() {
               <YAxis
                 stroke={chartAxisStroke}
                 fontSize={11}
-                tickFormatter={(v) => formatNum(v, { compact: true })}
+                tickFormatter={trendTick}
               />
               <Tooltip
                 {...chartTooltipProps}
-                content={<SeriesTooltip hideZero formatValue={(v) => formatMoney(v, base)} />}
+                content={<SeriesTooltip hideZero
+                  hasData={(point, key) => Number(point[`${key}Count`]) > 0}
+                  formatValue={(v) => formatMoney(v, base)}
+                />}
               />
               <Legend wrapperStyle={{ fontSize: 11 }} />
-              {activeCategories.map((cat) => (
+              {activeCategories.map((cat, index) => (
                 <Line
                   key={cat}
                   type="monotone"
-                  dataKey={cat}
+                  dataKey={`series${index}`}
+                  name={cat}
                   stroke={colorForCategory(cat, categoryMeta)}
                   strokeWidth={2}
-                  dot={{ r: 3 }}
+                  dot={categoryDot(cat, `series${index}`, false)}
+                  activeDot={categoryDot(cat, `series${index}`, true)}
                 />
               ))}
             </LineChart>
@@ -339,7 +396,7 @@ export function TrendsPage() {
             поэтому список: маленький график, группа тренда и изменение между
             первым и последним полным месяцем. Отметка в строке включает линию
             категории на графике выше — вместо прежних ярлыков над ним. */}
-        {!SHOW_CATEGORY_TRENDS ? null : trendMonths.length >= 2 ? (
+        {!showCategoryTrends ? null : trends ? (
           <div className="mt-5" data-trend-table>
             <div className="flex items-center gap-3 text-xs text-muted mb-2">
               <span className="min-w-0 flex-1">
@@ -347,6 +404,7 @@ export function TrendsPage() {
               {kind === "expense" ? "Общий расход" : "Общий доход"}:{" "}
               <DeviationPill
                 current={trends.total.last}
+                moneyDigits={fractionDigits}
                 baseline={trends.total.first}
                 base={base}
                 mode="both"
@@ -376,8 +434,8 @@ export function TrendsPage() {
                 showDrill(`${r.category} · ${monthTitle(firstMonth)} — ${monthTitle(lastMonth)}`, txs, "Тренд категории");
               }}
               selection={{
-                selected: new Set(selected),
-                onChange: (next) => setSelected([...next]),
+                selected: new Set(selection),
+                onChange: (next) => setSelection([...next]),
                 label: "Показать на графике все категории",
               }}
               columns={[
@@ -451,10 +509,10 @@ export function TrendsPage() {
                   headerLead: <DiffModeToggle mode={trendMode} onChange={setTrendMode} base={base} />,
                   // Под самый широкий режим «₽ %» и от режима не зависит.
                   width: "13rem",
-                  sortValue: (r) => diffSortValue(r.last, r.first, trendMode),
-                  exportValue: (r) => r.last - r.first,
+                  sortValue: (r) => deviationSortValue(r.last, r.first, trendMode, fractionDigits),
+                  exportValue: (r) => roundMoney(r.last - r.first),
                   render: (r) => (
-                    <DeviationPill current={r.last} baseline={r.first} base={base} mode={trendMode} kind={kind} />
+                    <DeviationPill current={r.last} baseline={r.first} base={base} mode={trendMode} kind={kind} moneyDigits={fractionDigits} />
                   ),
                 },
               ]}
@@ -479,19 +537,18 @@ export function TrendsPage() {
               <BarChart
                 data={dowChart}
                 onClick={(e: unknown) => {
-                  const name = (clickedRow(e, dowChart) as { fullName?: string } | undefined)?.fullName;
-                  const idx = ["Воскресенье", "Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота"].indexOf(name || "");
-                  if (idx >= 0) openDay(idx);
+                  const day = clickedRow(e, dowChart);
+                  if (day) openDay(day.dow);
                 }}
                 style={{ cursor: "pointer" }}
               >
                 <CartesianGrid strokeDasharray="3 3" stroke={chartGridStroke} />
                 <XAxis dataKey="name" stroke={chartAxisStroke} fontSize={11} />
-                <YAxis stroke={chartAxisStroke} fontSize={11} tickFormatter={(v) => formatNum(v, { compact: true })} />
+                <YAxis stroke={chartAxisStroke} fontSize={11} tickFormatter={trendTick} />
                 <Tooltip
                   {...chartTooltipProps}
                   content={
-                    <SeriesTooltip
+                    <SeriesTooltip hideZero hasData={point => Number(point.count) > 0}
                       formatValue={(v) => formatMoney(v, base)}
                       // Полное название дня лежит в самой точке: по оси стоит
                       // сокращение («Пн»), а в подсказке уместно целиком.
@@ -522,16 +579,16 @@ export function TrendsPage() {
           />
           <div className="h-64">
             <ChartContainer>
-              <RadarChart data={radarData}>
+              <RadarChart data={dowChart}>
                 <PolarGrid stroke={chartGridStroke} />
-                <PolarAngleAxis dataKey="day" stroke={chartAxisStroke} fontSize={11} />
+                <PolarAngleAxis dataKey="name" stroke={chartAxisStroke} fontSize={11} />
                 {/* Anchor the radius at 0 so spokes are proportional to the
                     value — without this Recharts can start the scale at the
                     data min, collapsing small days to the centre and distorting
                     the shape. */}
                 <PolarRadiusAxis domain={[0, "auto"]} tick={false} axisLine={false} />
                 <Radar
-                  dataKey="value"
+                  dataKey="avg"
                   name="Средний за день"
                   stroke={chartColor.accent}
                   fill={chartColor.accent}
@@ -540,7 +597,7 @@ export function TrendsPage() {
                 />
                 <Tooltip
                   {...chartTooltipProps}
-                  content={<SeriesTooltip hideZero formatValue={(v) => formatMoney(v, base)} />}
+                  content={<SeriesTooltip hideZero hasData={point => Number(point.count) > 0} formatValue={(v) => formatMoney(v, base)} />}
                 />
               </RadarChart>
             </ChartContainer>
@@ -573,6 +630,11 @@ export function TrendsPage() {
       </StatRow>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {untimed > 0 && (
+          <p className="lg:col-span-2 text-sm text-muted">
+            Почасовые графики не учитывают операции без времени ({untimed}).
+          </p>
+        )}
         <HourOfWeekHeatmap cells={howCells} kind={kind} base={base} />
         <HourOfDayBars cells={howCells} kind={kind} base={base} />
       </div>
@@ -615,6 +677,8 @@ function HourOfWeekHeatmap({
           "rgba(5, 150, 105, 1)",
         ];
 
+  const refundColor = "rgb(var(--c-income) / 0.6)";
+  const hasRefunds = cells.some(c => c.total < 0);
   const positives = cells
     .map((c) => c.total)
     .filter((v) => v > 0)
@@ -626,7 +690,8 @@ function HourOfWeekHeatmap({
   }
 
   function color(v: number): string {
-    if (v <= 0) return palette[0];
+    if (v < 0) return refundColor;
+    if (v === 0) return palette[0];
     for (let i = 0; i < thresholds.length; i++) {
       if (v <= thresholds[i]) return palette[i + 1];
     }
@@ -641,7 +706,7 @@ function HourOfWeekHeatmap({
       <CardHeader
         icon={Grid3x3}
         title={`Когда вы ${kind === "expense" ? "тратите" : "получаете"}`}
-        subtitle="По дням недели и часам. Чем темнее клетка — тем больше сумма."
+        subtitle="День определяется по дате операции, час — по местному времени создания записи."
       />
       <div className="flex-1 flex items-center overflow-x-auto">
         <div className="grid w-full gap-[2px]" style={{ gridTemplateColumns: `auto repeat(24, minmax(18px, 1fr))` }}>
@@ -656,16 +721,24 @@ function HourOfWeekHeatmap({
           ))}
         </div>
       </div>
-      <div className="flex items-center gap-1.5 mt-3 text-xs text-muted justify-end">
-        <span>Меньше</span>
-        {palette.map((c, i) => (
-          <span
-            key={i}
-            className="w-3 h-3 rounded-sm border border-border/30"
-            style={{ background: c }}
-          />
-        ))}
-        <span>Больше</span>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 mt-3 text-xs text-muted justify-end">
+        {hasRefunds && (
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-3 h-3 rounded-sm border border-border/30" style={{ background: refundColor }} />
+            Возвраты больше трат
+          </span>
+        )}
+        <span className="inline-flex items-center gap-1.5">
+          Меньше
+          {palette.map((c, i) => (
+            <span
+              key={i}
+              className="w-3 h-3 rounded-sm border border-border/30"
+              style={{ background: c }}
+            />
+          ))}
+          Больше
+        </span>
       </div>
     </div>
   );
@@ -725,10 +798,11 @@ function HourOfDayBars({
   const data = useMemo(() => {
     const totals = Array.from({ length: 24 }, () => 0);
     for (const c of cells) totals[c.hour] += c.total;
-    return totals.map((total, hour) => ({ hour, total: Math.round(total) }));
+    return totals.map((total, hour) => ({ hour, total: roundMoney(total) }));
   }, [cells]);
 
   const peak = data.reduce((m, d) => (d.total > m.total ? d : m), data[0]);
+  const maxMagnitude = Math.max(...data.map(d => Math.abs(d.total)));
   const color = kind === "expense" ? chartColor.expense : chartColor.income;
 
   return (
@@ -758,7 +832,7 @@ function HourOfDayBars({
             <YAxis
               stroke={chartAxisStroke}
               fontSize={11}
-              tickFormatter={(v) => formatNum(v as number, { compact: true })}
+              tickFormatter={trendTick}
             />
             <Tooltip
               {...chartTooltipProps}
@@ -776,7 +850,7 @@ function HourOfDayBars({
                 <Cell
                   key={d.hour}
                   fill={color}
-                  fillOpacity={peak.total > 0 ? 0.35 + 0.65 * (d.total / peak.total) : 0.5}
+                  fillOpacity={maxMagnitude > 0 ? 0.35 + 0.65 * (Math.abs(d.total) / maxMagnitude) : 0.5}
                 />
               ))}
             </Bar>

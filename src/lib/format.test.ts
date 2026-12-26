@@ -7,6 +7,7 @@ import {
   currencySymbol,
   displayPayee,
   formatDate,
+  formatMoney,
   formatFixed,
   formatNum,
   formatPct,
@@ -14,6 +15,14 @@ import {
   secondaryPayee,
   truncateWords,
 } from "./format";
+
+it("не показывает минус у округлённого нуля", () => {
+  expect(stripAmountMarks(formatMoney(-0.25, "RUB", { decimals: 0 }))).toBe("0 ₽");
+  expect(stripAmountMarks(formatMoney(-0.25, "RUB", { decimals: 2 }))).toBe("−0,25 ₽");
+  expect(stripAmountMarks(formatMoney(0.25, "RUB", { signed: true, decimals: 0 }))).toBe("0 ₽");
+  expect(stripAmountMarks(formatMoney(0.50, "RUB", { signed: true, decimals: 0 }))).toBe("+1 ₽");
+  expect(stripAmountMarks(formatMoney(-0.50, "RUB", { decimals: 0 }))).toBe("−1 ₽");
+});
 
 describe("formatDate", () => {
   it("сохраняет календарный день и формат года в табличных датах", () => {
@@ -141,6 +150,16 @@ describe("currencySymbol — подписи без суммы (#57)", () => {
 });
 
 describe("formatNum — округление по модулю", () => {
+  it("убирает отрицательный ноль и сохраняет метки скрытия суммы на оси", () => {
+    expect(formatNum(-0.00125, { fractionDigits: 2 })).toBe("0");
+    expect(formatNum(-0.005, { fractionDigits: 2 })).toBe("-0,01");
+    const tick = formatNum(-0.01, { compact: true });
+    expect(tick).toBe(formatNum(0.01, { compact: true }));
+    expect(tick).not.toBe("0");
+    expect(stripAmountMarks(tick)).toBe("0");
+    expect(formatNum(0, { compact: true })).toBe("0");
+  });
+
   it("копейки отбрасываются одинаково у плюса и у минуса", () => {
     // Сравнение самого значения давало «20 010» и «−20 010,09» в одной колонке.
     expect(formatNum(20010.09).replace(/\u00A0/g, " ")).toBe("20 010");

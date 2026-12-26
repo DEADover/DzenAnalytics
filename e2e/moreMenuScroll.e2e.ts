@@ -4,6 +4,28 @@
  */
 import { test, expect, connectZen } from "./harness";
 
+test("смена раскладки закрывает прежнее меню и возвращает прокрутку", async ({ page }) => {
+  const resize = (width: number) => page.setViewportSize({ width, height: 600 });
+  const locked = () => page.evaluate(() =>
+    [document.documentElement, document.body].some(el => getComputedStyle(el).overflowY === "hidden")
+  );
+  await resize(768);
+  await connectZen(page, "/transactions");
+  const mobile = page.locator('[data-tour="menu-button"]');
+  const more = page.locator('[data-tour="more"]');
+  await mobile.click();
+  await expect.poll(locked).toBe(true);
+  await resize(1024);
+  await expect.poll(locked).toBe(false);
+  await more.click();
+  await expect.poll(locked).toBe(true);
+  await resize(768);
+  await expect.poll(locked).toBe(false);
+  await expect(mobile).toHaveAttribute("aria-expanded", "false");
+  await resize(1024);
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+});
+
 test("страница под панелью «Ещё» стоит на месте и не прыгает вбок", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await connectZen(page, "/transactions");

@@ -86,6 +86,9 @@ export function HeaderSyncActions({ leading }: { leading?: ReactNode }) {
   // store is in `error` and we don't have a flash up at the moment.
   // Кнопки дорожки — общий `.seg-icon`: 32 в дорожке 42, как у значков шапки.
   const innerBtn = "seg-icon seg-icon-md group";
+  // Крупный шрифт может перенести даже обычную синхронизацию на новую
+  // строку. На узком экране не оставляем разделитель в конце прежней.
+  const divider = "hidden lg:block w-px h-5 bg-border mx-0.5 self-center";
   const syncStatus = queued ? "Ожидает синхронизации" : busy ? "Синхронизация выполняется" : "";
 
   // Which push controls the header shows, per the mode:
@@ -111,7 +114,7 @@ export function HeaderSyncActions({ leading }: { leading?: ReactNode }) {
     // block — without this the surrounding header `items-center` row
     // aligns the wrapper as a block element and the segmented control
     // ends up a hair higher than the gear/help icons next to it.
-    <div data-tour="sync" className="relative inline-flex items-center shrink-0">
+    <div data-tour="sync" className="inline-flex items-center shrink-0 max-w-full">
       {/* Одна панель на всё, что общается с облаком: отправку и загрузку.
           Рамка подсвечивается акцентом, только когда есть что отправлять, —
           в спокойном состоянии панель не тянет на себя внимание. */}
@@ -120,17 +123,17 @@ export function HeaderSyncActions({ leading }: { leading?: ReactNode }) {
           // Общая дорожка, как у меню и значков рядом. Прежде это была
           // обойма со своим скруглением — в ряду, где всё остальное одного
           // вида, она читалась деталью из другого набора.
-          "seg-track",
+          "seg-track flex-wrap justify-end",
           (error || failing) && !busy
             ? "!border-expense/40"
-            : hasPending && "!border-accent/40 !bg-accent/5"
+            : hasPending && "!border-accent/40 bg-accent/5 sync-pending"
         )}
       >
         {/* Слот в начале дорожки — сюда шапка кладёт переключатель разреза:
             он про те же данные, и держать его отдельной обоймой значило бы
             плодить в ряду ещё один предмет. */}
         {leading}
-        {leading && <div className="w-px h-5 bg-border mx-0.5 self-center" />}
+        {leading && <div className={divider} />}
         {authExpired && (
           <>
             <button
@@ -142,7 +145,7 @@ export function HeaderSyncActions({ leading }: { leading?: ReactNode }) {
               <KeyRound className="w-4 h-4" />
               <span className="text-xs font-medium max-sm:hidden">Войти заново</span>
             </button>
-            <div className="w-px h-5 bg-border mx-0.5 self-center" />
+            <div className={divider} />
           </>
         )}
         {(canReview || canPush) && (
@@ -182,7 +185,7 @@ export function HeaderSyncActions({ leading }: { leading?: ReactNode }) {
                 <UploadCloud className={clsx("w-4 h-4", pushing && "animate-pulse")} />
               </button>
             )}
-            <div className="w-px h-5 bg-border mx-0.5 self-center" />
+            <div className={divider} />
           </>
         )}
         <button
@@ -213,7 +216,8 @@ export function HeaderSyncActions({ leading }: { leading?: ReactNode }) {
         </button>
       </div>
 
-      <div role="status" className={queued ? "pointer-events-none absolute right-0 top-full z-10 mt-2 card px-2.5 py-1 text-xs whitespace-nowrap text-muted shadow-md" : "sr-only"}>
+      {/* Плашка помещается между кнопками шапки и первым рядом фильтров. */}
+      <div role="status" className={queued ? "pointer-events-none absolute right-0 top-full z-10 mt-0.5 card px-[6px] py-0.5 text-xs leading-tight whitespace-nowrap text-muted shadow-sm" : "sr-only"}>
         {syncStatus}
       </div>
 

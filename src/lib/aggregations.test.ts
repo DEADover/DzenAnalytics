@@ -820,13 +820,54 @@ describe("statsByDayOfWeek / statsByHourOfWeek — refund-aware totals (issue #3
     tx({ kind: "income", amountBase: 500, date: "2026-01-06" }),
   ];
 
+  it("день недели покупки совпадает в наблюдениях, графике и тепловой карте", () => {
+    const ops = [tx({kind: "expense", amountBase: 12, date: "2026-10-12", createdAt: "2026-10-13T16:00:00Z"})];
+    expect(buildInsights(ops).find(i => i.title === "Самый дорогой день")?.body).toContain("понедельник");
+    expect(statsByDayOfWeek(ops).find(d => d.count)?.dow).toBe(1);
+    expect(statsByHourOfWeek(ops).find(c => c.count)).toMatchObject({
+      dow: 1, hour: new Date(ops[0].createdAt).getHours(),
+    });
+  });
+
+  it("не переносит несуществующий день в следующий месяц", () => {
+    const ops = [tx({date: "2026-02-30", createdAt: "2026-03-02T10:00:00Z"})];
+    expect(statsByDayOfWeek(ops).some(d => d.count)).toBe(false);
+    expect(statsByHourOfWeek(ops).some(c => c.count)).toBe(false);
+    expect(buildInsights(ops).some(i => i.title === "Самый дорогой день")).toBe(false);
+  });
+
+  it("перенос даты не превращает заглушку времени в почасовой пик", () => {
+    const moved = tx({ date: "2026-10-13", createdAt: "2026-10-12T00:00:00Z" });
+    expect(statsByHourOfWeek([moved]).some(c => c.count)).toBe(false);
+    expect(statsByDayOfWeek([moved])[1].count).toBe(1);
+  });
+
+  it("не приписывает час операциям без времени, сохраняет местную полночь", () => {
+    const date = "2026-10-12";
+    const ops = ["", date, date + "T00:00:00Z", "invalid", new Date(2026, 9, 12, 0, 5).toISOString()]
+      .map(createdAt => tx({ date, createdAt, amountBase: 12 }));
+    expect(statsByHourOfWeek(ops).filter(c => c.count)).toEqual([{dow: 1, hour: 0, total: 12, count: 1}]);
+    expect(statsByDayOfWeek(ops)[0]).toMatchObject({total: 60, count: 5});
+  });
+
+  it("полный возврат обнуляет суммы, сохраняя количество операций", () => {
+    const ops = [0.1, 0.2, -0.3].map(amount => tx({
+      kind: amount < 0 ? "refund" : "expense", amountBase: Math.abs(amount),
+      date: "2026-01-05", createdAt: "2026-01-05T12:00:00Z", category: "Еда",
+    }));
+    expect(statsByDayOfWeek(ops)[0]).toMatchObject({ total: 0, avg: 0, count: 3 });
+    expect(statsByHourOfWeek(ops).find(c => c.count)).toMatchObject({ total: 0, count: 3 });
+    expect(categoryMonthlySeries(ops, "Еда")[0]).toMatchObject({ total: 0, count: 3 });
+  });
+
   it("statsByDayOfWeek nets refunds out of the expense total (matches Categories)", () => {
     const total = statsByDayOfWeek(txs, "expense").reduce((s, b) => s + b.total, 0);
     expect(total).toBe(70); // 100 expense − 30 refund, not 100
   });
 
   it("statsByHourOfWeek nets refunds out of the expense total", () => {
-    const total = statsByHourOfWeek(txs, "expense").reduce((s, c) => s + c.total, 0);
+    const timed = txs.map(t => ({ ...t, createdAt: t.date + "T12:00:00Z" }));
+    const total = statsByHourOfWeek(timed, "expense").reduce((s, c) => s + c.total, 0);
     expect(total).toBe(70);
   });
 

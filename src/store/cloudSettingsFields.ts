@@ -234,6 +234,9 @@ export const SYNCED_FIELDS: readonly SyncedField[] = [
   field(useDisplayStore, "display.quickSettings", (s) => s.quickSettings, (v, s) =>
     isBool(v) ? s.setQuickSettings(v) : undefined
   ),
+  field(useDisplayStore, "display.newYearDecor", (s) => s.newYearDecor, (v, s) =>
+    isBool(v) ? s.setNewYearDecor(v) : undefined
+  ),
   field(useDisplayStore, "display.hints", (s) => s.hints, (v, s) =>
     isBool(v) ? s.setHints(v) : undefined
   ),

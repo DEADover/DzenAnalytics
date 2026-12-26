@@ -66,14 +66,19 @@ describe("demoDiff — история до «сегодня»", () => {
     for (const today of ["2026-10-05", "2028-02-10", "2027-07-01"]) {
       const d = demoDiff(1, today);
       const bal = new Map(d.account.map((a) => [a.id, a.startBalance]));
+      // Проверяем каждый промежуточный остаток. Подробности нужны только
+      // для нарушений, иначе тысячи отдельных expect замедляют весь прогон.
+      const breaches: string[] = [];
       for (const t of d.transaction.filter((x) => !x.deleted).sort((a, b) => a.date.localeCompare(b.date))) {
         bal.set(t.outcomeAccount, bal.get(t.outcomeAccount)! - t.outcome);
         bal.set(t.incomeAccount, bal.get(t.incomeAccount)! + t.income);
         for (const a of d.account) {
           const floor = a.creditLimit ? -a.creditLimit : 0;
-          expect(bal.get(a.id)!, `${today} ${a.title} ${t.date}`).toBeGreaterThanOrEqual(floor);
+          const balance = bal.get(a.id)!;
+          if (!(balance >= floor)) breaches.push(`${a.title} ${t.date} — ${balance}, минимум ${floor}`);
         }
       }
+      expect(breaches, today).toEqual([]);
     }
   });
 

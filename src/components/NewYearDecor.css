@@ -1,0 +1,150 @@
+/* Снег остаётся за логотипом и кнопками, в пределах строки шапки. */
+.app-header.new-year {
+  position: relative;
+  isolation: isolate;
+  --flake: #83b4ec;
+  --ice: 105 170 237;
+}
+
+[data-theme="dark"] .app-header.new-year {
+  --flake: #d3ecff;
+  --ice: 164 218 255;
+}
+
+/* Сохраняем акцент очереди, но не пропускаем снег под значки. */
+.new-year .sync-pending {
+  background-color: rgb(var(--c-panel));
+  background-color: color-mix(in srgb, rgb(var(--c-accent)) 5%, rgb(var(--c-panel)));
+}
+
+.new-year .header-logo {
+  position: relative;
+}
+
+.new-year .header-logo::after {
+  content: "";
+  position: absolute;
+  /* Вместе с отступами шапки уменьшаем колпак при мелком шрифте. */
+  width: min(31px, 2rem);
+  height: min(23px, 1.5rem);
+  left: max(-9px, -.6rem);
+  top: max(-16px, -1rem);
+  background: url("../assets/new-year-hat.svg?inline") center / contain no-repeat;
+  pointer-events: none;
+  filter: drop-shadow(0 1px 1px rgb(23 36 65 / 18%));
+}
+
+@media (max-width: 1023px) {
+  .new-year .header-logo::after {
+    top: max(-12px, -.75rem);
+    left: max(-7px, -.45rem);
+  }
+}
+
+.new-year-snow,
+.app-header.new-year::before,
+.app-header.new-year::after {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+
+.new-year-snow {
+  overflow: hidden;
+  mask-image: linear-gradient(transparent, black 12%, black 80%, transparent 95%);
+}
+
+/* Два слоя с разным шагом. За цикл каждый проходит ровно одну высоту узора. */
+.new-year-snow::before,
+.new-year-snow::after {
+  content: "";
+  position: absolute;
+  inset: calc(-1 * var(--fall)) -16px 0;
+  color: var(--flake);
+}
+
+.new-year-snow::before {
+  --fall: 72px;
+  opacity: .63;
+  background:
+    radial-gradient(circle at 13px 10px, currentColor 1px, transparent 1.6px),
+    radial-gradient(circle at 58px 42px, currentColor .8px, transparent 1.3px),
+    radial-gradient(circle at 86px 21px, currentColor .6px, transparent 1.1px),
+    radial-gradient(circle at 128px 62px, currentColor 1.1px, transparent 1.7px),
+    radial-gradient(circle at 163px 28px, currentColor .9px, transparent 1.5px),
+    radial-gradient(circle at 209px 51px, currentColor .6px, transparent 1.2px),
+    radial-gradient(circle at 238px 13px, currentColor .9px, transparent 1.3px),
+    radial-gradient(circle at 294px 36px, currentColor .7px, transparent 1.3px);
+  background-size: 311px var(--fall);
+}
+
+.new-year-snow::after {
+  --fall: 92px;
+  opacity: .82;
+  background:
+    radial-gradient(circle at 34px 57px, currentColor 1.1px, transparent 1.8px),
+    radial-gradient(circle at 93px 15px, currentColor 1.4px, transparent 2px),
+    radial-gradient(circle at 158px 75px, currentColor 1px, transparent 1.6px),
+    radial-gradient(circle at 191px 34px, currentColor 1.2px, transparent 1.9px),
+    radial-gradient(circle at 274px 53px, currentColor 1.5px, transparent 2.2px),
+    radial-gradient(circle at 315px 8px, currentColor 1px, transparent 1.6px),
+    radial-gradient(circle at 348px 82px, currentColor 1.1px, transparent 1.7px),
+    radial-gradient(circle at 397px 28px, currentColor 1.3px, transparent 1.9px);
+  background-size: 437px var(--fall);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .new-year-snow::before { animation: snowfall 10s linear infinite; }
+  .new-year-snow::after { animation: snowfall 5s linear -2s infinite; }
+}
+
+@keyframes snowfall {
+  0% { transform: translate(0, 0); }
+  30% { transform: translate(-7px, calc(.3 * var(--fall))); }
+  70% { transform: translate(5px, calc(.7 * var(--fall))); }
+  100% { transform: translate(0, var(--fall)); }
+}
+
+/* Единая снежная кромка вдоль нижней границы всей шапки. */
+.app-header.new-year::before {
+  content: "";
+  top: auto;
+  height: 8px;
+  background: linear-gradient(rgb(var(--ice) / .72), rgb(var(--ice) / .33));
+  clip-path: polygon(0 0, 2% 28%, 4% 19%, 6% 38%, 9% 30%, 11% 42%, 13% 34%,
+    16% 39%, 18% 22%, 19% 28%, 21% 21%, 24% 40%, 26% 27%, 29% 42%,
+    31% 29%, 34% 33%, 36% 16%, 38% 26%, 40% 22%, 43% 37%, 45% 30%,
+    48% 44%, 51% 42%, 53% 26%, 56% 30%, 57% 21%, 60% 37%, 63% 29%,
+    66% 40%, 69% 25%, 71% 28%, 74% 14%, 77% 33%, 80% 27%, 83% 41%,
+    85% 30%, 87% 38%, 91% 17%, 93% 26%, 95% 16%, 97% 29%, 100% 0,
+    100% 100%, 0 100%);
+}
+
+.app-header.new-year::after {
+  content: "";
+  color: rgb(var(--ice) / .39);
+  background:
+    radial-gradient(circle, currentColor .6px, transparent 1px) 2px 3px / 7px 9px,
+    radial-gradient(circle, currentColor .5px, transparent .9px) 0 0 / 11px 6px,
+    repeating-conic-gradient(from 6deg at 100% 105%, transparent 0 11deg, currentColor 12deg, transparent 13deg)
+      bottom right / 120px 66px no-repeat,
+    repeating-conic-gradient(from 5deg at 0 105%, transparent 0 13deg, currentColor 15deg, transparent 17deg)
+      bottom left / 120px 66px no-repeat,
+    repeating-linear-gradient(62deg, transparent 0 6px, currentColor 6.5px, transparent 7px)
+      bottom left / 120px 66px no-repeat,
+    repeating-linear-gradient(-52deg, transparent 0 8px, currentColor 8.5px, transparent 9px)
+      bottom right / 120px 66px no-repeat,
+    rgb(var(--ice) / .18);
+  mask-image:
+    radial-gradient(ellipse 120px 62px at bottom right, black 12%, #0006 52%, transparent),
+    radial-gradient(ellipse 120px 57px at bottom left, black 12%, #0006 52%, transparent),
+    linear-gradient(transparent calc(100% - 16px), #0003);
+}
+
+@media print, (forced-colors: active) {
+  .new-year-snow, .new-year .header-logo::after,
+  .app-header.new-year::before, .app-header.new-year::after {
+    display: none;
+  }
+}

@@ -88,6 +88,13 @@ describe("buildEditPatch", () => {
     expect(buildEditPatch(t, formOf(t, { date: "2026-01-16" }), accountOf)).toEqual({ date: "2026-01-16" });
   });
 
+  it("перенос операции без времени не записывает вымышленный час", () => {
+    const t = { ...expense(), createdAt: "2026-01-15T00:00:00Z" };
+    const form = formOf(t, {date: "2026-01-16"});
+    expect(form.time).toBe("");
+    expect(buildEditPatch(t, form, accountOf)).toEqual({date: "2026-01-16"});
+  });
+
   it("сменили время — createdAt в местном времени на дату операции", () => {
     const t = expense();
     const patch = buildEditPatch(t, formOf(t, { time: "18:05" }), accountOf);
