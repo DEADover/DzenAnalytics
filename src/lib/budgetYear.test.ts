@@ -331,6 +331,38 @@ describe("buildBudgetYear", () => {
     ]);
   });
 
+  it("#178: названия разных счетов не нормализуются как теги и сохраняют оба плана", () => {
+    const scope = { accounts: new Set(["Карта"]), perimeterTransfers: true };
+    const plans = ["Мой вклад", "Мой  вклад"].map((subcategory, i) => ({
+      kind: "expense" as const, category: "Переводы", subcategory, transfer: true,
+      ym: "2026-01", amount: (i + 1) * 1000, ahead: 0, aheadOps: [],
+    }));
+    const report = buildBudgetYear([], [], 2026, scope, "alpha", plans);
+    expect(report.expense.planAll).toBe(3000);
+    expect(report.expense.groups[0].subs).toHaveLength(2);
+  });
+
+  it("#178: у статьи «Переводы / Вклад» и перевода на вклад разные строки, итоги и ключи", () => {
+    const scope = { accounts: new Set(["Карта"]), perimeterTransfers: true };
+    const path = { category: "Переводы", subcategory: "Вклад" };
+    const report = buildBudgetYear(
+      [line({ ...path, amount: 200, recurrence: "once" })],
+      [
+        tx({ kind: "transfer", outcomeAccount: "Карта", incomeAccount: "Вклад", amountBase: 950 }),
+        tx({ ...path, amountBase: 150 }),
+      ],
+      2026, scope, "amount",
+      [{ ...path, kind: "expense", transfer: true, ym: "2026-01", amount: 1000, ahead: 0, aheadOps: [] }]
+    );
+    const { groups, totals, totalsAll } = report.expense;
+    expect(groups.map(g => g.category)).toEqual(["Переводы", "Переводы"]);
+    expect(groups.map(g => !!g.transfer)).toEqual([false, true]);
+    expect(new Set(groups.flatMap(g => [g.parent.key, g.subs[0].key, g.total.key])).size).toBe(6);
+    expect(totals[0]).toEqual({ plan: 200, fact: 150 });
+    expect(totalsAll[0]).toEqual({ plan: 1200, fact: 1100 });
+    expect(rowPlanEdits([report], groups[1], groups[1].total, 500, ["2026-01"])).toEqual([]);
+  });
+
   it("переводы идут последней строкой, а не по величине суммы", () => {
     // Это не статья расходов в ряду прочих, а оборот по счетам: место ему в
     // конце списка, каким бы ни был порядок остальных (issue #68).

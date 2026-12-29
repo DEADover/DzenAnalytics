@@ -241,6 +241,7 @@ export function WidgetShell({
             type="button"
             title={`Вид ${i + 1} · ${v.title}\n${v.hint}`}
             aria-label={`Вид ${i + 1}: ${v.title}`}
+            aria-pressed={on}
             onClick={() => void setView(placement.key, v.id)}
             className={clsx(
               "seg-item w-6 h-6 text-[12px] font-semibold leading-none tabular-nums",

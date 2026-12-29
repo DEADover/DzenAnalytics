@@ -101,6 +101,37 @@ test("бюджет в отчёте — те же итоги расходов и 
   await file.close();
 });
 
+test("#178 — месячный отчёт с планом только из переводов", async ({ page, zen }) => {
+  zen.patchFull = diff => ({
+    ...diff,
+    user: diff.user.map(u => ({ ...u, planBalanceMode: "excludeOpeningBalance", planSettings: "[]" })),
+    budget: [],
+    reminderMarker: [{
+      ...diff.reminderMarker![0], date: "2026-10-23", outcomeAccount: "acc-tbank", incomeAccount: "acc-save",
+      outcome: 7000, income: 7000, tag: null, payee: "", comment: "",
+    }],
+  });
+  await connectZen(page, "/budgets");
+  await page.getByRole("button", { name: "Настройки бюджета" }).click();
+  await page.getByRole("switch", { name: "Учитывать переводы", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("heading", { name: "Переводы", exact: true })).toBeVisible();
+  await page.goto("/digest");
+  const html = await download(page, "HTML");
+  const file = await page.context().newPage();
+  await file.setContent(await readFile(await html.path(), "utf8"));
+  const table = file.locator('table[aria-label="Переводы в бюджете"]');
+  for (const name of ["Списания", "Зачисления"]) {
+    const row = table.locator("tbody tr").filter({ hasText: name });
+    await expect(row.locator("td").nth(1)).toContainText(/7\s000/);
+    await expect(row.locator("td").nth(2)).toContainText(/20\s000/);
+  }
+  if (process.env.E2E_SHOTS) {
+    await table.screenshot({path: process.env.E2E_SHOTS + "/budget-178-report.png", animations: "disabled"});
+  }
+  await file.close();
+});
+
 test("отчёт за неделю — без бюджета: план помесячный", async ({ page }) => {
   await connectZen(page, "/digest");
   await page.getByRole("radio", { name: "По неделям" }).or(page.getByRole("button", { name: "По неделям", exact: true })).first().click();

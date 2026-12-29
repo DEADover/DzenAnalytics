@@ -410,6 +410,34 @@ describe("переводы в отчёте", () => {
     expect(values(clean)[3]).toBe(12_000);
   });
 
+  it("#178: назначенный перевод за пределы бюджета попадает в план оборота и разницы", () => {
+    const { prev } = sample();
+    const scope = { accounts: new Set(["Карта"]), perimeterTransfers: true };
+    const year = buildBudgetYear([], [], 2026, scope, "alpha", [{
+      kind: "expense", category: "Переводы", subcategory: "Вклад", transfer: true,
+      ym: "2026-02", amount: 7000, ahead: 7000, aheadOps: [],
+    }]);
+    const d = buildBudgetDashboard(year, prev, 1);
+    const rows = buildDashboardSheet(d, buildDataSheet(d, FORMAT), FORMAT).rows;
+    const plan = (label: string) => values(rows.find(r => r[0]?.value === label)!)[4];
+    expect(plan("Расходы — месяц")).toBe(0);
+    expect(plan("Расход, включая переводы — месяц")).toBe(7000);
+    expect(plan("Разница — с начала года")).toBe(-7000);
+  });
+
+  it("#178: без списаний в Excel не создаются диаграммы с пустым диапазоном расходов", () => {
+    const { prev } = sample();
+    const scope = { accounts: new Set(["Вклад"]), perimeterTransfers: true };
+    const year = buildBudgetYear([], [], 2026, scope, "alpha", [{
+      kind: "income", category: "Переводы", subcategory: "Карта", transfer: true,
+      ym: "2026-02", amount: 7000, ahead: 7000, aheadOps: [],
+    }]);
+    const d = buildBudgetDashboard(year, prev, 1);
+    expect(d.income.planAllByMonth[1]).toBe(7000);
+    const charts = buildCharts(d, buildDataSheet(d, FORMAT), FORMAT, 14);
+    expect(charts.map(c => c.kind)).toEqual(["doughnut", "doughnut"]);
+  });
+
   it("без переводов лишних строк на дашборде нет", () => {
     const { report, prev } = sample();
     const d = buildBudgetDashboard(report, prev, 1);

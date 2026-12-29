@@ -7,7 +7,7 @@ import {
   type BudgetLine,
   type BudgetRowOrder,
 } from "./budgets";
-import { ALL_ACCOUNTS, budgetHits, TRANSFER_CATEGORY, type BudgetScope } from "./budgetScope";
+import { ALL_ACCOUNTS, budgetHits, type BudgetScope } from "./budgetScope";
 import type { PlannedPlan } from "./plannedPlans";
 import { nameKey, normalizeTagName } from "./budgetLines";
 import { periodKey } from "./period";
@@ -132,8 +132,9 @@ function emptyCells(): YearCell[] {
  * разница — хвостовой или неразрывный пробел — раньше разводила одну статью на
  * две строки, и итог категории складывался из обеих.
  */
-function rowKey(kind: string, category: string, sub: string | null): string {
-  return nameKey(kind as BudgetKind, category, sub);
+function rowKey(kind: BudgetKind, category: string, sub: string | null, transfer = false): string {
+  // Подпись счёта берём без изменений, как при сборке плана и расшифровке.
+  return transfer ? ["transfer", kind, category, sub].join("\u0000") : nameKey(kind, category, sub);
 }
 
 function addInto(dst: YearCell[], src: YearCell[]): void {
@@ -203,17 +204,18 @@ export function buildBudgetYear(
   );
   const slot = new Map(months.map((m, i) => [m, i]));
 
-  const rows = new Map<string, YearRow>();
+  const rows = new Map<string, { row: YearRow; transfer: boolean }>();
   const rowFor = (
     kind: BudgetKind,
     category: string,
-    subcategory: string | null
+    subcategory: string | null,
+    transfer = false
   ): YearRow => {
-    const key = rowKey(kind, category, subcategory);
-    let r = rows.get(key);
+    const key = rowKey(kind, category, subcategory, transfer);
+    let r = rows.get(key)?.row;
     if (!r) {
       r = { key, kind, category, subcategory, cells: emptyCells(), plan: 0, fact: 0 };
-      rows.set(key, r);
+      rows.set(key, { row: r, transfer });
     }
     return r;
   };
@@ -236,7 +238,7 @@ export function buildBudgetYear(
   for (const p of planned) {
     const i = slot.get(p.ym);
     if (i === undefined) continue;
-    const r = rowFor(p.kind, p.category, p.subcategory);
+    const r = rowFor(p.kind, p.category, p.subcategory, p.transfer);
     // Назначение удерживает строку при отборе по тегу и при наличии своего плана.
     r.scheduled = true;
     if (r.cells[i].plan === 0) r.cells[i].plan = p.amount;
@@ -250,14 +252,14 @@ export function buildBudgetYear(
     // Попаданий может быть два: у перевода списание идёт в расходы, а
     // зачисление — в доходы.
     for (const hit of budgetHits(t, scope))
-      rowFor(hit.kind, hit.category, hit.subcategory).cells[i].fact += hit.amount;
+      rowFor(hit.kind, hit.category, hit.subcategory, hit.transfer).cells[i].fact += hit.amount;
   }
 
-  for (const r of rows.values()) Object.assign(r, totalsOf(r.cells));
+  for (const { row } of rows.values()) Object.assign(row, totalsOf(row.cells));
 
   const section = (kind: BudgetKind): YearSection => {
-    const byCat = new Map<string, { parent?: YearRow; subs: YearRow[] }>();
-    for (const r of rows.values()) {
+    const byCat = new Map<string, { category: string; transfer: boolean; parent?: YearRow; subs: YearRow[] }>();
+    for (const { row: r, transfer } of rows.values()) {
       if (r.kind !== kind) continue;
       // Назначенную операцию сохраняем даже при нулевых итогах за год.
       if (r.plan === 0 && r.fact === 0 && !r.scheduled) continue;
@@ -266,25 +268,27 @@ export function buildBudgetYear(
       if (
         r.fact === 0 &&
         knownPaths &&
-        r.category !== TRANSFER_CATEGORY &&
+        !transfer &&
         !knownPaths.has(categoryPathKey(r.category, r.subcategory))
       )
         continue;
-      let g = byCat.get(r.category);
+      const key = rowKey(kind, r.category, null, transfer);
+      let g = byCat.get(key);
       if (!g) {
-        g = { subs: [] };
-        byCat.set(r.category, g);
+        g = { category: r.category, transfer, subs: [] };
+        byCat.set(key, g);
       }
       if (r.subcategory) g.subs.push(r);
       else g.parent = r;
     }
 
     const groups: YearGroup[] = [];
-    for (const [category, g] of byCat) {
+    for (const [key, g] of byCat) {
+      const { category } = g;
       const parent =
         g.parent ??
         {
-          key: rowKey(kind, category, null),
+          key,
           kind,
           category,
           subcategory: null,
@@ -316,7 +320,7 @@ export function buildBudgetYear(
           )
         ),
         total: {
-          key: `${rowKey(kind, category, null)} итого`,
+          key: `${key} итого`,
           kind,
           category,
           subcategory: null,
@@ -326,7 +330,7 @@ export function buildBudgetYear(
           // именно его, а не отдельные подкатегории.
           scheduled: parent.scheduled || g.subs.some((x) => x.scheduled),
         },
-        ...(category === TRANSFER_CATEGORY ? { transfer: true } : {}),
+        ...(g.transfer ? { transfer: true } : {}),
       });
     }
     // Порядок статей — по настройке раздела, а переводы всегда в самом низу:
@@ -398,13 +402,14 @@ export function rowPlanEdits(
   amount: number,
   targets: readonly string[]
 ): PlanCellEdit[] {
+  if (group.transfer) return [];
   const isTotal = row === group.total;
   return targets.flatMap((ym) => {
     const report = reports.find((candidate) => candidate.months.includes(ym));
     if (!report) return [];
     const i = report.months.indexOf(ym);
     const targetGroup = isTotal
-      ? report[row.kind].groups.find((candidate) => normalizeTagName(candidate.category) === normalizeTagName(group.category))
+      ? report[row.kind].groups.find((candidate) => !candidate.transfer && normalizeTagName(candidate.category) === normalizeTagName(group.category))
       : undefined;
     const subs = targetGroup ? targetGroup.total.cells[i].plan - targetGroup.parent.cells[i].plan : 0;
     return {

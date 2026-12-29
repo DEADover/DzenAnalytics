@@ -10,7 +10,8 @@
 import { useMemo, useState } from "react";
 import { Pencil } from "lucide-react";
 import { BlockTitle } from "./blocks/shared";
-import { WatchBars, WatchHead } from "./blocks/watch";
+import type { PaceLabels } from "./blocks/pace";
+import { WatchBars, WatchDaily, WatchHead } from "./blocks/watch";
 import { CategoryCascadePicker } from "../CategoryCascadePicker";
 import { CategoryDot } from "../CategoryDot";
 import { KindSwitcher } from "../KindSwitcher";
@@ -24,6 +25,7 @@ export function WatchWidget({
   category,
   subcategory,
   income,
+  dailyLabels,
   transactions,
   ym,
   monthStartDay,
@@ -37,6 +39,7 @@ export function WatchWidget({
   subcategory: string | undefined;
   /** Категория доходная: считаем доходы. */
   income: boolean;
+  dailyLabels?: PaceLabels;
   transactions: Transaction[];
   ym: string;
   monthStartDay: number;
@@ -68,7 +71,7 @@ export function WatchWidget({
         (t) =>
           watchAmount(t, kind) !== 0 &&
           inWatched(t, category, sub) &&
-          periodKey(t.date, monthStartDay) === month
+          t.date <= today && periodKey(t.date, monthStartDay) === month
       ),
       kind === "income" ? "Доходы по категории" : "Расходы по категории"
     );
@@ -81,9 +84,9 @@ export function WatchWidget({
       <BlockTitle
         title={
           category ? (
-            <span className="inline-flex items-center gap-2 min-w-0 align-middle">
+            <span className="inline-flex items-center gap-2 min-w-0 max-w-full align-middle">
               <CategoryDot category={name} parent={sub ? category : undefined} size="w-6 h-6" />
-              <span className="truncate">{name}</span>
+              <span className="truncate" title={name}>{name}</span>
             </span>
           ) : (
             "Категория под наблюдением"
@@ -93,7 +96,9 @@ export function WatchWidget({
           <p>
             Одна категория расходов или доходов: сколько набралось с начала
             месяца и сколько обычно набирается к этому дню — в среднем за
-            последние полные месяцы, не больше трёх. Ниже — то же по месяцам.
+            последние полные месяцы, не больше трёх. В настройке главной
+            выберите вид 1 «По месяцам» или 2 «Темп по дням». На графике
+            видны накопленные суммы за этот и прошлый месяцы и среднее.
             Категорию с подкатегориями можно выбрать целиком («Вся категория»)
             или одну её подкатегорию. Возвраты уменьшают расход. Клик по числу
             или столбику открывает операции за месяц.
@@ -117,6 +122,7 @@ export function WatchWidget({
           ) : undefined
         }
         rightSmall
+        truncateTitle={!!category}
         // Раздел открывается той же стороной, что считает виджет: у доходной
         // категории — доходы.
         to={`/categories?kind=${kind}`}
@@ -144,17 +150,32 @@ export function WatchWidget({
           />
         </div>
       )}
-      {watch && category && (
+      {watch && category && (!dailyLabels || !picking) && (
         <div className="flex-1 min-h-0 flex flex-col gap-3" data-testid="watch-widget" data-watch-kind={kind}>
-          <WatchHead
-            watch={watch}
-            kind={kind}
-            ym={ym}
-            today={today}
-            base={base}
-            onOpen={() => openMonth(ym)}
-          />
-          <WatchBars series={[{ kind, watch }]} base={base} onOpen={openMonth} />
+          {dailyLabels ? (
+            <WatchDaily
+              watch={watch}
+              kind={kind}
+              name={name}
+              labels={dailyLabels}
+              ym={ym}
+              today={today}
+              base={base}
+              onOpen={() => openMonth(ym)}
+            />
+          ) : (
+            <>
+              <WatchHead
+                watch={watch}
+                kind={kind}
+                ym={ym}
+                today={today}
+                base={base}
+                onOpen={() => openMonth(ym)}
+              />
+              <WatchBars series={[{ kind, watch }]} base={base} onOpen={openMonth} />
+            </>
+          )}
         </div>
       )}
     </>

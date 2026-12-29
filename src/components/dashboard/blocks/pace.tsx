@@ -1,3 +1,4 @@
+import { useCallback, useLayoutEffect, useRef } from "react";
 import {
   ComposedChart,
   Line,
@@ -6,6 +7,8 @@ import {
   Tooltip as ChartTooltip,
   CartesianGrid,
   ReferenceDot,
+  useOffset,
+  usePlotArea,
 } from "recharts";
 import { MoreHorizontal } from "lucide-react";
 import { ChartContainer } from "../../ChartContainer";
@@ -13,6 +16,8 @@ import { ChartTooltipCard, TooltipFacts, type TooltipFact } from "../../TooltipF
 import { DeviationPill } from "../../DeviationPill";
 import { CategoryDot } from "../../CategoryDot";
 import { SectionEmpty } from "../../SectionEmpty";
+import { deviation } from "../../../lib/diffMode";
+import { useDisplayStore } from "../../../store/useDisplayStore";
 import { fitAmount } from "../../../lib/fitAmounts";
 import { dayAndMonth } from "../../../lib/dayLabel";
 import { pluralRu } from "../../../lib/plural";
@@ -25,6 +30,7 @@ import {
   formatNum,
   stripAmountMarks,
 } from "../../../lib/format";
+import type { TrackKind } from "../../../lib/compareTrack";
 import { paceScale, type PaceCategory, type PacePoint, type SpendingPace } from "../../../lib/spendingPace";
 
 /**
@@ -49,13 +55,57 @@ function avgLabel(months: number): string {
   return `Среднее за ${months} ${pluralRu(months, ["месяц", "месяца", "месяцев"])}`;
 }
 
+/** В узкой карточке подсказка занимает почти всю ширину. Ставим её над
+ * линиями, а после прокрутки под шапку — под графиком. */
+function trackPaceTip(el: HTMLDivElement | null, narrow = false) {
+  const chart = el?.closest(".recharts-wrapper");
+  if (!el || !chart) return;
+  const mini = !!chart.closest(".pace-mini-chart");
+  const place = () => {
+    const { top, bottom } = chart.getBoundingClientRect();
+    const header = parseFloat(document.documentElement.style.getPropertyValue("--app-header-h")) || 0;
+    const minY = header + 4;
+    // При фокусе с клавиатуры нет mouseleave. Не оставляем подсказку
+    // над другими карточками, когда сам график уже ушёл за край окна.
+    el.hidden = bottom <= minY || top >= window.innerHeight;
+    if (el.hidden || !narrow) return;
+    const maxY = window.innerHeight - el.offsetHeight - 4;
+    const above = top - el.offsetHeight;
+    // У мини-графика сверху заголовок и сумма. По возможности оставляем их видимыми.
+    const below = mini && bottom <= maxY;
+    const y = !below && above >= minY ? above : Math.max(minY, Math.min(bottom, maxY));
+    el.style.translate = `0 ${y - top}px`;
+  };
+  place();
+  const observer = new ResizeObserver(place);
+  observer.observe(chart);
+  observer.observe(el);
+  window.addEventListener("scroll", place, true);
+  window.addEventListener("resize", place);
+  return () => {
+    observer.disconnect();
+    window.removeEventListener("scroll", place, true);
+    window.removeEventListener("resize", place);
+    el.hidden = false;
+    el.style.removeProperty("translate");
+  };
+}
+
+function placeNarrowTip(el: HTMLDivElement | null) {
+  return trackPaceTip(el, true);
+}
+
 function PaceTip({
   active,
   payload,
   base,
   labels,
   avgMonths,
+  narrow,
+  kind,
 }: {
+  kind: TrackKind;
+  narrow: boolean;
   active?: boolean;
   payload?: { payload?: PacePoint }[];
   base: string;
@@ -63,20 +113,75 @@ function PaceTip({
   /** 0 — строки среднего в подсказке нет. */
   avgMonths: number;
 }) {
+  const digits = useDisplayStore((s) => s.fractionDigits);
   const p = payload?.[0]?.payload;
-  if (!active || !p || (p.now == null && p.prev == null && p.avg == null)) return null;
+  if (!active || !p) return null;
   const facts: TooltipFact[] = [];
   if (p.now != null)
-    facts.push({ label: labels.month, value: formatMoney(p.now, base), swatch: "bg-expense", strong: true });
+    facts.push({ label: labels.month, value: formatMoney(p.now, base), swatch: kind === "income" ? "bg-income" : "bg-expense", strong: true });
   if (p.prev != null)
     facts.push({ label: labels.prev, value: formatMoney(p.prev, base), swatch: "bg-muted opacity-70" });
-  if (avgMonths > 0 && p.avg != null)
+  if (p.avg != null && avgMonths > 0 && (avgMonths > 1 || (p.prev == null && p.now != null)))
     facts.push({ label: avgLabel(avgMonths), value: formatMoney(p.avg, base), swatch: "bg-muted opacity-40" });
+  if (avgMonths > 0 && p.now != null && p.avg != null) {
+    const { diff } = deviation(p.now, p.avg, digits, avgMonths);
+    facts.push({ label: "Отклонение", value: formatMoney(diff, base, { signed: true }) });
+  }
+  if (!facts.length) return null;
   return (
-    <ChartTooltipCard>
-      <TooltipFacts title={p.date ? dayAndMonth(p.date) : `${formatNum(p.day)}-й день`} facts={facts} />
-    </ChartTooltipCard>
+    <div ref={narrow ? placeNarrowTip : trackPaceTip} role="status" aria-live="polite" aria-atomic="true">
+      <ChartTooltipCard>
+        <TooltipFacts
+          title={p.date ? dayAndMonth(p.date) : `${formatNum(p.day)}-й день`}
+          facts={facts}
+          wrapLabels={narrow}
+        />
+      </ChartTooltipCard>
+    </div>
   );
+}
+
+/** На узкой плитке используем и место слева от оси Y, иначе правая часть суммы за экраном. */
+function PaceTooltip({ base, labels, kind, avgMonths, compact }: {
+  compact: boolean;
+  base: string;
+  labels: PaceLabels;
+  kind: TrackKind;
+  avgMonths: number;
+}) {
+  const plot = usePlotArea();
+  const narrow = !!plot && plot.width < 310;
+  return (
+    <ChartTooltip
+      cursor={chartTooltipProps.cursor}
+      isAnimationActive={chartTooltipProps.isAnimationActive}
+      position={narrow ? { x: 0, y: 0 } : undefined}
+      wrapperStyle={narrow ? {
+        ...chartTooltipProps.wrapperStyle,
+        width: "max-content",
+        // Мини-график стоит справа от суммы и бывает шириной всего 96 px.
+        // Подсказке доступна вся ширина контейнера .pace-with-categories.
+        maxWidth: compact ? "100cqw" : "100%",
+        left: compact ? "100%" : "50%",
+        translate: compact ? "-100% 0" : "-50% 0",
+      } : chartTooltipProps.wrapperStyle}
+      content={<PaceTip base={base} labels={labels} kind={kind} narrow={narrow} avgMonths={avgMonths} />}
+    />
+  );
+}
+
+// Recharts уже сменил день. Не даём стрелкам заодно сменить раздел в TopNav.
+function keepChartFocus(e: React.KeyboardEvent) {
+  if (e.key === "ArrowLeft" || e.key === "ArrowRight") e.stopPropagation();
+}
+
+// Ширина оси Y зависит от сумм и шрифта. Разность полей сдвигает центр
+// каждой строки легенды к середине сетки, не занимая место справа.
+function PaceLegendAlignment({ onInset }: { onInset: (px: number) => void }) {
+  const offset = useOffset();
+  const inset = offset ? Math.max(0, offset.left - offset.right) : 0;
+  useLayoutEffect(() => onInset(inset), [onInset, inset]);
+  return null;
 }
 
 function PaceChart({
@@ -84,16 +189,22 @@ function PaceChart({
   base,
   labels,
   compact,
+  onLegendInset,
+  name,
+  kind = "expense",
 }: {
+  name?: string;
+  kind?: TrackKind;
   pace: SpendingPace;
   base: string;
   labels: PaceLabels;
   /** Без осей и без среднего: маленькая линия рядом с числом. */
   compact: boolean;
+  onLegendInset?: (px: number) => void;
 }) {
-  const color = chartColor.expense;
+  const color = chartColor[kind];
   const muted = chartColor.muted;
-  const showAvg = !compact && pace.avgMonths > 0;
+  const showAvg = !compact && pace.avgMonths > 1;
   const { min, max, ticks } = paceScale(pace.points, showAvg);
   // При малом разбросе «1,2 млн» может повториться на каждом делении.
   let digits = ticks.some(v => v !== 0 && Math.abs(v) < 0.1) ? 2 : 1;
@@ -105,6 +216,7 @@ function PaceChart({
   return (
     <ChartContainer>
       <ComposedChart
+        aria-label={`${name ? name + ". " : ""}${kind === "income" ? "Доходы" : "Расходы"} по дням, ${labels.month}`}
         data={pace.points}
         margin={compact ? { top: 8, right: 8, bottom: 4, left: 4 } : { top: 10, right: 10, bottom: 0, left: 6 }}
       >
@@ -131,11 +243,8 @@ function PaceChart({
           ticks={ticks}
           tickFormatter={tickLabel}
         />
-        <ChartTooltip
-          cursor={chartTooltipProps.cursor}
-          wrapperStyle={chartTooltipProps.wrapperStyle}
-          content={<PaceTip base={base} labels={labels} avgMonths={showAvg ? pace.avgMonths : 0} />}
-        />
+        <PaceTooltip compact={compact} base={base} labels={labels} kind={kind} avgMonths={compact ? 0 : pace.avgMonths} />
+        {onLegendInset && <PaceLegendAlignment onInset={onLegendInset} />}
         {showAvg && (
           <Line
             type="monotone"
@@ -193,8 +302,10 @@ function PaceHead({
   base: string;
   labels: PaceLabels;
 }) {
+  const digits = useDisplayStore((s) => s.fractionDigits);
   const last = pace.nowDays > 0 ? pace.points[pace.nowDays - 1] : null;
-  const sameDay = pace.running ? " к этому дню" : "";
+  const sameDay = pace.running ? " к этому дню"
+    : pace.prevTotal !== pace.prevAt ? ` за ${pace.nowDays} ${pluralRu(pace.nowDays, ["день", "дня", "дней"])}` : "";
   return (
     <div className="min-w-0">
       <div className="text-[11px] uppercase tracking-[0.08em] text-muted">
@@ -215,6 +326,7 @@ function PaceHead({
         ) : (
           <>
             <DeviationPill
+              moneyDigits={digits}
               current={pace.nowAt}
               baseline={pace.prevAt}
               base={base}
@@ -244,6 +356,56 @@ function LegendMark({ dashed, color, opacity }: { dashed?: boolean; color: strin
   );
 }
 
+/** График с осями и легендой для общего темпа и виджетов наблюдения. */
+export function PacePlot({
+  pace, base, labels, name, kind = "expense",
+}: {
+  pace: SpendingPace;
+  base: string;
+  labels: PaceLabels;
+  name?: string;
+  kind?: TrackKind;
+}) {
+  // Отступ меняет только легенду. Повторный рендер самого графика во время
+  // измерения автоматической ширины YAxis запускает новый замер оси.
+  const legend = useRef<HTMLDivElement>(null);
+  const setLegendInset = useCallback((px: number) => {
+    if (legend.current) legend.current.style.paddingLeft = `${px}px`;
+  }, []);
+  return (
+    <>
+      <div
+        className={`flex-1 min-h-[160px] ${name ? "lg:min-h-[120px]" : ""}`}
+        onKeyDown={keepChartFocus}
+      >
+        <PaceChart name={name} pace={pace} base={base} labels={labels} kind={kind} compact={false} onLegendInset={setLegendInset} />
+      </div>
+      <div
+        ref={legend}
+        data-testid="pace-legend"
+        className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[12px] text-muted"
+      >
+        <span className="flex items-center gap-1.5">
+          <LegendMark color={chartColor[kind]} />
+          {labels.month}
+        </span>
+        {pace.prevAt != null && (
+          <span className="flex items-center gap-1.5">
+            <LegendMark color={chartColor.muted} opacity={0.55} />
+            {labels.prev}
+          </span>
+        )}
+        {pace.avgMonths > 1 && (
+          <span className="flex items-center gap-1.5">
+            <LegendMark color={chartColor.muted} opacity={0.6} dashed />
+            {avgLabel(pace.avgMonths)}
+          </span>
+        )}
+      </div>
+    </>
+  );
+}
+
 export function PaceBlock({
   pace,
   categories,
@@ -260,6 +422,7 @@ export function PaceBlock({
   view: "categories" | "chart";
   onCategory: (name: string) => void;
 }) {
+  const digits = useDisplayStore((s) => s.fractionDigits);
   if (pace.nowDays === 0) {
     return <SectionEmpty variant="compact">Месяц ещё не начался</SectionEmpty>;
   }
@@ -268,27 +431,7 @@ export function PaceBlock({
     return (
       <div className="flex-1 min-h-0 flex flex-col gap-3" data-testid="pace-block">
         <PaceHead pace={pace} base={base} labels={labels} />
-        <div className="flex-1 min-h-[160px]">
-          <PaceChart pace={pace} base={base} labels={labels} compact={false} />
-        </div>
-        <div className="flex items-center gap-x-4 gap-y-1 flex-wrap text-[12px] text-muted">
-          <span className="flex items-center gap-1.5">
-            <LegendMark color={chartColor.expense} />
-            {labels.month}
-          </span>
-          {pace.prevAt != null && (
-            <span className="flex items-center gap-1.5">
-              <LegendMark color={chartColor.muted} opacity={0.55} />
-              {labels.prev}
-            </span>
-          )}
-          {pace.avgMonths > 0 && (
-            <span className="flex items-center gap-1.5">
-              <LegendMark color={chartColor.muted} opacity={0.6} dashed />
-              {avgLabel(pace.avgMonths)}
-            </span>
-          )}
-        </div>
+        <PacePlot pace={pace} base={base} labels={labels} />
       </div>
     );
   }
@@ -297,7 +440,7 @@ export function PaceBlock({
     <div className="pace-with-categories flex-1 min-h-0 flex flex-col gap-3" data-testid="pace-block">
       <div className="pace-categories-head flex items-stretch gap-3">
         <PaceHead pace={pace} base={base} labels={labels} />
-        <div className="pace-mini-chart flex-1 min-w-[96px] min-h-[96px]">
+        <div className="pace-mini-chart flex-1 min-w-[96px] min-h-[96px]" onKeyDown={keepChartFocus}>
           <PaceChart pace={pace} base={base} labels={labels} compact />
         </div>
       </div>
@@ -326,6 +469,7 @@ export function PaceBlock({
                     <span className="text-[13px]">
                       <DeviationPill
                         current={c.now}
+                        moneyDigits={digits}
                         baseline={c.prev}
                         base={base}
                         mode="both"

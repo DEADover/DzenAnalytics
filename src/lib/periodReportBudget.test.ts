@@ -43,12 +43,12 @@ function sources(lines: BudgetLine[], txs: Transaction[], over: Partial<BudgetMo
 }
 
 /** Месяц так, как его собирают раздел «Бюджеты» и отчёт. */
-function month(src: BudgetMonthSources, ym: string, opening: number | null = null) {
-  const rows = budgetPlanRows(src, ym, ALL_ACCOUNTS);
-  const unplanned = budgetUnplannedRows(src, ym, ALL_ACCOUNTS, rows);
+function month(src: BudgetMonthSources, ym: string, opening: number | null = null, scope = ALL_ACCOUNTS) {
+  const rows = budgetPlanRows(src, ym, scope);
+  const unplanned = budgetUnplannedRows(src, ym, scope, rows);
   const open = openingBudgetRow(opening, ym, "2026-12");
   const all = [...(open ? [open] : []), ...rows, ...unplanned];
-  const totals = budgetMonthTotals(all, src, ym, ALL_ACCOUNTS);
+  const totals = budgetMonthTotals(all, src, ym, scope);
   return { all, totals, report: reportBudgetFromMonth(all, totals, ym, opening !== null) };
 }
 
@@ -113,5 +113,41 @@ describe("бюджет месяца — один расчёт на раздел 
 
   it("без планов бюджета в отчёте нет", () => {
     expect(month(sources([], [tx({ date: "2026-03-01" })]), "2026-03").report).toBeNull();
+  });
+});
+
+describe("#178 — переводы в месячном отчёте", () => {
+  const ym = "2027-01";
+  const scope = { accounts: new Set<string>(), perimeterTransfers: true };
+  const transfer = tx({ date: "2027-01-03", kind: "transfer", outcomeAccount: "Карта", incomeAccount: "Вклад", amount: 950 });
+  const out: PlannedPlan = {
+    kind: "expense", category: "Переводы", subcategory: "Вклад", transfer: true,
+    ym, amount: 1000, ahead: 1000, aheadOps: [],
+  };
+  const incoming: PlannedPlan = { ...out, kind: "income", subcategory: "Карта" };
+
+  it.each([
+    [out, "Списания", -1000],
+    [incoming, "Зачисления", 1000],
+  ] as const)("одна сторона без статей и факта сохраняет бюджет и знак разницы — %s", (plan, category, delta) => {
+    const { report } = month(sources([], [], { plannedAsPlan: [plan] }), ym, null, scope);
+    expect(report?.transfers).toEqual([{ category, plan: 1000, fact: 0 }]);
+    expect(report?.delta).toEqual({ plan: delta, fact: 0 });
+    expect(report?.rows).toEqual([]);
+  });
+
+  it("две стороны показывают оборот, не меняя статьи и разницу", () => {
+    const { report } = month(sources([], [transfer], { plannedAsPlan: [out, incoming] }), ym, null, scope);
+    expect(report?.transfers).toEqual([
+      { category: "Списания", plan: 1000, fact: 950 },
+      { category: "Зачисления", plan: 1000, fact: 950 },
+    ]);
+    expect(report?.expense).toEqual({ plan: 0, fact: 0 });
+    expect(report?.income).toEqual({ plan: 0, fact: 0 });
+    expect(report?.delta).toEqual({ plan: 0, fact: 0 });
+  });
+
+  it("проведённый перевод без планов не создаёт бюджет", () => {
+    expect(month(sources([], [transfer]), ym, null, scope).report).toBeNull();
   });
 });

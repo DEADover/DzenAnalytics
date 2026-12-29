@@ -265,7 +265,7 @@ export function factFor(
     const day = (t.date || "").slice(0, 10);
     if (day < from || day > to) continue;
     for (const hit of budgetHits(t, scope)) {
-      if (hit.kind !== line.kind) continue;
+      if (hit.transfer || hit.kind !== line.kind) continue;
       if (hit.category !== line.category) continue;
       if (lineSub === null) {
         // Строка категории: берём и её собственные траты, и подкатегории —

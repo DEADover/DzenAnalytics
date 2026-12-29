@@ -353,7 +353,7 @@ export function buildDataSheet(d: BudgetDashboard, format: string): DataSheet {
         "Расходы, включая переводы",
         "expense",
         e.factAllByMonth,
-        e.planByMonth,
+        e.planAllByMonth,
         e.prevFactAllByMonth,
         { textColor: TEXT_SUB }
       )
@@ -364,7 +364,7 @@ export function buildDataSheet(d: BudgetDashboard, format: string): DataSheet {
         "Доходы, включая переводы",
         "income",
         i.factAllByMonth,
-        i.planByMonth,
+        i.planAllByMonth,
         i.prevFactAllByMonth,
         { textColor: TEXT_SUB }
       )
@@ -376,7 +376,7 @@ export function buildDataSheet(d: BudgetDashboard, format: string): DataSheet {
     "Разница",
     "income",
     minus(i.factAllByMonth, e.factAllByMonth),
-    minus(i.planByMonth, e.planByMonth),
+    minus(i.planAllByMonth, e.planAllByMonth),
     minus(i.prevFactAllByMonth, e.prevFactAllByMonth),
     bold
   );
@@ -565,7 +565,7 @@ export function buildCharts(
   // Сетка привязки: два бублика в ряд, затем два ряда по четыре полосовых.
   // Всё считается от нулевой колонки — иначе слева остаётся пустое поле во всю
   // ширину первой колонки.
-  return [
+  const rings = [
     donut("Выполнение плана — месяц", data.donutMonth, {
       col: 0,
       row: top,
@@ -578,7 +578,12 @@ export function buildCharts(
       toCol: 16,
       toRow: top + DONUT_H,
     }),
+  ];
+  // У бюджета с одними зачислениями нет строк для диапазонов диаграмм расходов.
+  if (!d.rows.length) return rings;
 
+  return [
+    ...rings,
     bar("Факт — месяц", D.factMonth, factMonth, C_FACT, cell(0, monthTop, H)),
     bar("План — месяц", D.planMonth, planMonth, C_PLAN, cell(1, monthTop, H)),
     signed("Отклонение от плана — месяц", D.varMonth, varMonth, cell(2, monthTop, H), false, false),
@@ -634,10 +639,8 @@ export function buildDashboardSheet(
     ref: DataRowRef,
     period: "month" | "ytd",
     /**
-     * `full` — статья с планом. `turnover` — оборот со счетами: плана у
-     * переводов нет, и «выполнение плана 104%» у него значило бы, что оборот
-     * сравнили с планом трат. `net` — разница: план есть, а «выполнение» и
-     * «отклонение» у неё бессмысленны (делить дефицит на профицит нечего).
+     * Для оборота показываем план, когда есть назначенные переводы.
+     * Выполнение и отклонение считаем только для обычных статей.
      */
     mode: "full" | "turnover" | "net" = "full",
     style: Partial<XlsxCell> = {}
@@ -648,7 +651,9 @@ export function buildDashboardSheet(
         ? { fact: D.factMonth, plan: D.planMonth, vari: D.varMonth, grow: D.growthMonth, prev: D.prevMonthYear }
         : { fact: D.factYtd, plan: D.planYtd, vari: D.varYtd, grow: D.growthYtd, prev: D.prevYtdFact };
     const cell = (col: number) => cellRef(col + KPI_LABEL_COLS, r);
-    const withPlan = mode !== "turnover";
+    const section = ref === data.totals.expenseAll ? d.expense : d.income;
+    const withPlan = mode !== "turnover" ||
+      section.planAllByMonth.some((amount, index) => amount !== section.planByMonth[index]);
     const withRatio = mode === "full";
     formulas.set(cell(0), src(cols.fact, ref.row));
     if (withPlan) formulas.set(cell(1), src(cols.plan, ref.row));
@@ -976,11 +981,11 @@ export function buildYoySheet(
 
   const block = (title: string, s: YearSection, p: YearSection, bg: string): void => {
     rows.push([text(title, { fontWeight: "bold", backgroundColor: bg })]);
-    const prevByCat = new Map(p.groups.map((g) => [g.category, g.total.cells] as const));
+    const prevByCat = new Map(p.groups.map((g) => [g.total.key, g.total.cells] as const));
     const items = s.groups
       .map((g) => {
         const cur = sumTo(g.total.cells);
-        const before = prevByCat.get(g.category);
+        const before = prevByCat.get(g.total.key);
         return {
           category: g.category,
           fact: cur.fact,

@@ -25,7 +25,7 @@ import {
   type BudgetLine,
   type BudgetRowOrder,
 } from "./budgets";
-import { budgetHits, inPerimeter, TRANSFER_CATEGORY, type BudgetHit, type BudgetScope } from "./budgetScope";
+import { budgetHits, inPerimeter, type BudgetHit, type BudgetScope } from "./budgetScope";
 import { categoryPathKey } from "./budgetYear";
 import { nameKey } from "./budgetLines";
 import { txAccountKey } from "./accountKey";
@@ -144,7 +144,8 @@ export function budgetPlanRows(src: BudgetMonthSources, ym: string, scope: Budge
   // Факт у всех строк считается вторым проходом ниже.
   const scheduled: BudgetMonthRow[] = [];
   for (const p of src.plannedAsPlan) {
-    if (p.ym !== ym) continue;
+    // У переводов свой блок. В план статей и остатки они не входят.
+    if (p.ym !== ym || p.transfer) continue;
     const key = budgetKey(p.kind, p.category, p.subcategory);
     const own = withPlan.get(key);
     if (own) {
@@ -175,7 +176,6 @@ export function budgetPlanRows(src: BudgetMonthSources, ym: string, scope: Budge
       (r) =>
         !livePaths ||
         r.fact !== 0 ||
-        r.line.category === TRANSFER_CATEGORY ||
         livePaths.has(categoryPathKey(r.line.category, r.line.subcategory ?? null))
     );
   // Порядок статей — общий для раздела: по алфавиту или по сумме (issue #68).
@@ -237,7 +237,10 @@ export function budgetUnplannedRows(
   for (const t of src.transactions) {
     const day = (t.date || "").slice(0, 10);
     if (day < from || day > to) continue;
-    for (const hit of budgetFactHits(t, scope)) add(hit.kind, hit.category, hit.subcategory, hit.amount, hit.planGroup);
+    for (const hit of budgetFactHits(t, scope)) {
+      // Исключаем оборот до группировки, сохраняя одноимённые статьи.
+      if (!hit.transfer) add(hit.kind, hit.category, hit.subcategory, hit.amount, hit.planGroup);
+    }
   }
   // Группа переводов — строка категории с подстроками по счетам: родителя у
   // неё в операциях нет, заводим его сами.
@@ -254,8 +257,6 @@ export function budgetUnplannedRows(
     .filter(
       (u) =>
         (u.fact !== 0 || (u.planGroup && u.subcategory === null)) &&
-        // Переводы — не статья бюджета: в сводке они идут своей строкой.
-        u.category !== TRANSFER_CATEGORY &&
         !shown.has(budgetKey(u.kind, u.category, u.subcategory)) &&
         !parentShown(u)
     )
@@ -286,11 +287,18 @@ export function openingBudgetRow(opening: number | null, ym: string, currentYm: 
   };
 }
 
+export interface BudgetTransferRow {
+  account: string;
+  plan: number;
+  fact: number;
+}
+
 export interface BudgetMonthTotals {
   income: { plan: number; fact: number };
   expense: { plan: number; fact: number };
   /** Переводы за месяц — оборот по счетам, вне статей. */
   transfers: { income: number; expense: number };
+  transferRows: Record<BudgetKind, BudgetTransferRow[]>;
   /** Разница «поступления − расходы»: без входящего баланса, как в приложении. */
   delta: { plan: number; fact: number };
   /** Входящий баланс, если он учитывается; иначе 0. */
@@ -312,7 +320,7 @@ export function rowPlanForTotal(rows: readonly BudgetMonthRow[]): (r: BudgetMont
  */
 export function budgetMonthTotals(
   rows: readonly BudgetMonthRow[],
-  src: Pick<BudgetMonthSources, "transactions" | "monthStartDay">,
+  src: Pick<BudgetMonthSources, "transactions" | "monthStartDay" | "plannedAsPlan">,
   ym: string,
   scope: BudgetScope
 ): BudgetMonthTotals {
@@ -322,15 +330,35 @@ export function budgetMonthTotals(
   const expense = { plan: sum("expense", planOf), fact: sum("expense", (r) => r.fact) };
   // Переводы — отдельно от статей: не траты и не поступления, а оборот.
   const { from, to } = periodRange(ym, src.monthStartDay);
-  const transfers = { income: 0, expense: 0 };
+  const accounts = { income: new Map<string, BudgetTransferRow>(), expense: new Map<string, BudgetTransferRow>() };
+  const accountRow = (kind: BudgetKind, sub: string | null) => {
+    const account = sub ?? "—";
+    let row = accounts[kind].get(account);
+    if (!row) {
+      row = { account, plan: 0, fact: 0 };
+      accounts[kind].set(account, row);
+    }
+    return row;
+  };
+  for (const p of src.plannedAsPlan) {
+    if (p.transfer && p.ym === ym) accountRow(p.kind, p.subcategory).plan += p.amount;
+  }
   for (const t of src.transactions) {
+    if (t.kind !== "transfer") continue;
     const day = (t.date || "").slice(0, 10);
     if (day < from || day > to) continue;
     for (const hit of budgetHits(t, scope)) {
       if (!hit.transfer) continue;
-      transfers[hit.kind] += hit.amount;
+      accountRow(hit.kind, hit.subcategory).fact += hit.amount;
     }
   }
+  const side = (kind: BudgetKind) => [...accounts[kind].values()]
+    .filter(r => r.fact > 0 || r.plan > 0)
+    .sort((a, b) => b.fact - a.fact || b.plan - a.plan);
+  const transferRows = { income: side("income"), expense: side("expense") };
+  const turnover = (kind: BudgetKind, field: "plan" | "fact") =>
+    transferRows[kind].reduce((s, row) => s + row[field], 0);
+  const transfers = { income: turnover("income", "fact"), expense: turnover("expense", "fact") };
   // Переводы входят в обе части и внутри бюджета гасятся; перевод наружу —
   // настоящий отток. Входящий баланс в разницу не идёт: это остаток прошлых
   // месяцев, а не поступление этого.
@@ -339,8 +367,9 @@ export function budgetMonthTotals(
     income,
     expense,
     transfers,
+    transferRows,
     delta: {
-      plan: income.plan - opening - expense.plan,
+      plan: income.plan - opening + turnover("income", "plan") - (expense.plan + turnover("expense", "plan")),
       fact: income.fact - opening + transfers.income - (expense.fact + transfers.expense),
     },
     opening,

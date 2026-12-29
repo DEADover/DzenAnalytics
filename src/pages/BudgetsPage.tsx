@@ -39,6 +39,7 @@ import {
   budgetUnplannedRows,
   openingBudgetRow,
   type BudgetMonthRow,
+  type BudgetTransferRow,
 } from "../lib/budgetMonth";
 import { useBudgetsStore } from "../store/useBudgetsStore";
 import { useBudgetEditsStore } from "../store/useBudgetEditsStore";
@@ -189,11 +190,15 @@ export function BudgetsPage() {
   );
   const opTagOptions = useMemo(() => {
     // Можно выбрать и тег, по которому пока есть только назначенные операции.
-    const planned = insidePerimeter(zenPlannedAll.map(plannedAsTransaction), scope);
-    const options = budgetTagOptions([...scopedTx, ...planned], tagMode, includePrimaryHashCategories);
+    const planned = zenPlannedAll.map(plannedAsTransaction);
+    // У перевода в выбранные счета может входить только одна сторона.
+    const available = scope.perimeterTransfers
+      ? [...transactions, ...planned].filter(t => budgetFactHits(t, scope).length > 0)
+      : [...scopedTx, ...insidePerimeter(planned, scope)];
+    const options = budgetTagOptions(available, tagMode, includePrimaryHashCategories);
     // Даже после смены счетов выбранный тег должен оставаться доступен для снятия.
     return [...new Set([...options, ...opTags])];
-  }, [scopedTx, zenPlannedAll, scope, tagMode, includePrimaryHashCategories, opTags]);
+  }, [transactions, scopedTx, zenPlannedAll, scope, tagMode, includePrimaryHashCategories, opTags]);
   const analysisSources = useMemo(() => sourcesForTags(tagFilter), [sourcesForTags, tagFilter]);
   const { transactions: analysisTx, filtered: tagFilterOn } = analysisSources;
   const analysisScopedTx = useMemo(
@@ -229,7 +234,8 @@ export function BudgetsPage() {
     zenRules,
     range.from,
     localToday(),
-    settings.includeOffBalance
+    settings.includeOffBalance,
+    scope
   );
   const inMonth = useCallback(
     (date: string | undefined) => {
@@ -285,7 +291,7 @@ export function BudgetsPage() {
     const today = localToday();
     const m = new Map<string, { sum: number; ops: PlannedOp[] }>();
     for (const p of plannedPlans(pendingOps, scope, today, monthStartDay, !!zenRules?.forecasts)) {
-      if (p.ym !== ym || p.ahead <= 0) continue;
+      if (p.transfer || p.ym !== ym || p.ahead <= 0) continue;
       // Ключ тот же, что у `budgetKey` ниже; собираем его здесь, чтобы не
       // тянуть объявление функции выше по файлу.
       m.set([p.kind, p.category, p.subcategory ?? ""].join("\u0000"), {
@@ -539,15 +545,16 @@ export function BudgetsPage() {
     hideZeros: true,
   }));
 
-  /** Годы, по которым есть операции, плюс текущий период ±1. */
+  /** Годы с операциями и назначениями, плюс текущий период ±1. */
   const formYears = useMemo(() => {
     const ys = new Set<number>([year, year - 1, year + 1, Number(cur.slice(0, 4))]);
     for (const t of transactions) {
       const y = Number(t.date.slice(0, 4));
       if (Number.isFinite(y)) ys.add(y);
     }
+    for (const p of sources.plannedAsPlan) ys.add(Number(p.ym.slice(0, 4)));
     return [...ys].sort((a, b) => b - a);
-  }, [transactions, year, cur]);
+  }, [transactions, sources.plannedAsPlan, year, cur]);
 
   // Форма получает копию выбора бюджета и может менять её независимо.
   const yearForm = useMemo(() => {
@@ -721,7 +728,7 @@ export function BudgetsPage() {
     // = то, что ещё впереди. Сверено: «Ещё в планах» 86 935 = 19 721 + 67 214.
     const groupAhead = { income: 0, expense: 0 };
     for (const p of plannedPlans(ops, scope, undefined, monthStartDay, !!zenRules?.forecasts)) {
-      if (p.ym !== ym) continue;
+      if (p.transfer || p.ym !== ym) continue;
       if (p.planGroup) groupAhead[p.kind] += p.ahead;
       else pending.set([p.kind, p.category, p.subcategory ?? ""].join("\u0000"), p.amount);
     }
@@ -751,18 +758,30 @@ export function BudgetsPage() {
   const balanceSpan = useZenBalanceSpan(
     range.from,
     localToday(),
-    settings.includeOffBalance
+    settings.includeOffBalance,
+    scope
   );
   // Остаток на счетах нельзя прогнозировать по части будущих платежей.
   const balanceLeft = useMemo(
     () => tagFilterOn && isCurrent && balanceSpan ? remainingFor(allMonthRows, zenPlanned) : monthLeft,
     [tagFilterOn, isCurrent, balanceSpan, remainingFor, allMonthRows, zenPlanned, monthLeft]
   );
+  // Оборот не входит в статьи. На остаток влияет только незавершённая
+  // часть переводов через границу выбранных счетов, независимо от тегов.
+  const transferChanges = useMemo(() => {
+    const changes = new Map<string, number>();
+    for (const p of sources.plannedAsPlan) {
+      if (!p.transfer || !p.ahead) continue;
+      const change = p.kind === "income" ? p.ahead : -p.ahead;
+      changes.set(p.ym, (changes.get(p.ym) ?? 0) + change);
+    }
+    return changes;
+  }, [sources.plannedAsPlan]);
   const monthLeftover =
     isCurrent && balanceSpan
       ? (zenRules?.openingBalance ? balanceSpan.now : balanceSpan.now - balanceSpan.start) +
         balanceLeft.income -
-        balanceLeft.expense
+        balanceLeft.expense + (transferChanges.get(ym) ?? 0)
       : null;
 
   /**
@@ -770,7 +789,7 @@ export function BudgetsPage() {
    * счетах сейчас плюс то, что по плану ещё поступит, минус то, что ещё
    * потратится, — по текущему месяцу и по каждому месяцу до выбранного.
    */
-  const balanceNow = useZenBalanceNow(zenRules, settings.includeOffBalance);
+  const balanceNow = useZenBalanceNow(zenRules, settings.includeOffBalance, scope);
   const forecastOpening = useMemo(() => {
     if (balanceNow === null || ym <= cur) return null;
     const pendingKey = (kind: string, c: string, sub: string | null, m: string) =>
@@ -782,6 +801,7 @@ export function BudgetsPage() {
     // (у строк групп плана нет, остаток = что впереди).
     const groupAhead = new Map<string, number>();
     for (const p of plannedPlans(zenPlanned, scope, undefined, monthStartDay, !!zenRules?.forecasts)) {
+      if (p.transfer) continue;
       if (p.planGroup) {
         const k = `${p.ym}:${p.kind}`;
         groupAhead.set(k, (groupAhead.get(k) ?? 0) + p.ahead);
@@ -810,13 +830,13 @@ export function BudgetsPage() {
         }))
       );
       sum +=
-        left.income +
+        (transferChanges.get(m) ?? 0) + left.income +
         (groupAhead.get(`${m}:income`) ?? 0) -
         left.expense -
         (groupAhead.get(`${m}:expense`) ?? 0);
     }
     return sum;
-  }, [balanceNow, ym, cur, buildRows, zenPlanned, scope, monthStartDay, zenRules]);
+  }, [balanceNow, ym, cur, buildRows, zenPlanned, scope, monthStartDay, zenRules, transferChanges]);
   const openingShown = ym > cur ? forecastOpening : openingBalanceSum;
 
   /**
@@ -892,11 +912,13 @@ export function BudgetsPage() {
     const moved = new Set<string>();
     for (const t of transactions) {
       if (!inMonth(t.date)) continue;
-      for (const hit of budgetHits(t, scope)) moved.add(budgetKey(hit.kind, hit.category, hit.subcategory));
+      for (const hit of budgetHits(t, scope)) {
+        if (!hit.transfer) moved.add(budgetKey(hit.kind, hit.category, hit.subcategory));
+      }
     }
     const out: Row[] = [];
     const add = (kind: BudgetKind, category: string, subcategory: string | null) => {
-      if (!category || category === NO_CATEGORY || category === TRANSFER_CATEGORY) return;
+      if (!category || category === NO_CATEGORY) return;
       const key = budgetKey(kind, category, subcategory);
       if (present.has(key) || moved.has(key)) return;
       present.add(key);
@@ -1013,36 +1035,6 @@ export function BudgetsPage() {
 
 
   /**
-   * Переводы за месяц по счетам — то же, что статья «Переводы» в годовом своде
-   * и на дашборде.
-   *
-   * Без этого блока месячный вид оставался единственным местом, где переводов
-   * не видно вовсе: в карточках стояло «включая переводы», а откуда взялась
-   * разница — посмотреть было негде. Планов у переводов нет и быть не может
-   * (см. `unbudgeted`), поэтому и полос с процентами здесь нет — только
-   * обороты по счёту с той стороны.
-   */
-  const transfers = useMemo(() => {
-    const agg = new Map<string, { kind: BudgetKind; account: string; sum: number }>();
-    for (const t of analysisTx) {
-      if (!inMonth(t.date)) continue;
-      for (const hit of budgetHits(t, scope)) {
-        if (!hit.transfer) continue;
-        const account = hit.subcategory ?? "—";
-        const key = `${hit.kind}\u0000${account}`;
-        const cur = agg.get(key);
-        if (cur) cur.sum += hit.amount;
-        else agg.set(key, { kind: hit.kind, account, sum: hit.amount });
-      }
-    }
-    const side = (kind: BudgetKind) =>
-      [...agg.values()]
-        .filter((x) => x.kind === kind && x.sum > 0)
-        .sort((a, b) => b.sum - a.sum);
-    return { out: side("expense"), in: side("income") };
-  }, [analysisTx, inMonth, scope]);
-
-  /**
    * Операции статьи — за месяц или с начала года до него (`horizon: "ytd"`).
    */
   function openCategory(
@@ -1050,14 +1042,15 @@ export function BudgetsPage() {
     sub: string | null,
     month = ym,
     kind?: BudgetKind,
-    horizon: "month" | "ytd" = "month"
+    horizon: "month" | "ytd" = "month",
+    transfer = false
   ) {
     const fromYm =
       horizon === "ytd" ? `${month.slice(0, 4)}-01` : undefined;
     const txs = transactionsForCell(
       analysisTx,
       scope,
-      { kind, category: cat, subcategory: sub },
+      { kind, category: cat, subcategory: sub, transfer, branch: transfer && sub === null },
       month,
       monthStartDay,
       fromYm
@@ -1067,11 +1060,31 @@ export function BudgetsPage() {
       horizon === "ytd"
         ? `с начала года · ${monthTitle(month)}`
         : monthTitle(month);
+    const plans = transfer && kind
+      ? analysisSources.plannedAsPlan.filter(p => p.transfer && p.kind === kind &&
+          (sub === null || p.subcategory === sub) && p.ym >= (fromYm ?? month) && p.ym <= month)
+      : [];
+    const today = localToday();
+    const planned = plans.flatMap(p => p.aheadOps).sort((a, b) => a.date.localeCompare(b.date));
+    const upcoming = planned.filter(p => p.date >= today);
     showDrill(
       `${label} · ${period}`,
       txs,
       "Бюджет",
-      month === ym && horizon === "month" ? cellSummary(cat, sub, kind) : undefined
+      plans.length && kind ? (
+        <BudgetCellSummary
+          kind={kind}
+          category={cat}
+          base={base}
+          plan={plans.reduce((s, p) => s + p.amount, 0)}
+          fact={txs.reduce((s, t) => s + t.amountBase, 0)}
+          ahead={upcoming.reduce((s, p) => s + p.amountBase, 0)}
+          upcoming={upcoming}
+          transfer
+          overdue={planned.filter(p => p.date < today)}
+          subs={[]}
+        />
+      ) : !transfer && month === ym && horizon === "month" ? cellSummary(cat, sub, kind) : undefined
     );
   }
 
@@ -1137,7 +1150,7 @@ export function BudgetsPage() {
     showDrill(`${Number(date.slice(8, 10))} · ${date.slice(0, 7)}`, txs, "День");
   }
 
-  if (transactions.length === 0) return <EmptyState />;
+  if (!transactions.length && !lines.length && !zenPlannedAll.length) return <EmptyState />;
 
   // Как в «Планах» Дзен-мани: сторона поступлений называется «Деньги на
   // месяц», когда в настройках «Планов» учитывается входящий баланс (он идёт
@@ -1150,6 +1163,8 @@ export function BudgetsPage() {
   // в них всё — статьи с планом и без, «Без категории», группы переводов и
   // входящий баланс; переводы — отдельно, оборотом по счетам.
   const monthTotals = budgetMonthTotals(allRows, analysisSources, ym, scope);
+  const transfers = monthTotals.transferRows;
+  const showTransferPlan = transfers.expense.some(r => r.plan > 0) || transfers.income.some(r => r.plan > 0);
   const expPlan = monthTotals.expense.plan;
   const expFact = monthTotals.expense.fact;
   const incPlan = monthTotals.income.plan;
@@ -1407,7 +1422,7 @@ export function BudgetsPage() {
           onSavePlans={savePlans}
           onCopyMonth={(from, targets) => savePlans(copyMonthPlans(lines, from, targets))}
           buildYearReport={buildYearReport}
-          onOpenCell={openCategory}
+          onOpenCell={(cat, sub, month, kind, transfer) => openCategory(cat, sub, month, kind, "month", transfer)}
         />
       )}
 
@@ -1422,7 +1437,8 @@ export function BudgetsPage() {
               row.subcategory,
               yearReport.months[reportMonthIndex],
               row.kind,
-              horizon
+              horizon,
+              row.transfer
             )
           }
         />
@@ -1542,26 +1558,28 @@ export function BudgetsPage() {
         {/* Отдельного блока «Без бюджета» больше нет: статьи без плана стоят в
             общем списке доходов и расходов с планом 0. Раньше их приходилось
             искать внизу страницы, а в сводке месяца их не было вовсе. */}
-        {settings.perimeterTransfers && (transfers.out.length > 0 || transfers.in.length > 0) && (
+        {settings.perimeterTransfers && (transfers.expense.length > 0 || transfers.income.length > 0) && (
           <div className="space-y-3">
             <div className="flex items-baseline gap-2 flex-wrap">
               <h2 className="font-semibold text-lg">Переводы</h2>
               <span className="text-sm text-muted">
-                Оборот между своими счетами — ни расход, ни доход, планов у него нет
+                Назначенные переводы входят в план, проведённые — в факт
               </span>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <TransferList
+                showPlan={showTransferPlan}
                 title="Списания"
-                rows={transfers.out}
+                rows={transfers.expense}
                 base={base}
-                onOpen={(account) => openCategory(TRANSFER_CATEGORY, account, ym, "expense")}
+                onOpen={(account) => openCategory(TRANSFER_CATEGORY, account, ym, "expense", "month", true)}
               />
               <TransferList
+                showPlan={showTransferPlan}
                 title="Зачисления"
-                rows={transfers.in}
+                rows={transfers.income}
                 base={base}
-                onOpen={(account) => openCategory(TRANSFER_CATEGORY, account, ym, "income")}
+                onOpen={(account) => openCategory(TRANSFER_CATEGORY, account, ym, "income", "month", true)}
               />
             </div>
           </div>
@@ -2123,30 +2141,36 @@ const PILL_TONE: Record<string, BadgeTone> = {
 
 /**
  * Одна сторона переводов за месяц: счета с той стороны и суммы, сверху итог.
- *
- * Полос и процентов здесь намеренно нет: планировать перевод между своими
- * счетами не на что, а полоса без плана — это шкала без нуля.
  */
 function TransferList({
   title,
   rows,
+  showPlan,
   base,
   onOpen,
 }: {
   title: string;
-  rows: { account: string; sum: number }[];
+  rows: BudgetTransferRow[];
+  showPlan: boolean;
   base: string;
   onOpen: (account: string) => void;
 }) {
-  const total = rows.reduce((s, r) => s + r.sum, 0);
+  const total = rows.reduce((s, r) => s + r.fact, 0);
+  const plan = rows.reduce((s, r) => s + r.plan, 0);
+  const amounts = (planned: number, fact: number) => (
+    <span className="shrink-0 text-right text-sm tabular-nums">
+      {showPlan && <span className="block text-xs text-muted">План {planned ? formatMoney(planned, base) : "—"}</span>}
+      {showPlan && "Факт "}{fact ? formatMoney(fact, base) : "—"}
+    </span>
+  );
   return (
     <div className="card-tray">
       <div className="flex items-baseline justify-between gap-3 px-3 py-2 border-b border-border">
         <span className="label">{title}</span>
-        <span className="text-sm font-medium tabular-nums">{formatMoney(total, base)}</span>
+        {amounts(plan, total)}
       </div>
       {rows.length === 0 ? (
-        <div className="px-3 py-2.5 text-sm text-muted">В этом месяце не было</div>
+        <div className="px-3 py-2.5 text-sm text-muted">Нет переводов за этот месяц</div>
       ) : (
         <div className="divide-y divide-border">
           {rows.map((r) => (
@@ -2159,7 +2183,7 @@ function TransferList({
             >
               <AccountLogo title={r.account} size={20} />
               <span className="text-sm truncate flex-1 min-w-0">{r.account}</span>
-              <span className="text-sm tabular-nums shrink-0">{formatMoney(r.sum, base)}</span>
+              {amounts(r.plan, r.fact)}
             </button>
           ))}
         </div>

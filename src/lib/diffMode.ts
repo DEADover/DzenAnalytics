@@ -7,8 +7,6 @@
  * каждой таблицы отдельно (`useDiffModeStore`).
  */
 
-import { roundMoney } from "./money";
-
 export type DiffMode = "money" | "pct" | "both";
 
 export const DIFF_MODES: readonly DiffMode[] = ["money", "pct", "both"];
@@ -45,19 +43,27 @@ export function diffSortValue(
 }
 
 /** Показание и сортировка должны одинаково определять прочерк и отсутствие процента. */
-export function deviation(current: number, baseline: number, moneyDigits?: 0 | 2) {
-  // У денежных рядов 1,40 − 0,90 должно давать ровно 0,50, а не 0,49999…
-  const raw = current - baseline;
-  const diff = moneyDigits === undefined ? raw : roundMoney(raw);
+export function deviation(current: number, baseline: number, moneyDigits?: 0 | 2, averageMonths?: number) {
+  // Со средним сравниваем в целых копейках до деления на число месяцев.
+  // Так 100 − 100,005 даёт ровно −0,005. Для процента нужна вся разница,
+  // до копейки её округлит только форматирование денежной суммы.
+  const money = moneyDigits !== undefined || !!averageMonths;
+  const months = averageMonths || 1;
+  const units = money ? 100 * months : 1;
+  const actual = money ? Math.round(current * 100) * months : current;
+  const reference = money ? Math.round(baseline * units) : baseline;
+  const delta = actual - reference;
+  const diff = delta / units;
+  // Делим целые числа напрямую. В рублях 0,35 / 10 чуть меньше 3,5%.
+  const share = reference === 0 ? 0 : delta / Math.abs(reference);
   const threshold = moneyDigits === 2 ? 0.005 : 0.5;
-  const scale = Math.abs(baseline);
-  const flipped = current !== 0 && baseline !== 0 && Math.sign(current) !== Math.sign(baseline);
-  return { diff, same: Math.abs(diff) < threshold, flipped, scale, smallBase: scale < threshold };
+  const flipped = actual !== 0 && reference !== 0 && Math.sign(actual) !== Math.sign(reference);
+  return { diff, share, same: Math.abs(diff) < threshold, flipped, smallBase: Math.abs(reference) / units < threshold };
 }
 
 export function deviationSortValue(current: number, baseline: number, mode: DiffMode, moneyDigits: 0 | 2) {
-  const { diff, same, flipped, scale, smallBase } = deviation(current, baseline, moneyDigits);
+  const { diff, share, same, flipped, smallBase } = deviation(current, baseline, moneyDigits);
   if (same) return 0;
   if (mode !== "pct") return diff;
-  return smallBase || flipped ? undefined : diff / scale;
+  return smallBase || flipped ? undefined : share;
 }

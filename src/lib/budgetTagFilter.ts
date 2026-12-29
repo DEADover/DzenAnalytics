@@ -92,8 +92,8 @@ export function pruneYearReportWithoutFact(report: BudgetYearReport): BudgetYear
   const expense = pruneSection(report.expense);
   const income = pruneSection(report.income);
   const delta: YearCell[] = Array.from({ length: 12 }, (_, i) => ({
-    plan: (income.totals[i]?.plan ?? 0) - (expense.totals[i]?.plan ?? 0),
-    fact: (income.totals[i]?.fact ?? 0) - (expense.totals[i]?.fact ?? 0),
+    plan: income.totalsAll[i].plan - expense.totalsAll[i].plan,
+    fact: income.totalsAll[i].fact - expense.totalsAll[i].fact,
   }));
   return { ...report, expense, income, delta };
 }

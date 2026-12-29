@@ -60,6 +60,7 @@ export function BlockTitle({
   linkLabel = "Все",
   right,
   rightSmall = false,
+  truncateTitle = false,
 }: {
   title: ReactNode;
   /**
@@ -77,6 +78,8 @@ export function BlockTitle({
    * неё подпись ссылки раньше времени или уводить её второй строкой незачем.
    */
   rightSmall?: boolean;
+  /** Длинное имя категории или тега не должно вытеснять кнопки на вторую строку. */
+  truncateTitle?: boolean;
 }) {
   // Узкая шапка — на телефоне или в колонке в треть ширины — не вмещала
   // заголовок, подпись ссылки и переключатели: «К…» вместо «Капитал»,
@@ -86,11 +89,11 @@ export function BlockTitle({
   return (
     <div
       className={`block-title flex items-center justify-between gap-x-3 gap-y-2 mb-3 ${
-        right ? "flex-wrap" : "max-sm:flex-wrap"
+        truncateTitle ? "" : right ? "flex-wrap" : "max-sm:flex-wrap"
       }`}
     >
       <div className="flex items-center gap-1.5 min-w-0 max-sm:flex-1">
-        <h3 className="font-semibold text-[16px] sm:truncate">{title}</h3>
+        <h3 className={`font-semibold text-[16px] ${truncateTitle ? "min-w-0" : "sm:truncate"}`}>{title}</h3>
         {info && <InfoPopover label="Что это за график">{info}</InfoPopover>}
       </div>
       {right && (

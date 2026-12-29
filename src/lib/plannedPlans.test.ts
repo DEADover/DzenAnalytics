@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { plannedPlans } from "./plannedPlans";
+import { buildBudgetYear } from "./budgetYear";
+import { pruneYearReportWithoutFact } from "./budgetTagFilter";
 import { ALL_ACCOUNTS } from "./budgetScope";
 import { buildZenPlanRules, zenPlanSettings } from "./zenPlanRules";
 import type { PlannedOp } from "./plannedOps";
@@ -55,7 +57,50 @@ describe("plannedPlans", () => {
     expect(plannedPlans([op({ forecast: true })], ALL_ACCOUNTS)).toEqual([]);
   });
 
-  it("переводы и операции без категории пропускаются", () => {
+  it("#178: порядок назначений не смешивает статью «Переводы / Вклад» с пополнением вклада", () => {
+    const scope = { accounts: new Set(["Карта"]), perimeterTransfers: true };
+    const expense = op({ category: "Переводы / Вклад", amountBase: 200 });
+    const transfer = op({ kind: "transfer", toAccount: "Вклад" });
+    for (const ops of [[expense, transfer], [transfer, expense]]) {
+      const plans = plannedPlans(ops, scope);
+      expect(plans).toHaveLength(2);
+      expect(plans.find(p => p.transfer)).toMatchObject({ amount: 1000, aheadOps: [transfer] });
+      expect(plans.find(p => !p.transfer)).toMatchObject({ amount: 200, aheadOps: [expense] });
+    }
+  });
+
+  it("#178: назначенные переводы между своими счетами входят только в оборот", () => {
+    const scope = { ...ALL_ACCOUNTS, perimeterTransfers: true };
+    const transfer = op({kind: "transfer", category: "", toAccount: "Вклад", date: "2027-01-21"});
+    const plans = plannedPlans([
+      transfer, {...transfer, id: "done", done: true, amountBase: 250},
+      {...transfer, id: "forecast", forecast: true},
+    ], scope);
+    expect(plans).toHaveLength(2);
+    expect(plans[0]).toMatchObject({kind: "expense", subcategory: "Вклад", amount: 1250, ahead: 1000});
+    expect(plans[1]).toMatchObject({kind: "income", subcategory: "Карта", amount: 1250, ahead: 1000});
+    const year = buildBudgetYear([], [], 2027, scope, "alpha", plans, new Set());
+    for (const section of [year.expense, year.income]) {
+      expect(section.groups[0]).toMatchObject({category: "Переводы", transfer: true});
+      expect(section).toMatchObject({plan: 0, planAll: 1250, factAll: 0});
+    }
+    expect(year.delta[0]).toEqual({plan: 0, fact: 0});
+  });
+
+  it("#178: отбор счетов и тегов сохраняет одну сторону перевода и отчётный месяц", () => {
+    const transfer = op({kind: "transfer", date: "2028-01-10", accountKey: "card",
+      toAccount: "Вклад", toAccountKey: "save", toCurrency: "USD", toAmount: 10});
+    for (const [key, delta] of [["card", -1000], ["save", 1000], ["other", 0]] as const) {
+      const scope = {accounts: new Set([key]), perimeterTransfers: true, labelOf: (id: string) => id};
+      const plans = plannedPlans([transfer], scope, undefined, 15);
+      expect(plans).toHaveLength(delta ? 1 : 0);
+      if (delta) expect(plans[0].subcategory).toBe(key === "card" ? "save" : "card");
+      const year = buildBudgetYear([], [], 2027, scope, "alpha", plans, undefined, 15);
+      expect(pruneYearReportWithoutFact(year).delta[11]).toEqual({plan: delta, fact: 0});
+    }
+  });
+
+  it("при выключенной настройке переводы и операции без категории пропускаются", () => {
     const r = plannedPlans(
       [op({ kind: "transfer", category: "Карта → Вклад" }), op({ category: "" })],
       ALL_ACCOUNTS

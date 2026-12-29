@@ -155,6 +155,11 @@ export const DEFAULT_LINKS: LinkSlots = [
   "/dynamics",
 ];
 
+const WATCH_VIEWS: readonly WidgetView[] = [
+  { id: "months", title: "По месяцам", hint: "Итоги за последние полгода в столбиках" },
+  { id: "pace", title: "Темп по дням", hint: "Нарастающий итог, прошлый месяц и среднее за три месяца" },
+];
+
 /**
  * Порядок здесь — стандартная раскладка главной. Он же задаёт, куда встанет
  * виджет, добавленный в следующих версиях: рядом со своими соседями, а не в
@@ -385,7 +390,8 @@ export const WIDGETS: readonly WidgetMeta[] = [
     kind: "watch",
     icon: Crosshair,
     title: "Категория под наблюдением",
-    hint: "Одна категория расходов или доходов: этот месяц, обычный уровень и прошлые месяцы",
+    hint: "Расходы или доходы одной категории по месяцам или по дням",
+    views: WATCH_VIEWS,
     span: 1,
     multi: true,
     byHand: true,
@@ -396,7 +402,8 @@ export const WIDGETS: readonly WidgetMeta[] = [
     kind: "watchTag",
     icon: Hash,
     title: "Тег под наблюдением",
-    hint: "Один тег: его расходы и доходы за месяц рядом с обычным уровнем",
+    hint: "Расходы и доходы одного тега по месяцам или по дням",
+    views: WATCH_VIEWS,
     span: 1,
     multi: true,
     byHand: true,
@@ -469,7 +476,7 @@ export interface WidgetPlacement {
    */
   category?: string;
   subcategory?: string;
-  /** У «Категории под наблюдением»: категория доходная, считаем доходы. */
+  /** Доходная категория или выбранные доходы на дневном графике тега. */
   income?: boolean;
   /**
    * Только у «Тега под наблюдением»: какой тег и что им считается — хэштег в
@@ -596,6 +603,7 @@ export function normalizeLayout(raw: unknown): WidgetPlacement[] {
     if (kind.kind === "watchTag" && typeof rec.tag === "string" && rec.tag) {
       placement.tag = rec.tag;
       placement.tagMode = rec.tagMode === "categories" ? "categories" : "hashtags";
+      if (rec.income === true) placement.income = true;
     }
     const offset = clampOffset(rec.offset, kind);
     if (offset > 0) placement.offset = offset;
@@ -1221,12 +1229,14 @@ export function setWidgetTag(
   layout: readonly WidgetPlacement[],
   key: string,
   tag: string,
-  tagMode: "hashtags" | "categories" = "hashtags"
+  tagMode: "hashtags" | "categories" = "hashtags",
+  income = false
 ): WidgetPlacement[] {
   return layout.map((p) => {
     if (p.key !== key || p.kind !== "watchTag") return p;
-    const { tag: _t, tagMode: _m, ...rest } = p;
-    return tag ? { ...rest, tag, tagMode } : rest;
+    const { tag: _t, tagMode: _m, income: _i, ...rest } = p;
+    if (!tag) return rest;
+    return income ? { ...rest, tag, tagMode, income } : { ...rest, tag, tagMode };
   });
 }
 

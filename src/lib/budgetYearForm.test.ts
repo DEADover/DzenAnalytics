@@ -1,6 +1,9 @@
 import { describe, it, expect } from "vitest";
 import { buildBudgetDashboard } from "./budgetDashboard";
+import { filterPlannedOpsByBudgetTags, pruneYearReportWithoutFact } from "./budgetTagFilter";
 import { buildBudgetYear } from "./budgetYear";
+import { plannedPlans } from "./plannedPlans";
+import type { PlannedOp } from "./plannedOps";
 import type { BudgetLine } from "./budgets";
 import type { Transaction } from "../types";
 import {
@@ -143,6 +146,58 @@ describe("filterRowsByTags", () => {
 });
 
 describe("buildBudgetYearForm", () => {
+  const transfer: PlannedOp = {
+    id: "save", reminder: "r", repeating: false, date: "2027-10-10",
+    kind: "transfer", account: "Карта", toAccount: "Копилка",
+    amount: 7000, amountBase: 7000, currency: "RUB", toAmount: 7000, toCurrency: "RUB",
+    comment: "#Резерв", payee: "", category: "", forecast: false,
+  };
+
+  it("#178: выводит обе стороны перевода отдельно от статей и не удваивает итоги по счетам", () => {
+    const scope = { accounts: new Set<string>(), perimeterTransfers: true };
+    const current = buildBudgetYear([], [
+      tx({ date: "2027-10-10", amountBase: 300 }),
+      tx({ date: "2027-10-10", kind: "income", category: "Зарплата", amountBase: 10000 }),
+      tx({ date: "2027-10-10", kind: "transfer", outcomeAccount: "Карта", incomeAccount: "Копилка", amountBase: 6500 }),
+    ], 2027, scope, "alpha", plannedPlans([{ ...transfer, done: true }], scope));
+    const dashboard = buildBudgetDashboard(current, emptyPrev(2026), YEAR_FORM_MONTH);
+    const form = buildBudgetYearForm(dashboard);
+    expect(form.sections).toMatchObject([
+      { key: "expense", totals: { planYtd: 0, factYtd: 300 } },
+      { key: "income", totals: { planYtd: 0, factYtd: 10000 } },
+      {
+        key: "transfer-expense", title: "Переводы — списания",
+        rows: [{ subcategory: null }, { subcategory: "Копилка" }],
+        totals: { planYtd: 7000, factYtd: 6500, variance: 500 },
+      },
+      {
+        key: "transfer-income", title: "Переводы — зачисления",
+        rows: [{ subcategory: null }, { subcategory: "Карта" }],
+        totals: { planYtd: 7000, factYtd: 6500, variance: -500 },
+      },
+    ]);
+  });
+
+  it.each([
+    ["Карта", "transfer-expense", "Копилка"],
+    ["Копилка", "transfer-income", "Карта"],
+  ])("#178: тег только у назначения, выбран счёт %s", (account, key, other) => {
+    const scope = { accounts: new Set([account]), perimeterTransfers: true };
+    const tags = new Set(["Резерв"]);
+    const ops = filterPlannedOpsByBudgetTags(
+      [transfer, { ...transfer, id: "other", comment: "#Отпуск" }],
+      { tags, mode: "hashtags" }
+    );
+    const current = buildBudgetYear([], [], 2027, scope, "alpha", plannedPlans(ops, scope), new Set());
+    const dashboard = buildBudgetDashboard(pruneYearReportWithoutFact(current), emptyPrev(2026), YEAR_FORM_MONTH);
+    const form = buildBudgetYearForm(dashboard, { tags });
+    expect(form.tags).toEqual(["Резерв"]);
+    expect(form.sections).toMatchObject([{
+      key, rows: [{ subcategory: null }, { subcategory: other, planYtd: 7000 }],
+      totals: { planYtd: 7000, factYtd: 0 },
+    }]);
+  });
+
   it("считает YTD за весь год: план, факт, отклонение", () => {
     const form = buildBudgetYearForm(
       dashboardFor(

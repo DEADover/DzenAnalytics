@@ -98,7 +98,8 @@ export function usePeriodReport(spec: ReportSpec | null): PeriodReport | null {
     budgetYm ? zenRules : null,
     budgetYm ? periodRange(budgetYm, monthStartDay).from : "9999-12-31",
     localToday(),
-    includeOffBalance
+    includeOffBalance,
+    scope
   );
   const dir = useAccountDirectory();
   const valuation = useBalanceValuation();

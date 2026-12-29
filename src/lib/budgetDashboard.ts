@@ -31,6 +31,7 @@ const MONTHS = 12;
 export interface DashboardRow {
   /** Направление статьи: у дохода «больше плана» — это хорошо, у расхода наоборот. */
   kind: BudgetKind;
+  transfer?: boolean;
   category: string;
   /** null = строка самой категории (со всеми её подкатегориями внутри). */
   subcategory: string | null;
@@ -60,8 +61,9 @@ export interface DashboardSection {
 export interface DashboardTotals {
   factByMonth: number[];
   planByMonth: number[];
-  /** Факт вместе с переводами — «сколько прошло по счетам». */
+  /** Факт и план вместе с переводами — «сколько прошло по счетам». */
   factAllByMonth: number[];
+  planAllByMonth: number[];
   prevFactByMonth: number[];
   /** Прошлый год тем же счётом — чистый и с переводами. */
   prevFactAllByMonth: number[];
@@ -126,6 +128,7 @@ function totalsOf(section: YearSection, prev: YearSection): DashboardTotals {
     factByMonth: factCells(section.totals),
     planByMonth: planCells(section.totals),
     factAllByMonth: factCells(section.totalsAll),
+    planAllByMonth: planCells(section.totalsAll),
     prevFactByMonth: factCells(prev.totals),
     prevFactAllByMonth: factCells(prev.totalsAll),
     hasTransfers: hasTransfers(section),
@@ -229,30 +232,24 @@ export function buildBudgetDashboard(
 ): BudgetDashboard {
   const m = Math.min(MONTHS - 1, Math.max(0, monthIndex));
 
-  // Прошлый год ищем по тройке «направление + категория + подкатегория»: имена
-  // повторяются и между категориями («Кафе» может быть и у «Еды», и у
-  // «Развлечений»), и между разделами — «Переводы» есть и в расходах, и в
-  // доходах, и ключа из одного имени мало.
-  const prevKey = (kind: BudgetKind, category: string, sub: string | null) =>
-    `${kind} ${category} ${sub ?? ""}`;
+  // Ключ строки различает статью «Переводы» и оборот по счетам с тем же именем.
   const prevCells = new Map<string, { plan: number; fact: number }[]>();
   for (const section of [prev.expense, prev.income]) {
     for (const g of section.groups) {
-      prevCells.set(prevKey(section.kind, g.category, null), g.total.cells);
-      for (const s of g.subs)
-        prevCells.set(prevKey(section.kind, g.category, s.subcategory), s.cells);
+      prevCells.set(g.total.key, g.total.cells);
+      for (const s of g.subs) prevCells.set(s.key, s.cells);
     }
   }
 
   const rowOf = (
-    kind: BudgetKind,
-    category: string,
-    subcategory: string | null,
+    row: YearGroup["total"],
     label: string,
-    cells: { plan: number; fact: number }[]
+    transfer?: boolean
   ): DashboardRow => {
-    const before = prevCells.get(prevKey(kind, category, subcategory));
+    const { kind, category, subcategory, cells } = row;
+    const before = prevCells.get(row.key);
     return {
+      ...(transfer ? { transfer } : {}),
       kind,
       category,
       subcategory,
@@ -285,17 +282,9 @@ export function buildBudgetDashboard(
     section.groups
       .filter(keep)
       .map((g) => ({
-        parent: rowOf(section.kind, g.category, null, label(g.category, null), g.total.cells),
+        parent: rowOf(g.total, label(g.category, null), g.transfer),
         subs: g.subs
-          .map((s) =>
-            rowOf(
-              section.kind,
-              g.category,
-              s.subcategory,
-              label(g.category, s.subcategory),
-              s.cells
-            )
-          )
+          .map((s) => rowOf(s, label(g.category, s.subcategory), g.transfer))
           .filter(alive),
       }))
       .filter((x) => alive(x.parent) || x.subs.length > 0)

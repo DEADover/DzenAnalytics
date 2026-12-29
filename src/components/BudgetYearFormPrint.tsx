@@ -23,6 +23,7 @@ import { useTagModeStore } from "../store/useTagModeStore";
 
 const C_GOOD = "#16A34A";
 const C_BAD = "#DC2626";
+const C_TRANSFER = "#0891B2";
 
 const HATCH =
   "repeating-linear-gradient(-45deg, rgba(255,255,255,0.55) 0, rgba(255,255,255,0.55) 1px, transparent 1px, transparent 3px)";
@@ -52,12 +53,14 @@ function money(v: number, base: string): string {
 
 function MoneyTable({
   title,
+  rowTitle,
   rows,
   pick,
   base,
   tone,
 }: {
   title: string;
+  rowTitle: string;
   rows: YearFormRow[];
   pick: (r: YearFormRow) => number;
   base: string;
@@ -67,7 +70,7 @@ function MoneyTable({
     <table className={`print-year-table print-year-table-${tone}`}>
       <thead>
         <tr>
-          <th>Статья</th>
+          <th>{rowTitle}</th>
           <th>{title}</th>
         </tr>
       </thead>
@@ -176,6 +179,8 @@ export function BudgetYearFormPrint({ form, base }: Props) {
     <div className="print-root print-year-form-root" aria-hidden="true">
       {form.sections.flatMap((section) => {
         const pages: ReactNode[] = [];
+        const transfer = section.key.startsWith("transfer-");
+        const rowTitle = transfer ? (section.kind === "expense" ? "Куда" : "Откуда") : "Статья";
         const tableChunks = paginateGroups(
           section.rows,
           tableRowsPerPage(),
@@ -203,6 +208,7 @@ export function BudgetYearFormPrint({ form, base }: Props) {
               <div className="print-year-pair">
                 <MoneyTable
                   title="План"
+                  rowTitle={rowTitle}
                   rows={rows}
                   pick={(r) => r.planYtd}
                   base={base}
@@ -210,6 +216,7 @@ export function BudgetYearFormPrint({ form, base }: Props) {
                 />
                 <MoneyTable
                   title="Факт"
+                  rowTitle={rowTitle}
                   rows={rows}
                   pick={(r) => r.factYtd}
                   base={base}
@@ -269,19 +276,19 @@ export function BudgetYearFormPrint({ form, base }: Props) {
                   title="Отклонение от плана — с начала года"
                   bars={varianceBars}
                   rows={rows}
-                  color={C_GOOD}
+                  color={transfer ? C_TRANSFER : C_GOOD}
                   base={base}
-                  bySign
+                  bySign={!transfer}
                   invertSign={false}
                 />
                 <BarColumn
                   title="Рост к прошлому году"
                   bars={growthBars}
                   rows={rows}
-                  color={C_BAD}
+                  color={transfer ? C_TRANSFER : C_BAD}
                   base={base}
                   percent
-                  bySign
+                  bySign={!transfer}
                   invertSign={section.key === "expense"}
                 />
               </div>

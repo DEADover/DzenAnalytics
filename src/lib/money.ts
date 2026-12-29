@@ -8,10 +8,19 @@
  * что округляем там же, где пересчитываем, а дальше всё складывается ровно.
  */
 export function roundMoney(value: number): number {
-  if (!Number.isFinite(value)) return value;
-  // Сдвиг на EPSILON — чтобы 1,005 стало 1,01, а не 1,00 из-за двоичной записи.
-  const r = Math.round((Math.abs(value) + Number.EPSILON) * 100) / 100;
-  return value < 0 ? -r : r;
+  if (!Number.isFinite(value * 100)) return value;
+  return moneyCents(value) / 100;
+}
+
+/** Целые копейки для суммирования операций без зависимости от порядка строк. */
+export function moneyCents(value: number): number {
+  const scaled = Math.abs(value) * 100;
+  // Погрешность умножения на курс и затем на 100 может сдвинуть 4,105
+  // ниже половины копейки. На крупных суммах ограничиваем поправку
+  // миллионной долей копейки, чтобы не сдвигать само значение.
+  const tolerance = Math.min(1e-6, 2 * Number.EPSILON * Math.max(100, scaled));
+  const cents = Math.round(scaled + tolerance);
+  return value < 0 && cents !== 0 ? -cents : cents;
 }
 
 /** Сумма денежных значений до копейки: без хвостов вроде 0,1 + 0,2 = 0,30000000000000004. */

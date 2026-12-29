@@ -25,6 +25,7 @@ export function DeviationPill({
   downTitle = "Меньше",
   formatAmount,
   moneyDigits,
+  averageMonths,
 }: {
   current: number;
   /** С чем сравниваем. `undefined` — сравнивать не с чем. */
@@ -49,6 +50,8 @@ export function DeviationPill({
   formatAmount?: (abs: number) => string;
   /** Для денежных рядов с точностью до копейки — число знаков при показе. */
   moneyDigits?: 0 | 2;
+  /** Когда база — среднее месячных сумм, у него есть доли копейки. */
+  averageMonths?: number;
 }) {
   // Все три состояния — «не с чем сравнивать», «без изменений» и сама пилюля —
   // занимают ОДИНАКОВУЮ коробку. Иначе строка таблицы становится ниже там, где
@@ -64,7 +67,7 @@ export function DeviationPill({
         —
       </span>
     );
-  const { diff, same, flipped, scale, smallBase } = deviation(current, baseline ?? 0, moneyDigits);
+  const { diff, share, same, flipped, smallBase } = deviation(current, baseline ?? 0, moneyDigits, averageMonths);
   if (same) {
     return (
       <span className={quiet} title={sameLabel}>
@@ -86,7 +89,7 @@ export function DeviationPill({
   const pctOf = (share: number) => (share < 0.005 ? "менее 1%" : formatPct(share, 0));
   let label: string;
   if (mode === "both") {
-    label = flipped || smallBase ? amount : `${amount} (${pctOf(Math.abs(diff) / scale)})`;
+    label = flipped || smallBase ? amount : `${amount} (${pctOf(Math.abs(share))})`;
   } else if (mode === "money" || flipped) {
     label = amount;
   } else if (smallBase) {
@@ -95,7 +98,7 @@ export function DeviationPill({
   } else {
     // Округлённый до целого ноль — это не «ничего не изменилось», а «изменилось
     // меньше процента». Цветная пилюля с надписью «0%» читается как ошибка.
-    label = pctOf(Math.abs(diff) / scale);
+    label = pctOf(Math.abs(share));
   }
   return (
     <span

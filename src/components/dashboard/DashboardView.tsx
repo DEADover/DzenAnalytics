@@ -739,6 +739,7 @@ export function DashboardView() {
         return (
           <WatchWidget
             category={p.category}
+            dailyLabels={p.view === "pace" ? paceLabels : undefined}
             subcategory={p.subcategory}
             transactions={transactions}
             ym={m.ym}
@@ -757,13 +758,15 @@ export function DashboardView() {
         return (
           <TagWatchWidget
             tag={p.tag}
+            dailyLabels={p.view === "pace" ? paceLabels : undefined}
+            income={p.income === true}
             tagMode={p.tagMode}
             transactions={transactions}
             ym={m.ym}
             monthStartDay={monthStartDay}
             today={paceToday}
             base={m.base}
-            onPick={(tag, mode) => void setTag(p.key, tag, mode)}
+            onPick={(tag, mode, income) => void setTag(p.key, tag, mode, income)}
             onOpen={showDrill}
           />
         );

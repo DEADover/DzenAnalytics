@@ -4,6 +4,7 @@ import { ProgressBar } from "./ProgressBar";
 import { CategoryDot } from "./CategoryDot";
 import { formatDate, formatMoney } from "../lib/format";
 import type { PlannedOp } from "../lib/plannedOps";
+import { useAccountDirectory } from "../hooks/useAccountDirectory";
 import { planResidue } from "../lib/zenPlanRules";
 
 export interface BudgetCellSub {
@@ -25,6 +26,8 @@ export function BudgetCellSummary({
   ahead,
   subs,
   upcoming,
+  overdue = [],
+  transfer = false,
   category,
   base,
 }: {
@@ -35,10 +38,19 @@ export function BudgetCellSummary({
   ahead: number;
   subs: BudgetCellSub[];
   upcoming: PlannedOp[];
+  overdue?: PlannedOp[];
+  transfer?: boolean;
   /** Категория — для значков подкатегорий. */
   category: string;
   base: string;
 }) {
+  const accounts = useAccountDirectory();
+  const description = (p: PlannedOp) => {
+    if (p.kind !== "transfer") return p.payee || p.comment || p.category;
+    const from = (p.accountKey && accounts.byKey.get(p.accountKey)?.label) || p.account;
+    const to = (p.toAccountKey && accounts.byKey.get(p.toAccountKey)?.label) || p.toAccount;
+    return [from, to].filter(Boolean).join(" → ");
+  };
   const income = kind === "income";
   const residue = planResidue(plan, fact, ahead);
   const over = plan > 0 && fact > plan ? fact - plan : 0;
@@ -47,12 +59,12 @@ export function BudgetCellSummary({
       <StatRow>
         <StatCell label="План" value={formatMoney(plan, base)} />
         <StatCell
-          label={income ? "Поступило" : "Потрачено"}
+          label={transfer ? (income ? "Зачислено" : "Списано") : income ? "Поступило" : "Потрачено"}
           value={formatMoney(fact, base)}
           tone={income ? "income" : "expense"}
         />
         <StatCell
-          label={income ? "Ещё поступит" : "Остаток"}
+          label={income && !transfer ? "Ещё поступит" : "Остаток"}
           value={formatMoney(residue, base)}
           tone={residue > 0 ? "accent" : "default"}
           note={over > 0 ? (income ? `Сверх плана ${formatMoney(over, base)}` : `Перерасход ${formatMoney(over, base)}`) : undefined}
@@ -67,7 +79,7 @@ export function BudgetCellSummary({
           label={`${Math.round((fact / plan) * 100)}% плана`}
         />
       )}
-      {(subs.length > 0 || upcoming.length > 0) && (
+      {(subs.length > 0 || upcoming.length > 0 || overdue.length > 0) && (
         <div className="grid gap-3 md:grid-cols-2">
           {subs.length > 0 && (
             <div className="space-y-1">
@@ -100,21 +112,21 @@ export function BudgetCellSummary({
               ))}
             </div>
           )}
-          {upcoming.length > 0 && (
-            <div className="space-y-1">
-              <div className="text-xs uppercase tracking-wide text-muted">Запланировано</div>
-              {upcoming.map((p) => (
+          {([["Запланировано", upcoming], ["Просрочено", overdue]] as const).map(([title, ops]) => ops.length > 0 && (
+            <div className="space-y-1" key={title}>
+              <div className="text-xs uppercase tracking-wide text-muted">{title}</div>
+              {ops.map((p) => (
                 <div
                   key={p.id}
                   className="flex items-center gap-2 text-sm px-2 py-1.5"
-                  data-budget-cell-planned
+                  data-budget-cell-planned={ops === overdue ? "overdue" : "upcoming"}
                 >
                   <CalendarClock className="w-4 h-4 text-muted shrink-0" aria-hidden />
                   <span className="text-muted tabular-nums whitespace-nowrap">
                     {formatDate(p.date, "short")}
                   </span>
-                  <span className="flex-1 min-w-0 truncate">
-                    {p.payee || p.comment || p.category}
+                  <span className="flex-1 min-w-0 truncate" title={description(p)}>
+                    {description(p)}
                   </span>
                   <span
                     className={`tabular-nums whitespace-nowrap ${income ? "text-income" : "text-expense"}`}
@@ -124,7 +136,7 @@ export function BudgetCellSummary({
                 </div>
               ))}
             </div>
-          )}
+          ))}
         </div>
       )}
     </div>

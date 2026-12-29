@@ -62,10 +62,12 @@ export function TooltipFacts({
   title,
   facts,
   note,
+  wrapLabels = false,
 }: {
   /** What is being measured / the formula, in one short line. */
   title?: ReactNode;
   facts?: TooltipFact[];
+  wrapLabels?: boolean;
   /** Caveats and «where to change it» — smaller, under the numbers. */
   note?: ReactNode;
 }) {
@@ -79,8 +81,8 @@ export function TooltipFacts({
               «Yandex» в один день), и с одинаковыми ключами React путал строки —
               при движении по графику в подсказке оставались строки соседних дней. */}
           {facts.map((f, i) => (
-            <div key={i} className="flex items-center justify-between gap-6">
-              <span className="flex items-center gap-1.5 text-muted whitespace-nowrap">
+            <div key={i} className={`flex items-center justify-between ${wrapLabels ? "flex-wrap gap-x-2" : "gap-6"}`}>
+              <span className={`flex items-center gap-1.5 text-muted ${wrapLabels ? "min-w-0" : "whitespace-nowrap"}`}>
                 {(f.swatch || f.swatchColor || f.icon) && (
                   <span className="w-3.5 shrink-0 flex items-center justify-center [&>svg]:w-3.5 [&>svg]:h-3.5">
                     {f.swatch || f.swatchColor ? (
@@ -96,7 +98,7 @@ export function TooltipFacts({
                 {f.label}
               </span>
               <span
-                className={`tabular-nums whitespace-nowrap ${
+                className={`tabular-nums whitespace-nowrap ${wrapLabels ? "ml-auto" : ""} ${
                   f.strong ? "font-semibold" : ""
                 } ${f.tone ? TONE_TEXT[f.tone] : ""}`}
               >

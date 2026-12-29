@@ -296,15 +296,16 @@ export function formatPct(value: number, digits = 1): string {
   // идут через ru-RU — процент просто отстал.
   // Знак рисуем сами — типографским минусом «−», как в `formatMoney`: иначе в
   // одной строке соседствовали бы «−5 000 ₽» и «-5,5%».
-  const pct = value * 100;
+  // Intl переводит долю в проценты без промежуточного умножения в JS:
+  // 0,145 × 100 в double даёт 14,499999999999998 и ошибочные 14% вместо 15%.
   const body = new Intl.NumberFormat("ru-RU", {
+    style: "percent",
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
-  }).format(Math.abs(pct));
-  // Округление может съесть знак: −0,04% при одном знаке — это «0,0%», и
-  // минус перед нулём выглядел бы ошибкой.
-  const signed = pct < 0 && Number(body.replace(/[^\d]/g, "")) !== 0;
-  return `${signed ? "−" : ""}${body}%`;
+  }).format(Math.abs(value)).replace(/\s+%$/, "%");
+  // Не показываем минус при округлении до нуля.
+  const signed = value < 0 && /[1-9]/.test(body);
+  return `${signed ? "−" : ""}${body}`;
 }
 
 /**

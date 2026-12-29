@@ -280,6 +280,43 @@ describe("budgetUnplannedRows — траты без плана", () => {
 });
 
 describe("openingBudgetRow и итоги месяца", () => {
+  it("#178: перевод не попадает в одноимённую статью с планом и без него", () => {
+    const scope = { accounts: new Set(["Карта"]), perimeterTransfers: true };
+    const path = { category: "Переводы", subcategory: "Вклад" };
+    const transactions = [
+      tx({ date: "2026-03-10", kind: "transfer", incomeAccount: "Вклад", amount: 950 }),
+      tx({ date: "2026-03-11", ...path, amount: 150 }),
+    ];
+    for (const amount of [0, 200]) {
+      const s = src([line({ ...path, amount })], transactions, {
+        plannedAsPlan: [planned({ ...path, transfer: true, amount: 1000 })],
+      });
+      const rows = budgetPlanRows(s, "2026-03", scope);
+      const all = [...rows, ...budgetUnplannedRows(s, "2026-03", scope, rows)];
+      expect(all).toHaveLength(1);
+      const totals = budgetMonthTotals(all, s, "2026-03", scope);
+      expect(totals.expense).toEqual({ plan: amount, fact: 150 });
+      expect(totals.transferRows.expense).toEqual([{ account: "Вклад", plan: 1000, fact: 950 }]);
+      expect(totals.delta).toEqual({ plan: -1000 - amount, fact: -1100 });
+    }
+  });
+
+  it("#178: назначенный перевод и его исполнение показываются раздельно, вне статей", () => {
+    const scope = { accounts: new Set(["Карта"]), perimeterTransfers: true };
+    const s = src([], [
+      tx({ date: "2026-03-10", kind: "transfer", outcomeAccount: "Карта", incomeAccount: "Вклад", amount: 950 }),
+    ], { plannedAsPlan: [
+      planned({ transfer: true, category: "Переводы", subcategory: "Вклад", amount: 1000 }),
+      planned({ transfer: true, category: "Переводы", subcategory: "Вклад", amount: 500, ym: "2026-04" }),
+    ] });
+    const rows = budgetPlanRows(s, "2026-03", scope);
+    expect(rows).toEqual([]);
+    const totals = budgetMonthTotals(rows, s, "2026-03", scope);
+    expect(totals.transferRows.expense).toEqual([{account: "Вклад", plan: 1000, fact: 950}]);
+    expect(totals.delta).toEqual({plan: -1000, fact: -950});
+    expect(totals.expense).toEqual({plan: 0, fact: 0});
+  });
+
   it("входящий баланс: нет — нет строки; будущий месяц — прогноз", () => {
     expect(openingBudgetRow(null, "2026-03", "2026-03")).toBeNull();
     expect(openingBudgetRow(5000, "2026-03", "2026-03")).toMatchObject({ planned: 5000, fact: 5000, forecast: false, opening: true });

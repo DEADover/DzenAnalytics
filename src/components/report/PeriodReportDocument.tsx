@@ -643,6 +643,26 @@ function Budget({ report }: { report: PeriodReport }) {
         {Math.abs(budget.unplanned) >= 0.5 && plain("Вне плана", budget.unplanned, "unplanned")}
         {budget.groups.map((g) => plain(g.category, g.fact, `group:${g.category}`))}
       </div>
+      {budget.transfers.length > 0 && (
+        <table className="pr-table" aria-label="Переводы в бюджете">
+          <thead>
+            <tr>
+              <th>Переводы</th>
+              <th className="pr-num">План</th>
+              <th className="pr-num">Факт</th>
+            </tr>
+          </thead>
+          <tbody>
+            {budget.transfers.map((row) => (
+              <tr key={row.category}>
+                <td>{row.category}</td>
+                <td className="pr-num pr-muted">{money(row.plan, base)}</td>
+                <td className="pr-num">{money(row.fact, base)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
     </>
   );
 }

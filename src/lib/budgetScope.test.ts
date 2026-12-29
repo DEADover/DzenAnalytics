@@ -168,6 +168,16 @@ describe("transactionsForCell", () => {
     expect(got.map((t) => t.account)).toEqual(["Карта"]);
   });
 
+  it("#178: не смешивает в расшифровке перевод с одноимённой статьёй", () => {
+    const cell = { category: "Переводы", subcategory: "Вклад" };
+    const expense = tx(cell);
+    const payment = transfer("Карта", "Вклад");
+    const operations = [expense, payment];
+    const accounts = perimeter(["Карта"]);
+    expect(transactionsForCell(operations, accounts, { ...cell, transfer: true })).toEqual([payment]);
+    expect(transactionsForCell(operations, accounts, { ...cell, transfer: false })).toEqual([expense]);
+  });
+
   it("различает направления одной статьи «Перевод»", () => {
     const out = transactionsForCell(txs, scope, {
       kind: "expense",

@@ -13,7 +13,8 @@
 
 import type { Transaction } from "../types";
 import { niceScale } from "./dashboardModel";
-import { buildCompareTrack } from "./compareTrack";
+import { moneyCents } from "./money";
+import { buildCompareTrack, type TrackKind } from "./compareTrack";
 import { endAfterDays, periodKey, periodRange, shiftPeriod, spanDays } from "./period";
 import { NO_CATEGORY } from "./zenmoneyMap";
 
@@ -59,7 +60,7 @@ export interface SpendingPace {
   nowAt: number;
   /** Прошлый месяц к тому же дню; null — истории нет. */
   prevAt: number | null;
-  /** Среднее к тому же дню; null — меньше двух полных месяцев истории. */
+  /** Среднее к тому же дню; null — недостаточно полных месяцев истории. */
   avgAt: number | null;
   /** Прошлый месяц целиком. */
   prevTotal: number | null;
@@ -70,6 +71,12 @@ export interface SpendingPace {
 /** Сколько месяцев берётся в среднее, если история позволяет. */
 export const PACE_AVG_MONTHS = 3;
 
+/** Берём всю историю до отбора категории или тега, чтобы не потерять месяцы без операций. */
+export function firstHistoryMonth(txs: Transaction[], startDay: number): string {
+  const first = txs.reduce((mn, t) => (mn === "" || t.date < mn ? t.date : mn), "");
+  return first ? periodKey(first, startDay) : "";
+}
+
 export function buildSpendingPace(
   txs: Transaction[],
   ym: string,
@@ -78,13 +85,27 @@ export function buildSpendingPace(
   today: string,
   avgMonths: number = PACE_AVG_MONTHS
 ): SpendingPace {
+  return buildMonthlyPace(txs, ym, startDay, today, {
+    kind: "expense", firstYm: firstHistoryMonth(txs, startDay), avgMonths, minAvgMonths: 2,
+  });
+}
+
+/** Нарастающий итог для всех операций либо для одной статьи или тега. */
+export function buildMonthlyPace(
+  txs: Transaction[],
+  ym: string,
+  startDay: number,
+  today: string,
+  { kind, firstYm, avgMonths = PACE_AVG_MONTHS, minAvgMonths = 1 }: {
+    kind: TrackKind;
+    firstYm: string;
+    avgMonths?: number;
+    minAvgMonths?: 1 | 2;
+  }
+): SpendingPace {
   const full = periodRange(ym, startDay);
   const days = spanDays(full.from, full.to);
   const to = today < full.from ? "" : today < full.to ? today : full.to;
-
-  // Первый месяц истории: всё, что раньше него, — пустота, а не «ноль трат».
-  const first = txs.reduce((mn, t) => (mn === "" || t.date < mn ? t.date : mn), "");
-  const firstYm = first ? periodKey(first, startDay) : "";
 
   const prevYm = shiftPeriod(ym, -1);
   const hasPrev = firstYm !== "" && prevYm >= firstYm;
@@ -96,13 +117,11 @@ export function buildSpendingPace(
     if (firstYm === "" || w <= firstYm) break;
     avgWindows.push(periodRange(w, startDay));
   }
-  // Среднее по одному месяцу — это и есть прошлый месяц: вторая линия поверх
-  // первой ничего не добавляет.
-  const hasAvg = avgWindows.length >= 2;
-
   const a = { full, to };
-  const prev = buildCompareTrack(txs, "expense", a, hasPrev ? [periodRange(prevYm, startDay)] : []);
-  const avg = hasAvg ? buildCompareTrack(txs, "expense", a, avgWindows) : null;
+  const prev = buildCompareTrack(txs, kind, a, hasPrev ? [periodRange(prevYm, startDay)] : []);
+  // Одного полного месяца достаточно для «Обычно» в наблюдении. Линию не дублируем.
+  const avg = avgWindows.length < minAvgMonths ? null
+    : avgWindows.length === 1 ? prev : buildCompareTrack(txs, kind, a, avgWindows);
 
   const points: PacePoint[] = [];
   for (let i = 0; i < days; i++) {
@@ -112,7 +131,8 @@ export function buildSpendingPace(
       date: p?.dateA ?? "",
       now: p?.a ?? null,
       prev: hasPrev ? (p?.b ?? null) : null,
-      avg: avg ? (avg.points[i]?.b ?? null) : null,
+      // Если все месяцы короче, для сравнения берём среднее их итогов.
+      avg: avg ? (avg.points[i]?.b ?? avg.bTotal) : null,
     });
   }
 
@@ -127,7 +147,7 @@ export function buildSpendingPace(
     prevAt: hasPrev ? (at?.prev ?? prev.bTotal) : null,
     avgAt: avg ? (at?.avg ?? avg.bTotal) : null,
     prevTotal: hasPrev ? prev.bTotal : null,
-    avgMonths: hasAvg ? avgWindows.length : 0,
+    avgMonths: avg ? avgWindows.length : 0,
   };
 }
 
@@ -180,7 +200,7 @@ export function paceCategories(
           : null;
     if (!into) continue;
     const name = t.category || NO_CATEGORY;
-    into.set(name, (into.get(name) ?? 0) + amount);
+    into.set(name, (into.get(name) ?? 0) + moneyCents(amount));
   }
 
   const sorted = [...now.entries()].sort((a, b) => b[1] - a[1]);
@@ -188,8 +208,8 @@ export function paceCategories(
   const named = new Set(head.map(([name]) => name));
   const rows: PaceCategory[] = head.map(([name, v]) => ({
     name,
-    now: v,
-    prev: hasPrev ? (prev.get(name) ?? 0) : null,
+    now: v / 100,
+    prev: hasPrev ? (prev.get(name) ?? 0) / 100 : null,
   }));
 
   let restNow = 0;
@@ -205,6 +225,6 @@ export function paceCategories(
       restPrev += v;
       restAny = true;
     }
-  if (restAny) rows.push({ name: "Остальное", now: restNow, prev: hasPrev ? restPrev : null, rest: true });
+  if (restAny) rows.push({ name: "Остальное", now: restNow / 100, prev: hasPrev ? restPrev / 100 : null, rest: true });
   return rows;
 }

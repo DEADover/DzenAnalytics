@@ -7,6 +7,7 @@ import {
   type ZenPlanRules,
 } from "../lib/zenPlanRules";
 import { useDataStore } from "../store/useDataStore";
+import { inPerimeter, type BudgetScope } from "../lib/budgetScope";
 import { accountKeyOf } from "../lib/accountKey";
 
 /**
@@ -57,7 +58,8 @@ export function useZenOpeningBalance(
   fromIso: string,
   todayIso: string,
   /** Считать и счета вне баланса (настройка бюджета). */
-  includeOffBalance = false
+  includeOffBalance = false,
+  scope?: BudgetScope
 ): number | null {
   const cache = useSyncExternalStore(subscribeZenCache, peekZenCache, peekZenCache);
   const rates = useDataStore((s) => s.rates);
@@ -80,8 +82,8 @@ export function useZenOpeningBalance(
       const r = rates.base === "RUB" ? histDayRates[dayBefore]?.[cur] : undefined;
       return amount * (r ?? rates.rates[cur] ?? 1);
     };
-    return openingBalance(withOffBalance(cache.accounts, includeOffBalance), cache.transactions, fromIso, toBase);
-  }, [rules, cache, fromIso, todayIso, rates, histDayRates, includeOffBalance]);
+    return openingBalance(balanceAccounts(cache.accounts, includeOffBalance, scope), cache.transactions, fromIso, toBase);
+  }, [rules, cache, fromIso, todayIso, rates, histDayRates, includeOffBalance, scope]);
 }
 
 /**
@@ -92,7 +94,8 @@ export function useZenOpeningBalance(
 export function useZenBalanceNow(
   rules: ZenPlanRules | undefined | null,
   /** Считать и счета вне баланса (настройка бюджета). */
-  includeOffBalance = false
+  includeOffBalance = false,
+  scope?: BudgetScope
 ): number | null {
   const cache = useSyncExternalStore(subscribeZenCache, peekZenCache, peekZenCache);
   const rates = useDataStore((s) => s.rates);
@@ -100,13 +103,13 @@ export function useZenBalanceNow(
     if (!rules?.openingBalance || !cache) return null;
     const code = new Map(cache.instruments.map((i) => [i.id, i.shortTitle]));
     let sum = 0;
-    for (const a of cache.accounts) {
-      if (!a.inBalance && !includeOffBalance) continue;
+    for (const a of balanceAccounts(cache.accounts, includeOffBalance, scope)) {
+      if (!a.inBalance) continue;
       const cur = code.get(a.instrument);
       sum += !cur || cur === rates.base ? a.balance : a.balance * (rates.rates[cur] ?? 1);
     }
     return sum;
-  }, [rules, cache, rates, includeOffBalance]);
+  }, [rules, cache, rates, includeOffBalance, scope]);
 }
 
 /**
@@ -122,7 +125,8 @@ export function useZenBalanceSpan(
   fromIso: string,
   todayIso: string,
   /** Считать и счета вне баланса (настройка бюджета). */
-  includeOffBalance = false
+  includeOffBalance = false,
+  scope?: BudgetScope
 ): { start: number; now: number } | null {
   const cache = useSyncExternalStore(subscribeZenCache, peekZenCache, peekZenCache);
   const rates = useDataStore((s) => s.rates);
@@ -134,14 +138,20 @@ export function useZenBalanceSpan(
       if (!cur || cur === rates.base) return amount;
       return amount * (rates.rates[cur] ?? 1);
     };
-    const accounts = withOffBalance(cache.accounts, includeOffBalance);
+    const accounts = balanceAccounts(cache.accounts, includeOffBalance, scope);
     let now = 0;
     for (const a of accounts) if (a.inBalance) now += toBase(a.balance, a.instrument);
     return { start: openingBalance(accounts, cache.transactions, fromIso, toBase), now };
-  }, [cache, fromIso, todayIso, rates, includeOffBalance]);
+  }, [cache, fromIso, todayIso, rates, includeOffBalance, scope]);
 }
 
-/** Счета «как в балансе» все разом — когда бюджет считает и счета вне баланса. */
-function withOffBalance<T extends { inBalance: boolean }>(accounts: T[], include: boolean): T[] {
-  return include ? accounts.map((a) => (a.inBalance ? a : { ...a, inBalance: true })) : accounts;
+/** Остатки и переводы должны относиться к одним и тем же счетам. */
+function balanceAccounts<T extends { id: string; title: string; type?: string; inBalance: boolean }>(
+  accounts: T[], include: boolean, scope?: BudgetScope
+): T[] {
+  if (!scope?.perimeterTransfers && !include) return accounts;
+  return accounts.map(a => {
+    const inBalance = scope?.perimeterTransfers ? inPerimeter(scope, accountKeyOf(a)) : include;
+    return a.inBalance === inBalance ? a : { ...a, inBalance };
+  });
 }

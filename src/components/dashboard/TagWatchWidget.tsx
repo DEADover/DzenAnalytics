@@ -10,7 +10,8 @@
 import { useMemo, useState } from "react";
 import { Hash, Pencil } from "lucide-react";
 import { BlockTitle } from "./blocks/shared";
-import { WatchBars, WatchHead } from "./blocks/watch";
+import type { PaceLabels } from "./blocks/pace";
+import { WatchBars, WatchDaily, WatchHead } from "./blocks/watch";
 import { Combobox } from "../Combobox";
 import { Segmented } from "../Segmented";
 import { SectionEmpty } from "../SectionEmpty";
@@ -25,6 +26,8 @@ import type { Transaction } from "../../types";
 export function TagWatchWidget({
   tag,
   tagMode,
+  income,
+  dailyLabels,
   transactions,
   ym,
   monthStartDay,
@@ -36,12 +39,14 @@ export function TagWatchWidget({
   /** Пусто — тег ещё не выбран. */
   tag: string | undefined;
   tagMode: TagMode | undefined;
+  income: boolean;
+  dailyLabels?: PaceLabels;
   transactions: Transaction[];
   ym: string;
   monthStartDay: number;
   today: string;
   base: string;
-  onPick: (tag: string, mode: TagMode) => void;
+  onPick: (tag: string, mode: TagMode, income?: boolean) => void;
   onOpen: (title: string, txs: Transaction[], subtitle: string) => void;
 }) {
   const [picking, setPicking] = useState(false);
@@ -55,13 +60,14 @@ export function TagWatchWidget({
 
   // Сторона, по которой у тега нет ничего — ни в этом месяце, ни раньше, — не
   // показывается: тег «только про расходы» не должен нести пустую колонку
-  // доходов. Если пусто с обеих сторон, оставляем расходы — с нулём.
+  // доходов. Если пусто с обеих сторон, сохраняем выбранную сторону графика.
   const sides = useMemo(() => {
     if (!watch) return [];
-    const used = (k: WatchKind) => watch[k].bars.some((b) => b.total !== 0);
+    const used = (k: WatchKind) => watch[k].hasActivity;
     const out: WatchKind[] = (["expense", "income"] as const).filter(used);
-    return out.length > 0 ? out : (["expense"] as WatchKind[]);
-  }, [watch]);
+    if (!out.length) out.push(dailyLabels && income ? "income" : "expense");
+    return out;
+  }, [watch, dailyLabels, income]);
 
   const openMonth = (month: string, kind?: WatchKind) => {
     if (!tag) return;
@@ -70,7 +76,7 @@ export function TagWatchWidget({
       transactions.filter(
         (t) =>
           inTag(t, tag, mode) &&
-          periodKey(t.date, monthStartDay) === month &&
+          t.date <= today && periodKey(t.date, monthStartDay) === month &&
           (kind ? watchAmount(t, kind) !== 0 : t.kind !== "transfer")
       ),
       kind === "income" ? "Доходы по тегу" : kind === "expense" ? "Расходы по тегу" : "Операции по тегу"
@@ -79,17 +85,18 @@ export function TagWatchWidget({
 
   const showPicker = !tag || picking;
   const two = sides.length > 1;
+  const dailyKind = two ? (income ? "income" : "expense") : sides[0];
 
   return (
     <>
       <BlockTitle
         title={
           tag ? (
-            <span className="inline-flex items-center gap-2 min-w-0 align-middle">
+            <span className="inline-flex items-center gap-2 min-w-0 max-w-full align-middle">
               <span className="w-6 h-6 shrink-0 rounded-full bg-accent/10 text-accent grid place-items-center">
                 <Hash className="w-3.5 h-3.5" aria-hidden="true" />
               </span>
-              <span className="truncate">{mode === "hashtags" ? tag : label}</span>
+              <span className="truncate" title={label}>{mode === "hashtags" ? tag : label}</span>
             </span>
           ) : (
             "Тег под наблюдением"
@@ -102,7 +109,10 @@ export function TagWatchWidget({
             полные месяцы, не больше трёх. Тегом может быть хэштег в комментарии
             или вторая категория операции. Сторона, по которой у тега ничего
             нет, не показывается. Возвраты уменьшают расход, переводы не
-            считаются. Клик по числу или столбику открывает операции за месяц.
+            считаются. В настройке главной выберите вид 2 «Темп по дням»,
+            чтобы сравнить накопленные суммы с прошлым месяцем и средним.
+            Если у тега есть и расходы, и доходы, переключайте их над графиком.
+            Клик по числу или столбику открывает операции за месяц.
           </p>
         }
         right={
@@ -120,6 +130,7 @@ export function TagWatchWidget({
           ) : undefined
         }
         rightSmall
+        truncateTitle={!!tag}
         // Раздел открывается на этом теге и в его режиме: «Отпуск»-хэштег и
         // «Отпуск» — вторая категория живут в разных списках.
         to={tag ? `/tags?mode=${mode}&tag=${encodeURIComponent(tag)}` : "/tags"}
@@ -130,32 +141,48 @@ export function TagWatchWidget({
           tag={tag ?? ""}
           mode={tagMode}
           onChange={(next, nextMode) => {
-            onPick(next, nextMode);
+            if (next !== tag || nextMode !== mode) onPick(next, nextMode);
             setPicking(false);
           }}
         />
       )}
-      {watch && tag && (
+      {watch && tag && (!dailyLabels || !picking) && (
         <div className="flex-1 min-h-0 flex flex-col gap-3" data-testid="tag-watch-widget">
-          <div className={two ? "grid grid-cols-2 gap-3" : ""}>
-            {sides.map((kind) => (
-              <WatchHead
-                key={kind}
-                watch={watch[kind]}
-                kind={kind}
-                ym={ym}
-                today={today}
+          {dailyLabels ? (
+            <WatchDaily
+              watch={watch[dailyKind]}
+              kind={dailyKind}
+              name={label}
+              labels={dailyLabels}
+              ym={ym}
+              today={today}
+              base={base}
+              onOpen={() => openMonth(ym, dailyKind)}
+              onKind={two ? (k) => onPick(tag, mode, k === "income") : undefined}
+            />
+          ) : (
+            <>
+              <div className={two ? "grid grid-cols-2 gap-3" : ""}>
+                {sides.map((kind) => (
+                  <WatchHead
+                    key={kind}
+                    watch={watch[kind]}
+                    kind={kind}
+                    ym={ym}
+                    today={today}
+                    base={base}
+                    onOpen={() => openMonth(ym, kind)}
+                    label={two ? (kind === "income" ? "Доходы" : "Расходы") : undefined}
+                  />
+                ))}
+              </div>
+              <WatchBars
+                series={sides.map((kind) => ({ kind, watch: watch[kind] }))}
                 base={base}
-                onOpen={() => openMonth(ym, kind)}
-                label={two ? (kind === "income" ? "Доходы" : "Расходы") : undefined}
+                onOpen={(month) => openMonth(month, two ? undefined : sides[0])}
               />
-            ))}
-          </div>
-          <WatchBars
-            series={sides.map((kind) => ({ kind, watch: watch[kind] }))}
-            base={base}
-            onOpen={(month) => openMonth(month, two ? undefined : sides[0])}
-          />
+            </>
+          )}
         </div>
       )}
     </>

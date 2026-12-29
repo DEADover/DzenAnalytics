@@ -3,11 +3,172 @@
  * строками своих групп, входящий баланс — первой строкой поступлений, а статья
  * открывается окном со сводкой (план, остаток, подкатегории) над операциями.
  */
+import { readFile } from "node:fs/promises";
 import type { Page } from "@playwright/test";
 import { test, expect, connectZen } from "./harness";
 import type { ZenDiffResponse, ZenTransaction } from "../src/lib/zenmoney";
 
 type Zen = { patchFull: ((diff: ZenDiffResponse) => ZenDiffResponse) | null };
+
+test("#178 — переводы в накопления видны в будущем году до первого списания", async ({page, zen}) => {
+  zen.patchFull = diff => {
+    const transfer = {
+      ...diff.reminderMarker![0], id: "oct-save", date: "2027-10-10",
+      outcomeAccount: "acc-tbank", incomeAccount: "acc-save",
+      outcome: 7000, income: 7000, tag: null, payee: "", comment: "#Резерв",
+    };
+    return {
+      ...diff,
+      account: diff.account.map(a => a.id === "acc-save" ? {...a, title: "Копилка", inBalance: false} : a),
+      reminderMarker: [
+        transfer,
+        {...transfer, id: "jan-save", date: "2027-01-15", income: 2000, outcome: 2000, comment: ""},
+      ],
+    };
+  };
+  await page.setViewportSize({width: 1440, height: 900});
+  await connectZen(page, "/budgets");
+  await page.getByRole("button", {name: "Год", exact: true}).first().click();
+  await page.getByTitle("Следующий год", {exact: true}).click();
+  const settings = page.getByRole("button", {name: "Настройки бюджета"});
+  const toggle = async (label: string) => {
+    await settings.click();
+    await page.getByRole("switch", {name: label, exact: true}).click();
+    await page.keyboard.press("Escape");
+  };
+  await toggle("Счета вне баланса в бюджете");
+  const rows = page.getByRole("row").filter({has: page.getByText("Переводы", {exact: true})});
+  await expect(rows).toHaveCount(0);
+  await toggle("Учитывать переводы");
+  await expect(rows).toHaveCount(2);
+  for (const row of await rows.all()) {
+    const cells = row.locator("td");
+    await expect(cells.nth(0)).toContainText(/9\s000/);
+    await expect(cells.nth(3)).toContainText(/2\s000/);
+    await expect(cells.nth(30)).toContainText(/7\s000/);
+    await expect(cells.nth(31)).not.toContainText(/7\s000/);
+  }
+  await rows.first().getByRole("button", {name: "Показать подкатегории"}).click();
+  await expect(page.getByRole("rowheader").filter({hasText: "Копилка"})).toBeVisible();
+  if (process.env.E2E_SHOTS) {
+    const table = await rows.first().evaluate(el => el.closest("table")!.getBoundingClientRect().bottom);
+    await page.screenshot({path: process.env.E2E_SHOTS + "/budget-178.png", animations: "disabled",
+      clip: {x: 0, y: 0, width: 1440, height: table + 18}});
+  }
+  await rows.first().locator("td").nth(3).getByRole("button", {name: /Показать план переводов/}).click();
+  const detail = page.locator("[data-budget-cell-planned]");
+  await expect(detail).toContainText("Копилка");
+  await expect(detail).toContainText(/2\s000/);
+  await page.keyboard.press("Escape");
+  await expect(detail).toBeHidden();
+  await toggle("Счета вне баланса в бюджете");
+  await expect(rows).toHaveCount(1);
+  await settings.click();
+  await page.getByRole("button", {name: /^Теги:/}).click();
+  const reserve = page.getByRole("checkbox", {name: "#Резерв", exact: true});
+  await reserve.click();
+  await expect(reserve).toBeChecked();
+  await page.keyboard.press("Escape");
+  await expect(reserve).toBeHidden();
+  await page.keyboard.press("Escape");
+  await expect(rows.first().locator("td").first()).toContainText(/7\s000/);
+  // По этому тегу есть только перевод. В годовой форме должна быть хотя бы одна страница.
+  await page.getByRole("button", { name: "Скачать годовой отчёт" }).click();
+  await page.getByRole("menuitem", { name: /Годовая форма PDF/ }).click();
+  const pdfRoot = page.locator(".print-year-form-root");
+  await expect(pdfRoot).toContainText("Переводы — списания");
+  await expect(pdfRoot).toContainText(/7\s000/);
+  await expect(pdfRoot).not.toContainText("Переводы — зачисления");
+  await expect(pdfRoot.locator(".print-bar-label").first()).toHaveText("Списания");
+  await page.getByRole("dialog").getByRole("button", { name: "Скачать PDF" }).click();
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "По тегу #Резерв", exact: true }).click();
+  const file = await download;
+  const bytes = await readFile(await file.path());
+  expect(bytes.subarray(0, 5).toString()).toBe("%PDF-");
+  if (process.env.E2E_SHOTS) await file.saveAs(process.env.E2E_SHOTS + "/budget-178-form.pdf");
+  await expect(page.getByRole("dialog")).toBeHidden();
+  await page.getByRole("button", {name: "Месяц", exact: true}).first().click();
+  const block = page.getByRole("heading", {name: "Переводы", exact: true}).locator("../..");
+  await expect(block).toContainText(/План\D*7\s000/);
+  const savings = block.getByRole("button", {name: /Копилка/});
+  await expect(savings).toContainText(/Факт\s*—/);
+  if (process.env.E2E_SHOTS) {
+    await block.screenshot({path: process.env.E2E_SHOTS + "/budget-178-month.png", animations: "disabled"});
+  }
+  await savings.click();
+  await expect(detail).toContainText(/7\s000/);
+  await page.keyboard.press("Escape");
+  await expect(detail).toBeHidden();
+  await toggle("Учитывать переводы");
+  await expect(block).toHaveCount(0);
+  await page.getByRole("button", {name: "Год", exact: true}).first().click();
+  await expect(rows).toHaveCount(0);
+  // План должен быть доступен и без единой фактической операции в ленте.
+  await page.evaluate(async () => {
+    type Store = { useDataStore: { setState: (patch: object) => void } };
+    const { useDataStore } = await (window as unknown as { __store: (n: string) => Promise<Store> }).__store("useDataStore");
+    useDataStore.setState({ transactions: [], transactionsRaw: [] });
+  });
+  await toggle("Учитывать переводы");
+  await expect(rows.first().locator("td").first()).toContainText(/7\s000/);
+});
+
+test("#178 — предстоящие переводы меняют остаток один раз, просроченные видны отдельно", async ({ page, zen }) => {
+  zen.patchFull = diff => {
+    const marker = {
+      ...diff.reminderMarker![0], id: "future", date: "2026-10-25",
+      outcomeAccount: "acc-tbank", incomeAccount: "acc-save",
+      outcome: 2000, income: 2000, tag: null, payee: "", comment: "",
+    };
+    return {
+      ...diff,
+      user: diff.user.map(u => ({ ...u, planBalanceMode: "balance", planSettings: "[]" })),
+      account: diff.account.map(a => ({
+        ...a, balance: a.id === "acc-tbank" ? 10000 : 0,
+        title: ["acc-save", "acc-usd"].includes(a.id) ? "Вклад" : a.title,
+        inBalance: a.id === "acc-tbank",
+      })),
+      budget: [],
+      transaction: [{ ...diff.transaction.find(t => t.incomeAccount !== t.outcomeAccount)!,
+        date: "2026-10-09", outcome: 500, income: 500, reminderMarker: "done" }],
+      reminderMarker: [
+        marker,
+        { ...marker, id: "late", date: "2026-10-08", outcome: 1000, income: 1000 },
+        { ...marker, id: "done", date: "2026-10-09", outcome: 500, income: 500 },
+      ],
+    };
+  };
+  await connectZen(page, "/budgets");
+  const toggle = async (label: string) => {
+    await page.getByRole("button", { name: "Настройки бюджета" }).click();
+    await page.getByRole("switch", { name: label, exact: true }).click();
+    await page.keyboard.press("Escape");
+  };
+  await toggle("Учитывать переводы");
+  const summary = page.getByTestId("month-plan-summary");
+  await expect(summary).toContainText(/7\s000/);
+  const payment = page.getByRole("button", { name: /Вклад · RUB/ });
+  await expect(payment).toContainText(/3\s500/);
+  await payment.click();
+  const detail = page.locator("[data-budget-cell-summary]");
+  await expect(detail.locator("[data-budget-cell-planned=upcoming]")).toContainText(/Вклад · RUB.*2\s000/);
+  await expect(detail.locator("[data-budget-cell-planned=overdue]")).toContainText(/Вклад · RUB.*1\s000/);
+  if (process.env.E2E_SHOTS) {
+    await detail.screenshot({path: process.env.E2E_SHOTS + "/budget-178-detail.png", animations: "disabled"});
+  }
+  await page.keyboard.press("Escape");
+  await expect(detail).toBeHidden();
+  await toggle("Счета вне баланса в бюджете");
+  await expect(summary).toContainText(/10\s000/);
+  await toggle("Счета вне баланса в бюджете");
+  await expect(summary).toContainText(/7\s000/);
+  const main = page.locator("main");
+  await main.locator("button", { has: page.locator("svg.lucide-chevron-right") }).first().click();
+  await expect(main.getByRole("button", { name: "Ноябрь 26 г." })).toBeVisible();
+  await expect(main.locator(".card", { hasText: "Входящий баланс" }).first()).toContainText(/7\s000/);
+  expect(zen.pushes).toHaveLength(0);
+});
 
 async function setup(page: Page, zen: Zen, mode: string, settings: string[] = []) {
   zen.patchFull = (diff) => {

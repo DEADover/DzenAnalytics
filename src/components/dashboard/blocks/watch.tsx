@@ -1,5 +1,10 @@
+import { useDisplayStore } from "../../../store/useDisplayStore";
 import { DeviationPill } from "../../DeviationPill";
 import { Tooltip } from "../../Tooltip";
+import { SectionEmpty } from "../../SectionEmpty";
+import { KindSwitcher } from "../../KindSwitcher";
+import { PacePlot, type PaceLabels } from "./pace";
+import { fitAmount } from "../../../lib/fitAmounts";
 import { dayAndMonth } from "../../../lib/dayLabel";
 import { formatMoney, formatNum, monthTitle } from "../../../lib/format";
 import { MONTHS, MONTHS_SHORT } from "../../../lib/months";
@@ -42,7 +47,9 @@ export function WatchHead({
    */
   label?: string;
 }) {
-  const sameDay = watch.running ? " к этому дню" : " за месяц";
+  const digits = useDisplayStore((s) => s.fractionDigits);
+  const days = watch.pace.nowDays;
+  const sameDay = watch.running ? " к этому дню" : ` за ${days} ${pluralRu(days, ["день", "дня", "дней"])}`;
   const verb = kind === "income" ? "Получено" : "Потрачено";
   // В узкой колонке (две стороны тега рядом) «к этому дню» не помещается и
   // обрезало сумму; что сравнение на тот же день, говорит подсказка пилюли.
@@ -69,7 +76,8 @@ export function WatchHead({
       </div>
       <div className="mt-1 flex items-center gap-2.5 flex-wrap">
         <span
-          className={`font-bold tracking-[-0.03em] tabular-nums leading-[1.1] whitespace-nowrap ${
+          ref={fitAmount}
+          className={`max-w-full font-bold tracking-[-0.03em] tabular-nums leading-[1.1] whitespace-nowrap ${
             label ? "text-[22px]" : "text-[28px]"
           } ${label ? (kind === "income" ? "text-income" : "text-expense") : ""}`}
           data-testid="watch-total"
@@ -79,6 +87,8 @@ export function WatchHead({
         {watch.avgAt !== null && (
           <span className="text-[13px]">
             <DeviationPill
+              moneyDigits={digits}
+              averageMonths={watch.avgMonths}
               current={watch.nowAt}
               baseline={watch.avgAt}
               base={base}
@@ -104,6 +114,30 @@ export function WatchHead({
   );
 }
 
+/** По дням сравниваем одну сторону за раз, чтобы не накладывать шесть линий. */
+export function WatchDaily({
+  watch, kind, ym, today, base, onOpen, labels, name, onKind,
+}: {
+  watch: CategoryWatch;
+  kind: WatchKind;
+  ym: string;
+  today: string;
+  base: string;
+  onOpen: () => void;
+  labels: PaceLabels;
+  name: string;
+  onKind?: (kind: WatchKind) => void;
+}) {
+  if (!watch.pace.nowDays) return <SectionEmpty variant="compact">Месяц ещё не начался</SectionEmpty>;
+  return (
+    <div className="flex-1 min-h-0 flex flex-col gap-3" data-testid="watch-daily" data-kind={kind}>
+      {onKind && <div className="flex"><KindSwitcher kind={kind} onChange={onKind} /></div>}
+      <WatchHead watch={watch} kind={kind} ym={ym} today={today} base={base} onOpen={onOpen} />
+      <PacePlot name={name} pace={watch.pace} kind={kind} base={base} labels={labels} />
+    </div>
+  );
+}
+
 /**
  * Столбики по месяцам. Одна сторона — столбик на месяц; две (тег с расходами
  * и доходами) — пара столбиков рядом. Месяц виджета залит цветом стороны,
@@ -119,7 +153,12 @@ export function WatchBars({
   onOpen: (ym: string) => void;
 }) {
   const months = series[0]?.watch.bars ?? [];
-  const top = Math.max(1, ...series.flatMap((s) => s.watch.bars.map((b) => b.total)));
+  // При избытке возвратов расход уходит ниже общей нулевой линии.
+  const totals = series.flatMap(s => s.watch.bars.map(b => b.total));
+  const top = Math.max(0, ...totals);
+  const bottom = Math.min(0, ...totals);
+  const range = top - bottom || 1;
+  const zero = `${(-bottom / range) * 100}%`;
   return (
     <div className="flex-1 min-h-[96px] flex items-end gap-2" data-testid="watch-bars">
       {months.map((m, i) => (
@@ -146,16 +185,24 @@ export function WatchBars({
               .join(" и ")}`}
             className="group flex-1 min-w-0 h-full flex flex-col justify-end items-stretch gap-1.5 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
           >
-            <span className="flex-1 min-h-0 flex items-end gap-0.5">
+            <span className="relative flex-1 min-h-0 flex items-end gap-0.5">
+              {bottom < 0 && (
+                <span aria-hidden="true" className="absolute -inset-x-1 h-px bg-muted/50" style={{ bottom: zero }} />
+              )}
               {series.map((s) => {
                 const total = s.watch.bars[i]?.total ?? 0;
                 return (
                   <span
                     key={s.kind}
-                    className={`block flex-1 rounded-md transition-opacity duration-200 group-hover:opacity-80 ${
+                    data-watch-bar={s.kind}
+                    className={`relative block flex-1 rounded-md transition-opacity duration-200 group-hover:opacity-80 ${
                       m.current ? FILL[s.kind].now : FILL[s.kind].past
                     }`}
-                    style={{ height: `max(3px, ${(Math.max(0, total) / top) * 100}%)` }}
+                    style={{
+                      height: total === 0 && bottom < 0 ? 0 : `max(3px, ${(Math.abs(total) / range) * 100}%)`,
+                      bottom: zero,
+                      translate: total < 0 ? "0 100%" : undefined,
+                    }}
                   />
                 );
               })}

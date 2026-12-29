@@ -232,6 +232,8 @@ export interface BudgetCell {
   subcategory: string | null;
   /** Вся ветка категории — с подкатегориями; `subcategory` тогда не смотрим. */
   branch?: boolean;
+  /** Отличает оборот по счетам от одноимённой пользовательской статьи. */
+  transfer?: boolean;
 }
 
 /** Операции, стоящие за ячейкой бюджета: то же правило, что и в суммах. */
@@ -266,6 +268,7 @@ export function transactionsForCell(
     }
     return budgetHits(t, scope).some((hit) => {
       if (cell.kind && hit.kind !== cell.kind) return false;
+      if (cell.transfer !== undefined && !!hit.transfer !== cell.transfer) return false;
       return hit.category === cell.category && (cell.branch || hit.subcategory === cell.subcategory);
     });
   });

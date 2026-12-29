@@ -20,7 +20,6 @@ import { shiftPeriod } from "../lib/period";
 import { useDisplayStore } from "../store/useDisplayStore";
 import { AccountLogo } from "./AccountLogo";
 import { CategoryDot } from "./CategoryDot";
-import { TRANSFER_CATEGORY } from "../lib/budgetScope";
 import { Tooltip } from "./Tooltip";
 import { ExpandChevron, TreeElbow } from "./table/TableParts";
 import { useRevealRows } from "../hooks/useRevealRows";
@@ -92,7 +91,8 @@ export function BudgetYearTable({
     category: string,
     subcategory: string | null,
     ym: string,
-    kind: BudgetKind
+    kind: BudgetKind,
+    transfer: boolean
   ) => void;
 }) {
   const fractionDigits = useDisplayStore((s) => s.fractionDigits);
@@ -133,7 +133,7 @@ export function BudgetYearTable({
     // Раскрываем только видимые статьи с видимыми подкатегориями.
     visibleGroups(section)
       .filter((g) => subsOf(g).length > 0)
-      .map((g) => `${section.kind} ${g.category}`);
+      .map((g) => g.total.key);
   const sectionExpanded = (section: YearSection) => {
     const keys = sectionKeys(section);
     return keys.length > 0 && keys.every((k) => expanded.has(k));
@@ -461,6 +461,7 @@ export function BudgetYearTable({
       slot?: Slot;
       /** План этой ячейки можно править — открыть окно от нажатой кнопки. */
       onEditPlan?: (anchor: HTMLElement) => void;
+      transfer?: boolean;
     } = {}
   ) => {
     const { strong = false, note, slot, onEditPlan } = opts;
@@ -486,6 +487,15 @@ export function BudgetYearTable({
               type="button"
               onClick={(e) => onEditPlan(e.currentTarget)}
               aria-label={`Изменить план: ${label}`}
+              className="w-full text-right rounded px-1 -mx-1 hover:bg-panel2/60 hover:text-accent"
+            >
+              {num(c.plan)}
+            </button>
+          ) : opts.transfer && c.plan > 0 && onClick ? (
+            <button
+              type="button"
+              onClick={onClick}
+              aria-label={`Показать план переводов: ${label}`}
               className="w-full text-right rounded px-1 -mx-1 hover:bg-panel2/60 hover:text-accent"
             >
               {num(c.plan)}
@@ -607,7 +617,7 @@ export function BudgetYearTable({
           ) : (
             !opts.nested && <span className="w-4 shrink-0" aria-hidden />
           )}
-          {row.subcategory && row.category === TRANSFER_CATEGORY ? (
+          {row.subcategory && opts.owner.transfer ? (
             // У переводов подкатегория — это счёт по ту сторону, а не тег.
             // Логотип банка тут узнаётся мгновенно, кружок категории — нет.
             <AccountLogo title={row.subcategory} size={20} />
@@ -635,8 +645,8 @@ export function BudgetYearTable({
           row.kind,
           `${row.subcategory ?? row.category} · ${monthLabel(report.months[i])}`,
           report.months[i],
-          () => onOpenCell(row.category, row.subcategory, report.months[i], row.kind),
-          { note, slot: firstSlot(i), onEditPlan: planEditor(opts.owner, row, i) }
+          () => onOpenCell(row.category, row.subcategory, report.months[i], row.kind, !!opts.owner.transfer),
+          { note, slot: firstSlot(i), transfer: opts.owner.transfer, onEditPlan: planEditor(opts.owner, row, i) }
         );
       })}
       {!yearFirst && rowYear}
@@ -658,10 +668,10 @@ export function BudgetYearTable({
   /** Строка категории и, если раскрыта, её подкатегории. */
   const groupRows = (g: YearGroup, reveal = false) => {
     const subs = subsOf(g);
-    const key = `${g.total.kind} ${g.category}`;
+    const key = g.total.key;
     const subsReveal = reveal || subReveal.isOpenedNow(key);
     return (
-      <Fragment key={g.category}>
+      <Fragment key={key}>
         {dataRow(g.total, {
           group: subs.length > 0 ? key : undefined,
           own: subs.length > 0 ? g.parent : undefined,

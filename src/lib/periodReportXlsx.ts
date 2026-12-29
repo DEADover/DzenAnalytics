@@ -288,6 +288,12 @@ function budgetSheet(r: PeriodReport, money: string): Sheet {
     num(b.expense.plan - b.expense.fact, money, bold),
     num(b.expense.plan > 0 ? b.expense.fact / b.expense.plan : null, PERCENT, bold),
   ]);
+  if (b.transfers.length) {
+    rows.push(blank, [head("Переводы"), head("План", true), head("Факт", true)]);
+    for (const row of b.transfers) {
+      rows.push([text(row.category), num(row.plan, money), num(row.fact, money)]);
+    }
+  }
   return { sheet: "Бюджет", data: rows, columns: [{ width: 34 }, { width: 18 }, { width: 18 }, { width: 18 }, { width: 14 }] };
 }
 

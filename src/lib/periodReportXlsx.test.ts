@@ -96,6 +96,7 @@ describe("«Отчёт за период» в Excel", () => {
         rows: [{ category: "Продукты", plan: 15_000, fact: 16_000 }],
         unplanned: 25_000,
         groups: [{ category: "Кредиты и кредитки", fact: 5_000 }],
+        transfers: [],
       },
     });
     const sheets = buildPeriodReportWorkbook(r, "06.11.2026");
@@ -109,6 +110,28 @@ describe("«Отчёт за период» в Excel", () => {
     expect(rowOf(budget, "Вне плана")[2]).toMatchObject({ value: 25_000 });
     expect(rowOf(budget, "Кредиты и кредитки")[2]).toMatchObject({ value: 5_000 });
     expect(rowOf(budget, "Итого расходы")[2]).toMatchObject({ value: 46_000 });
+    expect(rowOf(budget, "Переводы")).toBeUndefined();
+  });
+
+  it("#178: план и факт переводов идут отдельно от итога расходов", () => {
+    const r = report({
+      budget: {
+        month: "2026-10", incomeTitle: "Поступления",
+        income: { plan: 0, fact: 0 }, expense: { plan: 0, fact: 0 }, delta: { plan: -500, fact: -400 },
+        rows: [], unplanned: 0, groups: [],
+        transfers: [
+          { category: "Списания", plan: 1000, fact: 950 },
+          { category: "Зачисления", plan: 500, fact: 550 },
+        ],
+      },
+    });
+    const sheet = byName(buildPeriodReportWorkbook(r, "06.11.2026"), "Бюджет");
+    const values = (label: string) => rowOf(sheet, label).slice(1, 3).map(c => (c as Cell).value);
+    expect(values("Переводы")).toEqual(["План", "Факт"]);
+    expect(values("Списания")).toEqual([1000, 950]);
+    expect(values("Зачисления")).toEqual([500, 550]);
+    expect(values("Итого расходы")).toEqual([0, 0]);
+    expect(values("Разница")).toEqual([-500, -400]);
   });
 
   it("длинный период — лист «По месяцам» с названиями месяцев", () => {

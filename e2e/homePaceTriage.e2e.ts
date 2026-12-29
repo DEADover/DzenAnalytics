@@ -3,7 +3,7 @@
  * при выключенных «Всплывающих подсказках».
  */
 import { test, expect, connectZen, choose, choiceButton } from "./harness";
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 
 type Store = { getState: () => Record<string, (...a: unknown[]) => Promise<void>> };
 type Win = { __store: (n: string) => Promise<Record<string, Store>> };
@@ -13,6 +13,25 @@ test.beforeEach(async ({ page }) => {
 });
 
 const tile = (page: Page, name: string) => page.locator(`[data-tour="widget-${name}"]`);
+
+/** В том числе после переноса подписи среднего на вторую строку. */
+async function expectCenteredLegend(widget: Locator) {
+  await expect.poll(() => widget.evaluate(el => {
+    const grid = el.querySelector(".recharts-cartesian-grid")?.getBoundingClientRect();
+    const legend = el.querySelector<HTMLElement>('[data-testid="pace-legend"]');
+    if (!grid?.width || !legend?.children.length || legend.scrollWidth > legend.clientWidth + 1) return false;
+    const rows = new Map<number, { left: number; right: number }>();
+    for (const item of legend.children) {
+      const {top, left, right} = item.getBoundingClientRect();
+      const row = rows.get(top);
+      if (row) row.right = right;
+      else rows.set(top, {left, right});
+    }
+    return [...rows.values()].every(row =>
+      Math.abs((row.left + row.right) / 2 - (grid.left + grid.right) / 2) <= 1
+    );
+  })).toBe(true);
+}
 
 /** Поставить снятый по умолчанию виджет на главную. */
 async function place(page: Page, key: string, view?: string) {
@@ -36,6 +55,13 @@ test("«Темп трат»: число, сравнение с прошлым м
   await expect(pace).toContainText("В сентябре к этому дню");
   await expect(pace.getByTestId("pace-total")).toContainText("₽");
   await expect(pace.locator(".recharts-line")).toHaveCount(2);
+  const mini = pace.getByRole("application", { name: /Расходы по дням/ });
+  await mini.focus();
+  await expect(pace.getByRole("status")).toContainText("1 октября");
+  await mini.press("ArrowRight");
+  await expect(pace.getByRole("status")).toContainText("2 октября");
+  await expect(page).toHaveURL(/\/$/);
+  await mini.blur();
 
   // Статьи сходятся с числом в шапке: строки — это оно же, разложенное.
   const rows = pace.getByTestId("pace-categories");
@@ -52,6 +78,36 @@ test("«Темп трат»: число, сравнение с прошлым м
   await expect(pace.locator(".recharts-line")).toHaveCount(3);
   await expect(pace).toContainText("Среднее за 3 месяца");
   await expect(pace.getByTestId("pace-categories")).toHaveCount(0);
+});
+
+test("Подсказка мини-графика скрывается под шапкой и возвращается при прокрутке", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await connectZen(page, "/");
+  await page.evaluate(async () => {
+    const {useDashboardLayoutStore} = await (window as unknown as Win).__store("useDashboardLayoutStore");
+    await useDashboardLayoutStore.getState().setHidden("pace", false, "month");
+  });
+  const pace = tile(page, "pace");
+  const mini = pace.getByRole("application", { name: /Расходы по дням/ });
+  await mini.evaluate(node => node.scrollIntoView({block: "center", behavior: "instant"}));
+  await mini.focus();
+  await mini.press("ArrowRight");
+  const tip = pace.getByRole("status");
+  await expect(tip).toContainText("2 октября");
+  await expect(tip).toBeInViewport({ratio: 1});
+  const scroll = await mini.evaluate(node => {
+    const header = parseFloat(document.documentElement.style.getPropertyValue("--app-header-h")) || 0;
+    const initial = window.scrollY;
+    window.scrollBy({top: node.getBoundingClientRect().bottom - header + 2, behavior: "instant"});
+    return { initial, header };
+  });
+  expect(await mini.evaluate(node => node.getBoundingClientRect().bottom)).toBeLessThanOrEqual(scroll.header);
+  await expect(tip).toBeHidden();
+  await page.evaluate(y => window.scrollTo({top: y, behavior: "instant"}), scroll.initial);
+  await expect(tip).toBeInViewport({ratio: 1});
+  await mini.press("ArrowLeft");
+  await expect(tip).toContainText("1 октября");
+  await expect(page).toHaveURL(/\/$/);
 });
 
 test("«Разобрать»: счётчики и переход к самим операциям", async ({ page }) => {
@@ -323,6 +379,146 @@ async function add(page: Page, kind: string) {
   }, kind);
 }
 
+test("Темп по дням у одной из двух категорий, подсказка и возврат к столбикам", async ({ page }) => {
+  await connectZen(page, "/");
+  await add(page, "watch");
+  await add(page, "watch");
+  await page.evaluate(async () => {
+    const { useDashboardLayoutStore } = await (window as unknown as Win).__store("useDashboardLayoutStore");
+    await useDashboardLayoutStore.getState().setCategory("watch", "Продукты");
+    await useDashboardLayoutStore.getState().setCategory("watch-2", "Зарплата", "", true);
+  });
+  const food = page.locator('[data-widget-key="watch"]');
+  const salary = page.locator('[data-widget-key="watch-2"]');
+  await expect(food.getByTestId("watch-bars")).toBeVisible();
+  const total = await food.getByTestId("watch-total").innerText();
+  await page.getByRole("button", { name: "Настроить главную" }).first().click();
+  await food.getByRole("button", { name: "Вид 2: Темп по дням" }).click();
+  await expect(salary.getByRole("button", { name: "Вид 1: По месяцам" })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Готово" }).click();
+  await page.reload();
+  const daily = food.getByTestId("watch-daily");
+  await expect(daily.locator(".recharts-line")).toHaveCount(3);
+  await expect(daily.getByTestId("watch-total")).toHaveText(total);
+  await expect(daily).toContainText("Среднее за 3 месяца");
+  await expect(salary.getByTestId("watch-bars")).toBeVisible();
+  const grid = daily.locator(".recharts-cartesian-grid");
+  await grid.scrollIntoViewIfNeeded();
+  const rect = await grid.boundingBox();
+  await page.mouse.move(rect!.x + rect!.width * 0.4, rect!.y + rect!.height / 2);
+  await expect(daily.locator(".recharts-tooltip-wrapper")).toContainText("Отклонение");
+  await daily.getByTestId("watch-total").click();
+  await expect(page.locator("[data-exit-panel]")).toContainText("Продукты · Октябрь");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Настроить главную" }).first().click();
+  await food.getByRole("button", { name: "Вид 1: По месяцам" }).click();
+  await salary.getByRole("button", { name: "Вид 2: Темп по дням" }).click();
+  await page.getByRole("button", { name: "Готово" }).click();
+  await expect(food.getByTestId("watch-bars")).toBeVisible();
+  await expect(salary.getByTestId("watch-daily")).toHaveAttribute("data-kind", "income");
+  await expect(salary.getByTestId("watch-total")).toContainText(/150\s000/);
+});
+
+test("Столбики возвратов начинаются у нуля и идут вниз пропорционально сумме", async ({page, zen}) => {
+  zen.patchFull = diff => ({...diff, transaction: diff.transaction.map(t => {
+    if (t.tag?.[0] !== "tag-home") return t;
+    const month = Number(t.date.slice(5, 7));
+    return month >= 9 ? {...t, income: (month - 8) * 100, outcome: 0} : {...t, outcome: 300};
+  })});
+  await connectZen(page);
+  await page.evaluate(async () => {
+    const {useDashboardLayoutStore} = await (window as unknown as Win).__store("useDashboardLayoutStore");
+    const s = useDashboardLayoutStore.getState();
+    await s.add("watch", "month");
+    await s.setCategory("watch", "Дом");
+  });
+  const widget = tile(page, "watch");
+  const bars = widget.locator('[data-watch-bar="expense"]');
+  await expect(bars).toHaveCount(6);
+  await expect(widget.getByTestId("watch-total")).toContainText("−200");
+  const [aug, sep, oct] = await bars.evaluateAll(nodes => nodes.slice(-3).map(n => n.getBoundingClientRect()));
+  expect(Math.abs(aug.bottom - sep.top)).toBeLessThan(1);
+  expect(Math.abs(sep.top - oct.top)).toBeLessThan(1);
+  expect(sep.height).toBeGreaterThan(10);
+  expect(Math.abs(oct.height - 2 * sep.height)).toBeLessThan(1);
+  if (process.env.E2E_SHOTS) {
+    await widget.screenshot({path: process.env.E2E_SHOTS + "/watch-refunds.png", animations: "disabled"});
+  }
+});
+
+test("Темп категории и тега помещается на узком экране и в трёх колонках", async ({ page, zen }) => {
+  zen.patchFull = diff => ({
+    ...diff,
+    transaction: diff.transaction.map(t => {
+      const month = Number(t.date.slice(5, 7));
+      const day = Number(t.date.slice(8));
+      if (t.tag?.[0] === "tag-food") {
+        return { ...t, outcome: t.outcome * (month === 9 ? 1.4 : month === 10 ? 1.2 : 0.9) };
+      }
+      if (t.tag?.[0] === "tag-cafe") {
+        return { ...t, income: 1000 * (1 + (month * day) % 7), outcome: 0, tag: ["tag-salary"], comment: "#проект" };
+      }
+      return t.tag?.[0] === "tag-taxi" ? { ...t, comment: "#проект" } : t;
+    }),
+  });
+  await connectZen(page);
+  await page.evaluate(async () => {
+    const { useDashboardLayoutStore } = await (window as unknown as Win).__store("useDashboardLayoutStore");
+    const s = useDashboardLayoutStore.getState();
+    await s.add("watch", "month");
+    await s.add("watchTag", "month");
+    await s.setCategory("watch", "Продукты");
+    await s.setTag("watchTag", "проект", "hashtags", true);
+    await s.setView("watch", "pace");
+    await s.setView("watchTag", "pace");
+  });
+  const food = tile(page, "watch");
+  const tag = tile(page, "watchTag");
+  await expect(tag.getByRole("button", { name: "Доходы" })).toHaveAttribute("aria-pressed", "true");
+  await expect(food.locator(".recharts-line-curve").last()).toHaveAttribute("stroke", /--c-expense/);
+  await expect(tag.locator(".recharts-line-curve").last()).toHaveAttribute("stroke", /--c-income/);
+  await page.evaluate(async () => { await document.fonts.ready; });
+  for (const width of [1512, 1024, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const widget of [food, tag]) {
+      const daily = widget.getByTestId("watch-daily");
+      await expect.poll(() => daily.evaluate(el => {
+        const svg = el.querySelector(".recharts-surface");
+        const labels = el.querySelectorAll(".recharts-yAxis-tick-labels text");
+        if (!svg || labels.length < 2) return false;
+        const axis = svg.getBoundingClientRect();
+        // У кнопки суммы есть внешний отступ для подсветки. Проверяем края
+        // самой плитки и отдельно границы SVG, который обрезает подписи.
+        const tile = el.closest<HTMLElement>("[data-widget-key]")!;
+        return Math.abs(axis.width - el.clientWidth) <= 1 &&
+          tile.scrollWidth <= tile.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1 &&
+          [...labels].every(label => label.getBoundingClientRect().left >= axis.left);
+      })).toBe(true);
+      await expectCenteredLegend(widget);
+    }
+    if (process.env.E2E_SHOTS && width === 1512) {
+      const a = (await food.boundingBox())!;
+      const b = (await tag.boundingBox())!;
+      await page.screenshot({
+        path: process.env.E2E_SHOTS + "/watch-pace.png", animations: "disabled",
+        clip: { x: a.x, y: a.y, width: b.x + b.width - a.x, height: a.height },
+      });
+    }
+    if (width === 390) {
+      const grid = food.locator(".recharts-cartesian-grid");
+      await grid.scrollIntoViewIfNeeded();
+      const box = (await grid.boundingBox())!;
+      await page.mouse.move(box.x + box.width * 0.4, box.y + box.height / 2);
+      const tip = food.locator(".recharts-tooltip-wrapper");
+      await expect(tip).toContainText("Отклонение");
+      await expect(tip).toBeInViewport({ ratio: 1 });
+      if (process.env.E2E_SHOTS) {
+        await food.screenshot({path: process.env.E2E_SHOTS + "/watch-mobile.png", animations: "disabled"});
+      }
+    }
+  }
+});
+
 test("«Категория под наблюдением»: доходная категория и категория целиком", async ({ page }) => {
   await connectZen(page, "/");
   await add(page, "watch");
@@ -407,6 +603,25 @@ test("«Тег под наблюдением»: расходы и доходы �
   await page.reload();
   await expect(widget.getByTestId("tag-watch-widget").locator('[data-watch-head="expense"]')).toContainText(/35\s000/);
 
+  await page.getByRole("button", { name: "Настроить главную" }).first().click();
+  await widget.getByRole("button", { name: "Вид 2: Темп по дням" }).click();
+  await page.getByRole("button", { name: "Готово" }).click();
+  const daily = widget.getByTestId("watch-daily");
+  await expect(daily.getByTestId("watch-total")).toContainText(/35\s000/);
+  await daily.getByRole("button", { name: "Доходы" }).click();
+  await expect(daily.getByTestId("watch-total")).toContainText(/150\s000/);
+  // Подтверждение текущего тега не сбрасывает выбранную сторону на расходы.
+  await widget.getByRole("button", { name: "Сменить тег" }).click();
+  await widget.getByTestId("tag-picker").getByRole("combobox").click();
+  await page.getByRole("option", { name: /квартира/ }).click();
+  await expect(daily.getByRole("button", { name: "Доходы" })).toHaveAttribute("aria-pressed", "true");
+  await page.reload();
+  await expect(daily.getByRole("button", { name: "Доходы" })).toHaveAttribute("aria-pressed", "true");
+  await expect(daily.locator(".recharts-line")).toHaveCount(3);
+  await daily.getByTestId("watch-total").click();
+  await expect(drawer).toContainText("Доходы по тегу");
+  await page.keyboard.press("Escape");
+
   // Переход: раздел на этом теге, его строка раскрыта разбивкой по категориям.
   await widget.getByRole("link", { name: "Теги" }).click();
   await expect(page).toHaveURL(/\/tags\?mode=hashtags&tag=/);
@@ -474,6 +689,7 @@ for (const amount of [285_000, -285_000, 1_234_567.89]) {
         if (Math.abs(bounds.width - block.width) > 1) return 0;
         return Math.min(...items.map(el => el.getBoundingClientRect().left - bounds.left));
       })).toBeGreaterThanOrEqual(2);
+      await expectCenteredLegend(pace);
       if (width === 1512 && process.env.E2E_SHOTS) {
         await pace.screenshot({path: process.env.E2E_SHOTS + "/pace-" + amount + ".png", animations: "disabled"});
       }
@@ -558,9 +774,195 @@ test("«Со статьями» на телефоне длинная сумма 
     const rows = pace.getByTestId("pace-categories");
     await expect(rows).toContainText("Остальное");
     expect(await rows.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await pace.evaluate(el => el.scrollIntoView({block: "center", behavior: "instant"}));
+    const mini = pace.getByRole("application", { name: /Расходы по дням/ });
+    await mini.focus();
+    await mini.press("ArrowRight");
+    const tip = pace.getByRole("status");
+    await expect(tip).toContainText(",01 ₽");
+    await expect(tip).toBeInViewport({ ratio: 1 });
+    await expect.poll(() => tip.evaluate(node => {
+      const box = node.getBoundingClientRect();
+      const tile = node.closest("[data-widget-key]")!.getBoundingClientRect();
+      return box.left >= tile.left && box.right <= tile.right && node.scrollWidth <= node.clientWidth + 1;
+    })).toBe(true);
+    if (process.env.E2E_SHOTS && width === 390) {
+      await pace.screenshot({path: process.env.E2E_SHOTS + "/pace-long-tip.png", animations: "disabled"});
+    }
+    await mini.blur();
     if (process.env.E2E_SHOTS) {
       await pace.evaluate(el => el.scrollIntoView({block:"center", behavior:"instant"}));
       await pace.screenshot({path:process.env.E2E_SHOTS + "/pace-long-" + width + ".png", animations:"disabled"});
     }
   }
 });
+
+test("Дневной график тега с длинным именем и копейками", async ({ page, zen }) => {
+  const name = "длинноеназваниерабочегопроекта";
+  zen.patchFull = diff => ({ ...diff, transaction: diff.transaction.map(t => ({
+    ...t, comment: "#" + name, income: t.tag?.[0] === "tag-salary"
+      ? (t.date.startsWith("2026-10") ? 12345678.91 : 3456789.46) : t.income,
+  })) });
+  await connectZen(page);
+  await page.evaluate(async (tag) => {
+    const {useDisplayStore} = await (window as unknown as Win).__store("useDisplayStore");
+    await useDisplayStore.getState().setFractionDigits(2);
+    const {useDashboardLayoutStore} = await (window as unknown as Win).__store("useDashboardLayoutStore");
+    const s = useDashboardLayoutStore.getState();
+    await s.add("watchTag", "month");
+    await s.setTag("watchTag", tag, "hashtags", true);
+    await s.setView("watchTag", "pace");
+  },name);
+  const el = tile(page, "watchTag");
+  await expect(el.getByTestId("watch-total")).toContainText(",91");
+  await page.evaluate(async () => { await document.fonts.ready; });
+  const daily = el.getByTestId("watch-daily");
+  const chart = daily.getByRole("application", { name: /Доходы по дням/ });
+  await expect(chart).toBeVisible();
+  for (const width of [1024, 320, 390, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.mouse.move(1, 1);
+    await el.scrollIntoViewIfNeeded();
+    await expect.poll(() => daily.evaluate(body => {
+      const tile = body.closest<HTMLElement>("[data-widget-key]")!;
+      const svg = body.querySelector(".recharts-surface")!;
+      const title = tile.querySelector("h3")!.getBoundingClientRect();
+      const edit = tile.querySelector('[aria-label="Сменить тег"]')!.getBoundingClientRect();
+      return Math.abs(svg.getBoundingClientRect().width - body.clientWidth) <= 1 &&
+        tile.scrollWidth <= tile.clientWidth + 1 && body.scrollHeight <= body.clientHeight + 1 &&
+        title.right < edit.left;
+    })).toBe(true);
+    const plot = (await el.locator(".recharts-cartesian-grid").boundingBox())!;
+    await page.mouse.move(plot.x + plot.width * 0.4, plot.y + plot.height / 2);
+    const tip = daily.getByRole("status");
+    await expect(tip).toContainText(/12\s345\s678,91/);
+    await expect(tip).toBeInViewport({ ratio: 1 });
+    await expect.poll(() => tip.evaluate(node => {
+      const r = node.getBoundingClientRect();
+      const card = node.closest("[data-widget-key]")!.getBoundingClientRect();
+      return node.scrollWidth <= node.clientWidth + 1 && r.left >= card.left && r.right <= card.right;
+    })).toBe(true);
+    if (width === 320) {
+      const bounds = (await tip.boundingBox())!;
+      expect(bounds.y + bounds.height).toBeLessThan(plot.y);
+    }
+    if (process.env.E2E_SHOTS && width === 320) {
+      await el.screenshot({path: process.env.E2E_SHOTS + "/watch-narrow-tip.png", animations: "disabled"});
+    }
+    if (width === 320) {
+      // График у верхнего края. Для подсказки место осталось только под ним.
+      await page.evaluate(y => window.scrollBy({top: y - 110, behavior: "instant"}), plot.y);
+      const moved = (await el.locator(".recharts-cartesian-grid").boundingBox())!;
+      await page.mouse.move(moved.x + moved.width * 0.4, moved.y + moved.height / 2);
+      await expect(tip).toBeInViewport({ratio: 1});
+      await expect.poll(async () => (await tip.boundingBox())?.y ?? 0).toBeGreaterThan(moved.y + moved.height);
+      // У клавиатурного фокуса нет mouseleave. При прокрутке за график
+      // его подсказка не должна висеть над следующей карточкой.
+      await page.mouse.move(1, 1);
+      await chart.focus();
+      await chart.press("ArrowRight");
+      await expect(tip).toBeVisible();
+      await page.evaluate(() => window.scrollBy({top: 950, behavior: "instant"}));
+      await expect(chart).not.toBeInViewport();
+      await expect(tip).toBeHidden();
+      await page.evaluate(() => window.scrollTo({top: 0, behavior: "instant"}));
+      await expect(tip).toBeInViewport({ratio: 1});
+      await chart.blur();
+    }
+  }
+});
+
+test("Разница в копейках и доступный с клавиатуры график категории", async ({page, zen}) => {
+  zen.patchFull = diff => ({ ...diff, transaction: diff.transaction.map(t =>
+    t.tag?.[0] === "tag-home" ? { ...t, outcome: t.date.startsWith("2026-10") ? 10.2 : 10 } : t) });
+  await connectZen(page);
+  await page.evaluate(async () => {
+    const w = window as unknown as Win;
+    const {useDisplayStore} = await w.__store("useDisplayStore");
+    await useDisplayStore.getState().setFractionDigits(2);
+    const {useDashboardLayoutStore} = await w.__store("useDashboardLayoutStore");
+    const s = useDashboardLayoutStore.getState();
+    await s.add("watch", "month");
+    await s.setCategory("watch", "Дом");
+    await s.setView("watch", "pace");
+  });
+  const daily = tile(page, "watch").getByTestId("watch-daily");
+  await expect(daily.locator("[data-watch-head]")).toContainText(/0,20\s₽/);
+  const chart = daily.getByRole("application", { name: /Дом.*Расходы по дням/ });
+  await chart.focus();
+  const tip = daily.getByRole("status");
+  await expect(tip).toContainText("1 октября");
+  await chart.press("ArrowRight");
+  await expect(tip).toContainText("2 октября");
+  await chart.press("ArrowLeft");
+  await expect(tip).toContainText("1 октября");
+  await expect(page).toHaveURL(/\/$/);
+});
+
+test("Завершённый короткий месяц сравнивается по тому же числу дней", async ({ page, zen }) => {
+  zen.patchFull = diff => ({ ...diff, transaction: diff.transaction.map(t =>
+    t.tag?.[0] === "tag-home" && t.date.startsWith("2026-08")
+      ? { ...t, date: "2026-08-31" } : t) });
+  await connectZen(page);
+  await page.evaluate(async () => {
+    const w = window as unknown as Win;
+    const {useDisplayStore} = await w.__store("useDisplayStore");
+    await useDisplayStore.getState().setHomePeriodPicker(true);
+    const {useDashboardLayoutStore} = await w.__store("useDashboardLayoutStore");
+    const s = useDashboardLayoutStore.getState();
+    await s.add("watch", "month");
+    await s.setCategory("watch", "Дом");
+    await s.setView("watch", "pace");
+  });
+  await page.goto("/?month=2026-09");
+  const daily = tile(page, "watch").getByTestId("watch-daily");
+  await expect(daily).toContainText("Потрачено за сентябрь");
+  // В августе расход был только 31-го. В июне и июле — 35 000 до 30-го.
+  await expect(daily).toContainText(/Обычно за 30 дней —\D+23\s333/);
+});
+
+for (const { prev, now, digits, change, delta } of [
+  { prev: [0.01, 0.02], now: 0.01, digits: 2, change: /▼\D*0,01.*33%/, delta: /Отклонение\D*−0,01/ },
+  { prev: [100, 100.01], now: 100, digits: 2, change: /▼\D*0,01/, delta: /Отклонение\D*−0,01/ },
+  { prev: [200, 200], now: 229, digits: 2, change: /▲\D*29,00.*15%/, delta: /Отклонение\D*\+29,00/ },
+  { prev: [10, 10], now: 10.35, digits: 2, change: /▲\D*0,35.*\(4%\)/, delta: /Отклонение\D*\+0,35/ },
+  { prev: [114, 114], now: 114.57, digits: 2, change: /▲\D*0,57.*\(1%\)/, delta: /Отклонение\D*\+0,57/ },
+  { prev: [0.9, 0.9], now: 1.4, digits: 0, change: /▲\D*1\s₽/, delta: /Отклонение\D*\+1\s₽/ },
+]) {
+  test(`Отклонение от среднего в шапке и подсказке при сумме ${now} ₽`, async ({ page, zen }) => {
+    zen.patchFull = diff => ({
+      ...diff,
+      // Июль открывает историю, полные август и сентябрь дают среднее.
+      transaction: diff.transaction.filter(t => t.date >= "2026-07-01").map(t =>
+        t.tag?.[0] === "tag-home"
+          ? { ...t, outcome: prev[Number(t.date.slice(5, 7)) - 8] ?? now } : t),
+    });
+    await connectZen(page);
+    await page.evaluate(async (d) => {
+      const w = window as unknown as Win;
+      const {useDisplayStore} = await w.__store("useDisplayStore");
+      await useDisplayStore.getState().setFractionDigits(d);
+      const {useDashboardLayoutStore} = await w.__store("useDashboardLayoutStore");
+      const s = useDashboardLayoutStore.getState();
+      await s.add("watch", "month");
+      await s.setCategory("watch", "Дом");
+      await s.setView("watch", "pace");
+    }, digits);
+    const daily = tile(page, "watch").getByTestId("watch-daily");
+    await expect(daily).toContainText("Среднее за 2 месяца");
+    await expect(daily.locator("[data-watch-head]")).toContainText(change);
+    const grid = daily.locator(".recharts-cartesian-grid");
+    await grid.scrollIntoViewIfNeeded();
+    const r = (await grid.boundingBox())!;
+    await page.mouse.move(r.x + r.width * 0.4, r.y + r.height / 2);
+    await expect(daily.getByRole("status")).toContainText(delta);
+    if (now === 229 && process.env.E2E_SHOTS) {
+      await tile(page, "watch").screenshot({path: process.env.E2E_SHOTS + "/watch-percent.png", animations: "disabled"});
+    }
+    if (now === 10.35 && process.env.E2E_SHOTS) {
+      await page.mouse.move(1, 1);
+      await expect(daily.getByRole("status")).toBeHidden();
+      await tile(page, "watch").screenshot({path: process.env.E2E_SHOTS + "/watch-rounded-rate.png", animations: "disabled"});
+    }
+  });
+}

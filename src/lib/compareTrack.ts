@@ -1,4 +1,5 @@
 import type { Transaction } from "../types";
+import { moneyCents } from "./money";
 import { endAfterDays, spanDays, type DayRange } from "./period";
 
 /**
@@ -81,10 +82,14 @@ function cumulative(txs: Transaction[], kind: TrackKind, range: DayRange, len: n
   for (const t of txs) {
     if (t.date < range.from || t.date > range.to) continue;
     const i = spanDays(range.from, t.date) - 1;
-    if (i >= 0 && i < len) daily[i] += amountOf(t, kind);
+    if (i >= 0 && i < len) daily[i] += moneyCents(amountOf(t, kind));
   }
   let run = 0;
-  return daily.map((v) => (run += v));
+  // Полный возврат должен дать ровно ноль, а 0,12 + 0,95 + 0,43 — ровно 1,50.
+  return daily.map((v) => {
+    run += v;
+    return run / 100;
+  });
 }
 
 /**
@@ -125,12 +130,13 @@ export function buildCompareTrack(
 
   const bAt = (day: number): number | null => {
     if (windows.length === 0 || day > bMaxLen) return null;
-    let sum = 0;
+    let cents = 0;
     for (let k = 0; k < cumB.length; k++) {
       const c = cumB[k];
-      sum += c[Math.min(day, c.length) - 1] ?? 0;
+      cents += Math.round((c[Math.min(day, c.length) - 1] ?? 0) * 100);
     }
-    return sum / cumB.length;
+    // У среднего остаются доли копейки, например (0,01 + 0,06) / 2 = 0,035.
+    return cents / (100 * cumB.length);
   };
 
   const points: TrackPoint[] = [];

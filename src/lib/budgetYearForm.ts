@@ -45,7 +45,7 @@ export interface YearFormTotals {
 }
 
 export interface YearFormSection {
-  key: "expense" | "income";
+  key: BudgetKind | `transfer-${BudgetKind}`;
   title: string;
   kind: BudgetKind;
   /** Строки после отбора по тегу и (опционально) скрытия нулей. */
@@ -104,7 +104,10 @@ function toFormRow(row: DashboardRow, month: number): YearFormRow {
     kind: row.kind,
     category: row.category,
     subcategory: row.subcategory,
-    label: row.label,
+    // В форме у каждой стороны свой заголовок, на диаграмме достаточно короткой подписи.
+    label: row.transfer && row.subcategory === null
+      ? (row.kind === "expense" ? "Списания" : "Зачисления")
+      : row.label,
     planYtd,
     factYtd,
     variance: variance(factYtd, planYtd, row.kind),
@@ -179,24 +182,23 @@ export function filterZeroRows(rows: YearFormRow[]): YearFormRow[] {
 
 function sectionOf(
   section: DashboardSection,
+  kind: BudgetKind,
   month: number,
-  opts: YearFormOptions
+  hideZeros: boolean
 ): YearFormSection | null {
-  if (section.key === "transfer") return null;
-  const kind: BudgetKind = section.key;
-  // Отбор по тегу операций уже в дашборде; filterRowsByTags оставлен для тестов.
-  const allRows = section.rows.map((r) => toFormRow(r, month));
-  const totals = totalsOf(allRows, kind);
-  const rows = opts.hideZeros === false ? allRows : filterZeroRows(allRows);
-  // Нечего класть на лист — раздел пропускаем. Итоги при этом уже посчитаны
-  // по allRows для тестов и вызывающей стороны, но без строк PDF пустой.
+  // Отбор по тегу уже применён к операциям до сборки дашборда.
+  // У переводов две одноимённые группы с разными знаками отклонения.
+  const transfer = section.key === "transfer";
+  const source = transfer ? section.rows.filter((r) => r.kind === kind) : section.rows;
+  const allRows = source.map((r) => toFormRow(r, month));
+  const rows = hideZeros ? filterZeroRows(allRows) : allRows;
   if (rows.length === 0) return null;
   return {
-    key: section.key,
-    title: section.title,
+    key: transfer ? `transfer-${kind}` : kind,
+    title: transfer ? (kind === "expense" ? "Переводы — списания" : "Переводы — зачисления") : section.title,
     kind,
     rows,
-    totals,
+    totals: totalsOf(allRows, kind),
   };
 }
 
@@ -215,8 +217,11 @@ export function buildBudgetYearForm(
   const tags = opts.tags && opts.tags.size > 0 ? [...opts.tags] : [];
   const sections: YearFormSection[] = [];
   for (const section of dashboard.sections) {
-    const built = sectionOf(section, month, { ...opts, hideZeros });
-    if (built) sections.push(built);
+    const kinds: BudgetKind[] = section.key === "transfer" ? ["expense", "income"] : [section.key];
+    for (const kind of kinds) {
+      const built = sectionOf(section, kind, month, hideZeros);
+      if (built) sections.push(built);
+    }
   }
   return {
     year: dashboard.year,

@@ -990,3 +990,21 @@ describe("виджеты, которых может быть несколько"
     expect(layout.find((p) => p.key === "watch")).toEqual({ key: "watch", kind: "watch" });
   });
 });
+
+describe("Виды наблюдения", () => {
+  it("запоминает вид каждой копии и сторону тега независимо от выбора категории", () => {
+    let layout = addWidget(addWidget(addWidget(DEFAULT_LAYOUT, "watch"), "watch"), "watchTag");
+    layout = setWidgetView(layout, "watch", "pace");
+    layout = setWidgetView(layout, "watchTag", "pace");
+    layout = setWidgetCategory(layout, "watch", "Еда", "Кафе");
+    layout = setWidgetTag(layout, "watchTag", "Отпуск", "categories", true);
+    const restored = normalizeLayout(JSON.parse(JSON.stringify(layout)));
+    expect(row(restored, "watch")).toMatchObject({ view: "pace", category: "Еда", subcategory: "Кафе" });
+    expect(row(restored, "watch-2").view).toBeUndefined();
+    expect(row(restored, "watchTag")).toMatchObject({ view: "pace", tag: "Отпуск", tagMode: "categories", income: true });
+    const monthly = setWidgetView(restored, "watchTag", "months");
+    expect(row(monthly, "watchTag").view).toBeUndefined();
+    expect(row(monthly, "watchTag").income).toBe(true);
+    expect(row(setWidgetTag(restored, "watchTag", "дом"), "watchTag").income).toBeUndefined();
+  });
+});

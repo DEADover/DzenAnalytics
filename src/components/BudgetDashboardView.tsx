@@ -402,7 +402,7 @@ export function BudgetDashboardView({
         <Kpi
           title="Разница с начала года"
           fact={ytd(i.factAllByMonth, m) - ytd(e.factAllByMonth, m)}
-          plan={yPlan(i) - yPlan(e)}
+          plan={ytd(i.planAllByMonth, m) - ytd(e.planAllByMonth, m)}
           prev={ytd(i.prevFactAllByMonth, m) - ytd(e.prevFactAllByMonth, m)}
           base={base}
           tone="delta"
