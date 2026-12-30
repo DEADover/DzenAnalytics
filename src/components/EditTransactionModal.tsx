@@ -933,7 +933,8 @@ export function EditTransactionModal({
       // Тип операции Дзен-мани берёт по первому тегу — подкатегории, если
       // она выбрана, иначе категории.
       categoryExpenseOnly: (() => {
-        const m = categoryMeta[subcategory.trim()] ?? categoryMeta[cat];
+        const own = categoryMeta[subcategory.trim()];
+        const m = own && !own.archive ? own : categoryMeta[cat];
         return !!m && m.showOutcome === true && !m.showIncome;
       })(),
     });

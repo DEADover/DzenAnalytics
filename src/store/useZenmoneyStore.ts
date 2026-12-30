@@ -37,7 +37,7 @@ import type { PushPayload, ZenDeletion, ZenDiffResponse, ZenTermUnit, ZenTransac
 import {
   appliedChanges, mergeConcurrentChanges, canCheckEdits, isolateTransaction, splitZenPush, oversizedTransaction, reconcileEdits, sameTransaction,
 } from "../lib/zenPushBatches";
-import { mapZenmoneyDiff } from "../lib/zenmoneyMap";
+import { categoryMetaOutdated, mapZenmoneyDiff } from "../lib/zenmoneyMap";
 import {
   loadZenCache,
   saveZenCache,
@@ -180,36 +180,39 @@ export type LoginMethod = "oauth" | "token";
  * here (they'd move the meta key); the editor reflects those from the tag list
  * directly, and a sync finalises them. Mutates and returns `meta`.
  */
-function overlayTagEdits<
+export function overlayTagEdits<
   M extends {
     required?: boolean | null;
     color?: string | null;
     icon?: string | null;
     showIncome?: boolean;
     showOutcome?: boolean;
+    archive?: boolean;
   },
 >(
   meta: Record<string, M>,
   edits: Record<string, import("./useTagEditsStore").TagEdit>,
-  cacheTags: { id: string; title: string; parent: string | null }[]
+  cacheTags: { id: string; title: string; parent: string | null; archive: boolean }[]
 ): Record<string, M> {
   if (Object.keys(edits).length === 0) return meta;
   // Only TOP-LEVEL tags map to a categoryMeta key. Sub-tag edits push to the
   // cloud but never feed the 50/30/20 split, so skip them here.
-  const rootTitleById = new Map(
-    cacheTags.filter((t) => !t.parent).map((t) => [t.id, t.title])
-  );
+  const rootById = new Map(cacheTags.filter((t) => !t.parent).map((t) => [t.id, t]));
   for (const [id, edit] of Object.entries(edits)) {
-    const title = rootTitleById.get(id);
-    if (!title) continue;
+    const root = rootById.get(id);
+    if (!root) continue;
+    const { title } = root;
     const cur = meta[title];
-    if (!cur) continue;
+    // This entry may belong to an active category with the same title.
+    if (!cur || !!root.archive !== !!cur.archive) continue;
     const patched = { ...cur };
-    if (edit.required !== undefined) patched.required = edit.required;
     if (edit.color !== undefined) patched.color = colorIntToHex(edit.color);
     if (edit.icon !== undefined) patched.icon = edit.icon;
-    if (edit.showIncome !== undefined) patched.showIncome = edit.showIncome;
-    if (edit.showOutcome !== undefined) patched.showOutcome = edit.showOutcome;
+    if (!root.archive) {
+      if (edit.required !== undefined) patched.required = edit.required;
+      if (edit.showIncome !== undefined) patched.showIncome = edit.showIncome;
+      if (edit.showOutcome !== undefined) patched.showOutcome = edit.showOutcome;
+    }
     meta[title] = patched;
   }
   return meta;
@@ -1437,7 +1440,13 @@ export const useZenmoneyStore = create<ZenmoneyState>((set, get) => ({
       // есть: на большом аккаунте полный путь занимает секунды. Метку сервера
       // тоже не двигаем — следующий запрос с прежней вернёт то же самое, а
       // справочники не перечитают кэш впустую.
-      const reuseCache = prevCache && canSkipEmptySync({
+      // Rebuild a map saved by an older version even when there is no new data,
+      // otherwise archived categories would stay without icons.
+      const metaStore = useCategoryMetaStore.getState();
+      if (!metaStore.loaded) await metaStore.hydrate();
+      const metaOutdated =
+        !!prevCache && categoryMetaOutdated(useCategoryMetaStore.getState().meta, prevCache.tags);
+      const reuseCache = prevCache && !metaOutdated && canSkipEmptySync({
         hasCache: true,
         backfill: backfill.length,
         diffEmpty: isEmptyDiff(diff),

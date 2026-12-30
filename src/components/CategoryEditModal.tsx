@@ -9,6 +9,7 @@ import {
   hexToColorInt,
   colorIntToHex,
   fallbackColorForName,
+  tagLook,
 } from "../lib/categoryColor";
 import { ZenIcon } from "./ZenIcon";
 import { IconPicker } from "./IconPicker";
@@ -132,7 +133,14 @@ export function CategoryEditModal({
    *  `metaTitle`/`parentTitle` identify the meta key. */
   async function patchMetaFor(metaTitle: string, parentTitle: string | undefined) {
     const metaKey = parentTitle ? `${parentTitle} / ${metaTitle}` : metaTitle;
-    await useCategoryMetaStore.getState().patchMeta(metaKey, {
+    const store = useCategoryMetaStore.getState();
+    if (tag && cachedArchive) {
+      // An active category with the same title may own this entry, leave it alone.
+      if (store.meta[metaKey] && !store.meta[metaKey].archive) return;
+      await store.patchMeta(metaKey, { color: colorHex, icon, archive: true });
+      return;
+    }
+    await store.patchMeta(metaKey, {
       color: colorHex,
       icon,
       showIncome,
@@ -358,7 +366,10 @@ function ParentSelect({
 }) {
   const [open, setOpen] = useState(false);
   const { mounted, closing, openKey } = usePresence(open);
-  const currentTitle = value ? options.find((o) => o.id === value)?.title ?? null : null;
+  const edits = useTagEditsStore((s) => s.edits);
+  const lookOf = (t: CategoryTag) => tagLook({ ...t, ...edits[t.id] });
+  const current = value ? options.find((o) => o.id === value) : undefined;
+  const currentTitle = current?.title ?? null;
   return (
     <div className="relative">
       <button
@@ -368,7 +379,7 @@ function ParentSelect({
         className="input h-[38px] flex items-center justify-between gap-2 w-full text-left"
       >
         <span className="flex items-center gap-2 min-w-0">
-          {currentTitle && <CategoryDot category={currentTitle} size="w-5 h-5" />}
+          {current && <CategoryDot category={current.title} look={lookOf(current)} size="w-5 h-5" />}
           <span className={clsx("truncate text-sm", !currentTitle && "text-muted")}>
             {currentTitle ?? "— Нет (верхний уровень) —"}
           </span>
@@ -412,7 +423,7 @@ function ParentSelect({
               )}
             >
               <span className="flex items-center gap-2 min-w-0">
-                <CategoryDot category={o.title} size="w-5 h-5" />
+                <CategoryDot category={o.title} look={lookOf(o)} size="w-5 h-5" />
                 <span className="truncate">{o.title}</span>
               </span>
               {value === o.id && <Check className="w-3.5 h-3.5 shrink-0" />}

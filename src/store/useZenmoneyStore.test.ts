@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { usePlannedDeletionsStore } from "./usePlannedDeletionsStore";
-import { useZenmoneyStore } from "./useZenmoneyStore";
+import { overlayTagEdits, useZenmoneyStore } from "./useZenmoneyStore";
 
 const disk = vi.hoisted(() => new Map<string, unknown>());
 vi.mock("../lib/db", () => ({
@@ -35,4 +35,18 @@ it("при пустой отправке снимает удаление отс�
   const result = await useZenmoneyStore.getState().pushPendingEdits();
   expect(result.pushed).toBe(0);
   expect(queue.getState().deletions).toEqual({held});
+});
+
+it("неотправленная правка архивной категории не попадает в запись активной тёзки", () => {
+  const books = { color: null, icon: "2008_books", showOutcome: true };
+  const old = { color: null, icon: null, archive: true };
+  const meta = overlayTagEdits({ Books: books, Старое: old }, {
+    archivedBooks: { icon: "3002_cars" },
+    old: { icon: "7503_flower", showOutcome: true },
+  }, [
+    { id: "books", title: "Books", parent: null, archive: false },
+    { id: "archivedBooks", title: "Books", parent: null, archive: true },
+    { id: "old", title: "Старое", parent: null, archive: true },
+  ]);
+  expect(meta).toEqual({ Books: books, Старое: { color: null, icon: "7503_flower", archive: true } });
 });

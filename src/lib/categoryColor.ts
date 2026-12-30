@@ -62,6 +62,25 @@ export function subcategoryColor(
   return (fullName && meta[fullName]?.color) || null;
 }
 
+/** Icon and colour of one Zenmoney category, found by id. */
+export interface TagLook {
+  icon: string | null;
+  /** Own colour, else the parent's. `null` when neither has one. */
+  color: string | null;
+}
+
+/**
+ * Look of a category taken from the tag itself. `categoryMeta` is keyed by
+ * title, so an archived category would get the icon of an active one with the
+ * same title. Use this wherever the category is known by id.
+ */
+export function tagLook(
+  tag: { icon: string | null; color: number | null },
+  parent?: { color: number | null }
+): TagLook {
+  return { icon: tag.icon, color: colorIntToHex(tag.color) ?? colorIntToHex(parent?.color) };
+}
+
 // ── Color codec for the category editor ──────────────────────────────────────
 // Zenmoney stores a tag's colour as a packed RGB integer in the low 24 bits
 // (see `colorIntToCss` in zenmoneyMap.ts). Its own tags commonly carry an alpha

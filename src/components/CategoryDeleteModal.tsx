@@ -12,6 +12,7 @@ import { AlertTriangle, Check, ChevronDown } from "lucide-react";
 import clsx from "clsx";
 import type { CategoryTag } from "../store/useZenmoneyStore";
 import { useTagDeletionsStore } from "../store/useTagDeletionsStore";
+import type { TagLook } from "../lib/categoryColor";
 import { formatNum } from "../lib/format";
 import { pluralRu } from "../lib/plural";
 import { CategoryDot } from "./CategoryDot";
@@ -24,6 +25,7 @@ export interface ReplacementOption {
   title: string;
   /** Parent's title for a subcategory — shown as «Родитель / Подкатегория». */
   parentTitle?: string;
+  look: TagLook;
 }
 
 interface Props {
@@ -180,6 +182,7 @@ function ReplacementSelect({
             <CategoryDot
               category={current.title}
               parent={current.parentTitle}
+              look={current.look}
               size="w-5 h-5"
             />
           )}
@@ -232,6 +235,7 @@ function ReplacementSelect({
                 <CategoryDot
                   category={o.title}
                   parent={o.parentTitle}
+                  look={o.look}
                   size="w-5 h-5"
                 />
                 <span className="truncate">{label(o)}</span>
