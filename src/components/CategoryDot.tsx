@@ -2,7 +2,7 @@ import { useEffect, type ComponentType } from "react";
 import { HandCoins, ArrowLeftRight, createLucideIcon } from "lucide-react";
 import { useCategoryMetaStore } from "../store/useCategoryMetaStore";
 import { zenIconToLucide } from "../lib/zenIconLucide";
-import { SYNTHETIC_CATEGORY_COLORS, fallbackColorForName } from "../lib/categoryColor";
+import { SYNTHETIC_CATEGORY_COLORS, fallbackColorForName, type TagLook } from "../lib/categoryColor";
 import { NO_CATEGORY } from "../lib/zenmoneyMap";
 
 /**
@@ -22,6 +22,9 @@ interface Props {
    *  «Parent / category» first, so two same-named sub-categories under
    *  different parents keep their own Zenmoney icon. */
   parent?: string;
+  /** The category's own look when it is known by id (`tagLook`). Skips the
+   *  lookup by title, which may hit another category with the same title. */
+  look?: TagLook;
   /** Tailwind size for the round wrapper. Default w-5 h-5. */
   size?: string;
   /** Fallback colour when the category has no meta — defaults to muted. */
@@ -73,6 +76,7 @@ const SYNTHETIC_CATEGORIES: Record<
 export function CategoryDot({
   category,
   parent,
+  look,
   size = "w-5 h-5",
   fallback = null,
   hideEmpty = false,
@@ -80,11 +84,12 @@ export function CategoryDot({
   // Resolve by full path «Parent / category» when a parent is given (distinct
   // icon per sub), falling back to the bare title.
   const fullKey = parent ? `${parent} / ${category}` : category;
-  const meta = useCategoryMetaStore((s) => s.meta[fullKey] ?? s.meta[category]);
+  const named = useCategoryMetaStore((s) => s.meta[fullKey] ?? s.meta[category]);
+  const meta = look ?? named;
   // A sub-tag without its own colour inherits the parent's, so a category and
   // its children read as one family (matches the legend's explicit fallback).
   const parentColor = useCategoryMetaStore((s) =>
-    parent ? s.meta[parent]?.color ?? null : null
+    parent && !look ? s.meta[parent]?.color ?? null : null
   );
   const loaded = useCategoryMetaStore((s) => s.loaded);
   const hydrate = useCategoryMetaStore((s) => s.hydrate);

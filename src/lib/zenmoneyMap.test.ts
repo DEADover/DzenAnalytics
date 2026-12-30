@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { mapZenmoneyDiff } from "./zenmoneyMap";
+import { categoryMetaOutdated, mapZenmoneyDiff } from "./zenmoneyMap";
 import type { ZenTag, ZenDiffResponse } from "./zenmoney";
 
 function tag(over: Partial<ZenTag> & { id: string; title: string }): ZenTag {
@@ -45,6 +45,51 @@ describe("mapZenmoneyDiff — category colour decode", () => {
 
   it("treats only a missing colour as 'no colour'", () => {
     expect(colorOf(null)).toBeNull();
+  });
+});
+
+describe("mapZenmoneyDiff — архивные категории", () => {
+  const metaOf = (tags: ZenTag[]) => mapZenmoneyDiff({ tag: tags } as ZenDiffResponse).categoryMeta;
+
+  it("архивная сохраняет значок и цвет, но без признаков показа и обязательности", () => {
+    const meta = metaOf([tag({ id: "a", title: "Старое", archive: true, icon: "2008_books", color: 4499017, required: false })]);
+    expect(meta["Старое"]).toEqual({ icon: "2008_books", color: "rgb(68, 166, 73)", picture: null, archive: true });
+  });
+
+  it("архивная тёзка не меняет запись активной, даже если идёт раньше", () => {
+    const meta = metaOf([
+      tag({ id: "a", title: "Books", archive: true, icon: "3002_cars", color: 4499017, showIncome: true }),
+      tag({ id: "b", title: "Books", icon: "2008_books" }),
+    ]);
+    expect(meta["Books"]).toEqual({
+      icon: "2008_books", color: null, picture: null, showIncome: false, showOutcome: true, required: null,
+    });
+  });
+
+  it("подкатегория без значка получает свою пустую запись, а не значок тёзки", () => {
+    const meta = metaOf([
+      tag({ id: "car", title: "Car", icon: "3002_cars" }),
+      tag({ id: "travel", title: "Travel" }),
+      tag({ id: "tcar", title: "Car", parent: "travel", archive: true }),
+    ]);
+    expect(meta["Travel / Car"]?.icon).toBeNull();
+    expect(meta["Car"]?.icon).toBe("3002_cars");
+  });
+
+  it("архивная «Перевод» не перекрашивает ярлык переводов", () => {
+    const meta = metaOf([tag({ id: "a", title: "Перевод", archive: true, icon: "3002_cars", color: 4499017 })]);
+    expect(meta["Перевод"]).toEqual({ color: "#64748B", icon: null, picture: null });
+  });
+
+  it("справочник без архивных считается устаревшим, пересобранный нет", () => {
+    const tags = [
+      tag({ id: "a", title: "Еда" }),
+      tag({ id: "b", title: "Старое", archive: true }),
+      tag({ id: "c", title: "Сирота", archive: true, parent: "нет-такого" }),
+    ];
+    const old = { Еда: { color: null, icon: null, picture: null } };
+    expect(categoryMetaOutdated(old, tags)).toBe(true);
+    expect(categoryMetaOutdated(metaOf(tags), tags)).toBe(false);
   });
 });
 

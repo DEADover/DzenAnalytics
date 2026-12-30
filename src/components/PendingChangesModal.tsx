@@ -56,6 +56,7 @@ import { snapshotPending } from "../lib/undoable";
 import { sendPendingWithNotification } from "../hooks/useSyncCommands";
 import { editUndo } from "../lib/undoable";
 import { EditTransactionModal } from "./EditTransactionModal";
+import { tagLook, type TagLook } from "../lib/categoryColor";
 import { CategoryDot } from "./CategoryDot";
 import { formatNum, formatMoney, formatDate, displayPayee, monthTitle } from "../lib/format";
 import { accountKindLabel, isDebtAccountType } from "../lib/accountType";
@@ -315,17 +316,26 @@ function PendingChangesModal({ onClose, editId }: { onClose: () => void; editId?
     /** «Было → стало» — есть только у правок, у создания/удаления его нет. */
     diff?: FieldDiff[];
     /** Кружок категории — у строк бюджета, где заголовок — путь «Еда › Кафе». */
-    dot?: { category: string; parent?: string };
+    dot?: { category: string; parent?: string; look?: TagLook };
     revert: () => Promise<void>;
   }
 
   const categoryItems = useMemo<DictItem[]>(() => {
     const out: DictItem[] = [];
+    // Dot from the category itself: a title lookup could hit a namesake.
+    const byId = new Map(
+      [...cacheTags, ...newCats].map((t) => [t.id, { ...t, ...tagEdits[t.id] }])
+    );
+    const dotOf = (id: string, category: string): DictItem["dot"] => {
+      const t = byId.get(id);
+      return t && { category, look: tagLook(t, t.parent ? byId.get(t.parent) : undefined) };
+    };
     for (const c of newCats) {
       out.push({
         key: `new:${c.id}`,
         action: "create",
         title: c.title,
+        dot: dotOf(c.id, c.title),
         note: c.parent ? "Новая подкатегория" : "Новая категория",
         revert: () => useNewCategoriesStore.getState().remove(c.id),
       });
@@ -364,6 +374,7 @@ function PendingChangesModal({ onClose, editId }: { onClose: () => void; editId?
         key: `edit:${id}`,
         action: "edit",
         title: patch.title ?? tagTitle(id),
+        dot: dotOf(id, patch.title ?? tagTitle(id)),
         note: diff.map((d) => d.label).join(", ") || "Изменено",
         diff,
         revert: () => useTagEditsStore.getState().clearMany([id]),
@@ -374,6 +385,7 @@ function PendingChangesModal({ onClose, editId }: { onClose: () => void; editId?
         key: `del:${id}`,
         action: "delete",
         title: tagTitle(id),
+        dot: dotOf(id, tagTitle(id)),
         note: replacement
           ? `Удаление · Операции переедут в «${tagTitle(replacement)}»`
           : "Удаление · Операции останутся без категории",
@@ -812,7 +824,7 @@ interface DictItemView {
   title: string;
   note: string;
   diff?: FieldDiff[];
-  dot?: { category: string; parent?: string };
+  dot?: { category: string; parent?: string; look?: TagLook };
   revert: () => Promise<void>;
 }
 
@@ -1256,7 +1268,7 @@ function DictRow({
             иконкой: без них строки справочников читались как голый текст
             рядом с операциями, у которых иконка есть. */}
         {item.dot ? (
-          <CategoryDot category={item.dot.category} parent={item.dot.parent} size="w-7 h-7" />
+          <CategoryDot category={item.dot.category} parent={item.dot.parent} look={item.dot.look} size="w-7 h-7" />
         ) : withDot ? (
           <CategoryDot category={item.title} size="w-7 h-7" />
         ) : (

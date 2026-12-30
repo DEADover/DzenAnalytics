@@ -36,14 +36,13 @@ import {
   type CategoryTag,
 } from "../store/useZenmoneyStore";
 import { useTagEditsStore } from "../store/useTagEditsStore";
-import { useCategoryMetaStore } from "../store/useCategoryMetaStore";
 import { useSlicesStore, activeSlice } from "../store/useSlicesStore";
 import { useNewCategoriesStore, type NewCategory } from "../store/useNewCategoriesStore";
 import { useTagDeletionsStore } from "../store/useTagDeletionsStore";
 import { useDataStore } from "../store/useDataStore";
 import { useDrillStore } from "../store/useDrillStore";
 import { toast } from "../store/useToastStore";
-import { colorForCategory } from "../lib/categoryColor";
+import { fallbackColorForName, tagLook } from "../lib/categoryColor";
 import { NO_CATEGORY } from "../lib/zenmoneyMap";
 import { formatNum } from "../lib/format";
 import { CategoryDot } from "./CategoryDot";
@@ -121,8 +120,6 @@ export function CategoryManager() {
   // The edit/create modal (name/type/parent/colour/icon/обязательность).
   const [modal, setModal] = useState<ModalState>(null);
   const [sort, setSort] = useState<SortMode>("title");
-  // Category colours (for the parent→child rail), keyed by title.
-  const meta = useCategoryMetaStore((s) => s.meta);
 
   useEffect(() => {
     if (!newCatsLoaded) hydrateNewCats();
@@ -300,7 +297,7 @@ export function CategoryManager() {
    *  deletion or not in the cloud yet. */
   function replacementOptions(t: CategoryTag): ReplacementOption[] {
     const doomed = new Set([t.id, ...childrenOf(t.id).map((c) => c.id)]);
-    const byId = new Map(allTags.map((x) => [x.id, x]));
+    const byId = new Map(allTags.map((x) => [x.id, { ...x, ...tagEdits[x.id], title: x.title }]));
     return allTags
       .filter(
         (x) =>
@@ -312,6 +309,7 @@ export function CategoryManager() {
         id: x.id,
         title: x.title,
         parentTitle: x.parent ? byId.get(x.parent)?.title : undefined,
+        look: tagLook(byId.get(x.id) ?? x, x.parent ? byId.get(x.parent) : undefined),
       }))
       .sort((a, b) =>
         `${a.parentTitle ?? ""}${a.title}`.localeCompare(
@@ -554,8 +552,9 @@ export function CategoryManager() {
               )}
               {visibleGroups.map(({ root, children }) => {
                 const hasKids = children.length > 0;
-                const rail = colorForCategory(root.title, meta);
                 const rEdit = tagEdits[root.id];
+                const rLook = tagLook({ ...root, ...rEdit });
+                const rail = rLook.color ?? fallbackColorForName(root.title);
                 const rArchive = rEdit?.archive ?? root.archive;
                 const rObl = isObligatory(
                   rEdit?.required !== undefined ? rEdit.required : root.required ?? null
@@ -590,7 +589,7 @@ export function CategoryManager() {
                         {!rIsNew && rEdit && (
                           <span className="w-1.5 h-1.5 rounded-full bg-warn shrink-0" />
                         )}
-                        <CategoryDot category={root.title} size="w-7 h-7" />
+                        <CategoryDot category={root.title} look={rLook} size="w-7 h-7" />
                         <span className={clsx("truncate", rDeleted && "line-through")}>
                           {rEdit?.title ?? root.title}
                         </span>
@@ -724,6 +723,7 @@ export function CategoryManager() {
                                 <CategoryDot
                                   category={c.title}
                                   parent={root.title}
+                                  look={tagLook({ ...c, ...cEdit })}
                                   fallback={rail}
                                   size="w-6 h-6"
                                 />

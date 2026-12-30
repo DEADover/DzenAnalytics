@@ -69,6 +69,27 @@ export interface CategoryMeta {
    *  explicit `false` = optional. Drives needs/wants on the 50/30/20 page
    *  (need = `required !== false`). Used without manual marking. */
   required?: boolean | null;
+  /** Entry of an archived category: only icon and colour, for old operations.
+   *  It has no show flags and no `required`, which keeps it out of the category
+   *  pickers and the calculations. */
+  archive?: boolean;
+}
+
+/** Key of a tag in `categoryMeta`: title for a root, «Parent / Sub» for a
+ *  sub-tag. `null` when the parent is not in the tag list. */
+function categoryMetaKey(tag: ZenTag, tagsById: Map<string, ZenTag>): string | null {
+  if (!tag.parent) return tag.title;
+  const parent = tagsById.get(tag.parent);
+  return parent ? `${parent.title} / ${tag.title}` : null;
+}
+
+/** The map was built by an older version, without archived categories. */
+export function categoryMetaOutdated(meta: Record<string, CategoryMeta>, tags: ZenTag[]): boolean {
+  const byId = new Map(tags.map((t) => [t.id, t]));
+  return tags.some((t) => {
+    const key = t.archive ? categoryMetaKey(t, byId) : null;
+    return key !== null && !(key in meta);
+  });
 }
 
 export interface MappedDiff {
@@ -443,6 +464,18 @@ export function mapZenmoneyDiff(diff: ZenDiffResponse, options?: { drafts?: bool
   }
   if (!categoryMeta["Долг"]) {
     categoryMeta["Долг"] = { color: SYNTHETIC_CATEGORY_COLORS["Долг"], icon: null, picture: null };
+  }
+  // Archived tags go last and never overwrite an entry: the title may belong to
+  // an active category or to one of our own labels («Перевод», «Долг»).
+  for (const tag of tagList) {
+    const key = tag.archive ? categoryMetaKey(tag, tagsById) : null;
+    if (key === null || categoryMeta[key]) continue;
+    categoryMeta[key] = {
+      color: colorIntToCss(tag.color),
+      icon: tag.icon || null,
+      picture: tag.picture || null,
+      archive: true,
+    };
   }
 
   return {
